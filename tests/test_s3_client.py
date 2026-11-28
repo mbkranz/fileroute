@@ -7,6 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from fileroute.clients.s3 import S3Client, S3Item
+from fileroute.models import Location
 
 
 def client_error(code: str = "404") -> ClientError:
@@ -60,6 +61,52 @@ def test_get_from_weburl_resolves_s3_object() -> None:
     assert item.path == "path/file.csv"
     assert item.source_url == "s3://example-bucket/path/file.csv"
     assert not item.is_directory
+
+
+@pytest.mark.parametrize(
+    "key", ["/group//./report?#100%+:literal%2F.csv", "group/marker/"]
+)
+def test_exported_source_round_trips_through_each_locator(tmp_path, key):
+    fake = FakeS3Client(head_objects={("example-bucket", key): {}})
+    client = S3Client(client=fake)
+    observed = (
+        S3Item(client=client, bucket="example-bucket", key=key, is_directory=False)
+        .to_catalog()
+        .sources[0]
+    )
+    assert observed.path == key
+    if "?" in key:
+        assert (
+            observed.uri
+            == "s3://example-bucket//group//./report%3F%23100%25%2B%3Aliteral%252F.csv"
+        )
+
+    for locator in (
+        Location(uri=observed.uri, entityType="File"),
+        Location(
+            path=observed.path,
+            bucket="example-bucket",
+            serviceType="S3",
+            entityType="File",
+        ),
+        Location(serviceId=observed.service_id, serviceType="S3", entityType="File"),
+    ):
+        item = client.get_from_location(locator)
+        item.download(tmp_path / "download.csv")
+        assert item.id == f"example-bucket:{key}"
+    assert fake.head_calls == [{"Bucket": "example-bucket", "Key": key}] * 3
+    assert [call[:2] for call in fake.download_calls] == [("example-bucket", key)] * 3
+    assert not fake.list_calls
+
+
+def test_file_source_does_not_fall_back_to_a_prefix():
+    fake = FakeS3Client(lists={("example-bucket", "archive/"): {"KeyCount": 1}})
+    with pytest.raises(ClientError):
+        S3Client(client=fake).get_from_location(
+            Location(uri="s3://example-bucket/archive")
+        )
+    assert fake.head_calls == [{"Bucket": "example-bucket", "Key": "archive"}]
+    assert not fake.list_calls
 
 
 def test_s3_item_move_is_explicitly_unsupported() -> None:

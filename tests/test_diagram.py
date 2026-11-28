@@ -50,7 +50,7 @@ def test_build_graph_applies_catalog_targets_to_resources():
 def test_load_graph_resolves_providers_and_references(tmp_path):
     child = tmp_path / "child.yaml"
     child.write_text(
-        "resources:\n  data:\n    path: data.csv\n    sources:\n    - path: s3://bucket/data.csv\n",
+        "resources:\n  data:\n    path: data.csv\n    sources:\n    - uri: s3://bucket/data.csv\n",
         encoding="utf-8",
     )
     descriptor = tmp_path / "fileroute.yaml"

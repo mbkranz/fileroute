@@ -26,7 +26,7 @@ resources:
   report:
     path: review/report.md
     sources:
-      - path: https://tenant.sharepoint.com/sites/review/Docs/report.docx
+      - uri: https://tenant.sharepoint.com/sites/review/Docs/report.docx
     targets:
       - path: https://tenant.sharepoint.com/sites/review/Docs/revised.docx
 ```
@@ -42,7 +42,8 @@ fileroute push catalog.yaml --select report
 The source/path pair selects DOCX → Markdown on pull; the path/target pair selects
 Markdown → DOCX on push. No separate conversion commands or processing fields are
 needed. Dry runs show conversions inferred offline without requiring Pandoc or
-authentication. Opaque URLs can declare `format: docx` on the location. During
+authentication. A source with a bare ID or opaque URI can declare `format: docx`
+on the location. Displayed companion paths are not used to infer formats. During
 execution, source item names/provider export metadata and exact Google Drive target
 names also resolve file formats. For a folder target, set `format: docx` to publish
 `report.docx`; otherwise the local filename/bytes are used.

@@ -25,7 +25,7 @@ def test_discovery_output_cannot_alias_acquired_artifact(
         targets=[],
         sources=[
             Location(
-                path="https://drive.google.com/drive/folders/folder",
+                uri="https://drive.google.com/drive/folders/folder",
                 resourcePathTemplate="{filename}",
             )
         ],
@@ -34,7 +34,7 @@ def test_discovery_output_cannot_alias_acquired_artifact(
     generated = document.model_copy(deep=True)
     generated.resources["term"] = Resource(
         path="data/term.md",
-        sources=[Location(path="https://drive.google.com/file/d/file/view")],
+        sources=[Location(uri="https://drive.google.com/file/d/file/view")],
     )
     output = tmp_path / "data/term.md"
     if existing:
@@ -56,7 +56,7 @@ def test_discovery_output_cannot_alias_acquired_artifact(
 def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     descriptor = tmp_path / "catalog.yaml"
     source = Location(
-        path="https://drive.google.com/drive/folders/existing-folder",
+        uri="https://drive.google.com/drive/folders/existing-folder",
         resourcePathTemplate="{filename}",
     )
     catalog = Catalog(path="acquired", targets=[], sources=[source])
@@ -64,9 +64,10 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
         path="acquired/term.docx",
         sources=[
             Location(
-                path="https://drive.google.com/file/d/existing-file/view",
+                uri="https://drive.google.com/file/d/existing-file/view",
                 serviceType="GoogleDrive",
                 serviceId="existing-file",
+                locateBy="serviceId",
                 discovery={
                     "scope": "",
                     "relativePath": "term.docx",
@@ -104,7 +105,7 @@ def test_incomplete_discovery_cli_reports_observations_without_writing(
             targets=[],
             sources=[
                 Location(
-                    path="https://drive.google.com/drive/folders/existing-folder",
+                    uri="https://drive.google.com/drive/folders/existing-folder",
                     resourcePathTemplate="{filename}",
                 )
             ],

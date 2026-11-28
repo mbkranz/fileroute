@@ -1,9 +1,10 @@
 from __future__ import annotations
 from fileroute.models import Location, ServiceType
-from fileroute.resolution import ResolvedLocation, relative_path
+from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
 import json
 import mimetypes
+import re
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -374,11 +375,19 @@ class SharepointClient(BaseClient):
         )
 
     @classmethod
-    def parse_location(cls, location: Location) -> ResolvedLocation:
-        parsed = urlparse(location.path)
+    def parse_location(
+        cls, location: Location, *, source: bool = False
+    ) -> ResolvedLocation:
+        path = location.path
+        parsed = urlparse(path or "")
         context: dict[str, str] = {}
         remote_path: str | None = None
-        if cls.recognizes_url(location.path):
+        id_only = source and path is None and location.service_id is not None
+        if id_only:
+            pass
+        elif path is None:
+            raise ValueError("SharePoint location requires path or a scoped serviceId")
+        elif cls.recognizes_url(path):
             parts = [unquote(part) for part in parsed.path.split("/") if part]
             if len(parts) < 2 or parts[0].lower() != "sites":
                 raise ValueError(
@@ -389,7 +398,7 @@ class SharepointClient(BaseClient):
                 context["drive"] = parts[2]
                 remote_path = relative_path("/".join(parts[3:]))
         elif not parsed.scheme:
-            remote_path = relative_path(location.path)
+            remote_path = relative_path(path)
         elif parsed.scheme not in {"http", "https"}:
             raise ValueError(
                 f"SharePoint requires an HTTP URL or scoped path: {location.path}"
@@ -400,9 +409,13 @@ class SharepointClient(BaseClient):
             for key in ("site", "site_id", "drive", "drive_id")
             if (value := getattr(location, key)) is not None and key not in context
         })
-        if not parsed.scheme and not (context.get("site") or context.get("site_id")):
+        if not parsed.scheme and not (
+            context.get("site")
+            or context.get("site_id")
+            or (source and context.get("drive_id"))
+        ):
             raise ValueError(
-                f"SharePoint path requires site or siteId: {location.path}"
+                f"SharePoint location requires driveId or site/siteId with drive: {path or location.service_id}"
             )
         if not parsed.scheme and not (context.get("drive") or context.get("drive_id")):
             raise ValueError(
@@ -413,12 +426,15 @@ class SharepointClient(BaseClient):
     def _location_ids(
         self, location: Location, *, need_site_id: bool = False
     ) -> tuple[str | None, str]:
-        parsed = urlparse(location.path)
-        if self.recognizes_url(location.path):
-            self.host_url = parsed.hostname or self.host_url
         site_id = location.site_id
         if not site_id and location.site and (need_site_id or not location.drive_id):
-            site_id = self.get_site_id(location.site)
+            host_url = self.host_url
+            try:
+                if location.path and self.recognizes_url(location.path):
+                    self.host_url = urlparse(location.path).hostname or host_url
+                site_id = self.get_site_id(location.site)
+            finally:
+                self.host_url = host_url
         drive_id = location.drive_id
         if not drive_id:
             if not site_id:
@@ -426,7 +442,7 @@ class SharepointClient(BaseClient):
                     f"SharePoint location needs site/siteId: {location.path}"
                 )
             if not location.drive:
-                if not self.recognizes_url(location.path):
+                if not location.path or not self.recognizes_url(location.path):
                     raise ValueError(
                         f"SharePoint location needs drive/driveId: {location.path}"
                     )
@@ -444,6 +460,21 @@ class SharepointClient(BaseClient):
         )
 
     def get_from_location(self, location: Location) -> "SharepointItem":
+        if (
+            location.locate_by is not None
+            or location.uri is not None
+            or (
+                location.remote_path is None
+                and not location.service_id
+                and location.path is not None
+                and (location.drive_id or location.drive)
+                and not urlparse(location.path).scheme
+            )
+        ):
+            address = source_address(location)
+            if address is None or address.service_type != ServiceType.SHAREPOINT:
+                raise ValueError("Expected a SharePoint source")
+            location = address
         if location.service_id:
             _, drive_id = self._location_ids(location)
             return self.get_from_id(
@@ -457,7 +488,7 @@ class SharepointClient(BaseClient):
             return SharepointItem._from_api_response(
                 metadata, self, path=location.remote_path or "", drive_id=drive_id
             )
-        return self.get_from_weburl(location.path)
+        return self.get_from_weburl(location.target_path())
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         site_id, drive_id = self._location_ids(location, need_site_id=True)
@@ -495,7 +526,9 @@ class SharepointClient(BaseClient):
         drive_id = self.get_drive_id(site_id, drive_name=normalized_library)
         metadata = self.get_item_metadata(drive_id, item_path=relative_path)
         path = "" if relative_path == "/" else relative_path.strip("/")
-        return SharepointItem._from_api_response(metadata, self, path=path)
+        return SharepointItem._from_api_response(
+            metadata, self, path=path, drive_id=drive_id
+        )
 
     def _resolve_weburl(self, url: str) -> dict[str, str]:
         if not self.recognizes_url(url):
@@ -782,7 +815,7 @@ class SharepointItem(ServiceItem):
         self._source_url = source_url
         self._parent_id = parent_id
         self._is_folder = is_folder
-        self._drive_id = self._api_payload.get("parentReference", {}).get("driveId")
+        self._drive_id = (self._api_payload.get("parentReference") or {}).get("driveId")
 
     def move(self, new_parent_id: str) -> "SharepointItem":
         raise NotImplementedError("Moving SharePoint items is not implemented")
@@ -798,7 +831,7 @@ class SharepointItem(ServiceItem):
         drive_id: str | None = None,
     ) -> "SharepointItem":
         is_folder = "folder" in api_payload
-        parent_id = api_payload.get("parentReference", {}).get("id")
+        parent_id = (api_payload.get("parentReference") or {}).get("id")
 
         if path is None:
             relative_path = str(api_payload.get("relative_path", "")).strip()
@@ -842,6 +875,37 @@ class SharepointItem(ServiceItem):
     @property
     def source_url(self) -> str:
         return self._source_url or ""
+
+    def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
+        parent = self._api_payload.get("parentReference") or {}
+        context = {
+            key: value
+            for key, value in (
+                ("drive_id", self._drive_id),
+                ("site_id", parent.get("siteId")),
+            )
+            if isinstance(value, str) and value
+        }
+        parent_path = parent.get("path")
+        path = None
+        if isinstance(parent_path, str) and self._drive_id and self.name:
+            match = re.fullmatch(r"/(?:drive|drives/([^/]+))/root:(/.*)?", parent_path)
+            if match and (match[1] is None or unquote(match[1]) == self._drive_id):
+                names = [unquote(part) for part in (match[2] or "").split("/") if part]
+                names.append(self.name)
+                if all(
+                    part not in {".", ".."} and "/" not in part and "\\" not in part
+                    for part in names
+                ):
+                    path = "/".join(names)
+        return ResolvedLocation(
+            self.service_type,
+            path,
+            self.id,
+            "Directory" if self.is_directory else "File",
+            context,
+            self.source_url or None,
+        )
 
     @property
     def is_directory(self) -> bool:

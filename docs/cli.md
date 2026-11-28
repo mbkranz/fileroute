@@ -18,9 +18,9 @@ $ fileroute [OPTIONS] COMMAND [ARGS]...
 
 * `push`: Publish artifact paths to targets; create...
 * `pull`: Materialize a single remote source into...
-* `discover`: Match remote file paths and build a...
-* `resolve`: Resolve locators offline by default;...
-* `migrate`: Convert named-list descriptors and $ref...
+* `discover`: Find remote files and build a catalog;...
+* `resolve`: Preview locators offline; --online...
+* `migrate`: Convert legacy source locators, named...
 * `update`: Update descriptor-root or resource...
 * `activate`: Activate a descriptor for later commands.
 * `list`: List registered names, origins, exact...
@@ -77,7 +77,7 @@ $ fileroute pull [OPTIONS] [DESCRIPTOR]
 
 ## `fileroute discover`
 
-Match remote file paths and build a concrete catalog for pull.
+Find remote files and build a catalog; does not download file contents.
 
 **Usage**:
 
@@ -101,7 +101,7 @@ $ fileroute discover [OPTIONS] [DESCRIPTOR]
 
 ## `fileroute resolve`
 
-Resolve locators offline by default; --online verifies IDs and types.
+Preview locators offline; --online refreshes verified provider metadata.
 
 **Usage**:
 
@@ -123,7 +123,7 @@ $ fileroute resolve [OPTIONS] [DESCRIPTOR]
 
 ## `fileroute migrate`
 
-Convert named-list descriptors and $ref links to the keyed format.
+Convert legacy source locators, named lists, and $ref links.
 
 **Usage**:
 
@@ -170,6 +170,10 @@ fileroute update --name file1 --title "Hello" --description "hello"
 
 ```bash
 fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'
+```
+
+```bash
+fileroute update --select /resources/guide/sources/0 --locate-by serviceId
 ```
 
 ## `fileroute activate`

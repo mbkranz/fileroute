@@ -83,7 +83,7 @@ def test_file_to_catalog_uses_artifact_path_and_remote_source() -> None:
     assert isinstance(resource, Resource)
     assert resource.title == "Report.CSV"
     assert resource.path == "reports/Report.CSV"
-    assert resource.sources[0].path == "https://drive.google.com/file/d/file-1"
+    assert resource.sources[0].uri == "https://drive.google.com/file/d/file-1"
     assert resource.sources[0].service_id == "file-1"
     assert resource.sources[0].service_type == "GoogleDrive"
     assert resource.entity_type == "File"
@@ -92,7 +92,7 @@ def test_file_to_catalog_uses_artifact_path_and_remote_source() -> None:
 
 def test_file_to_catalog_leaves_format_empty_without_extension() -> None:
     item = _Item(
-        id="file-1",
+        id="example-bucket:README",
         name="README",
         path="README",
         source_url="s3://example-bucket/README",
@@ -107,14 +107,14 @@ def test_file_to_catalog_leaves_format_empty_without_extension() -> None:
 
 def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
     nested_file = _Item(
-        id="nested-file",
+        id="example-bucket:archive/detail.parquet",
         name="detail.parquet",
         path="archive/detail.parquet",
         source_url="s3://example-bucket/archive/detail.parquet",
         service_type="S3",
     )
     nested_folder = _Item(
-        id="nested-folder",
+        id="example-bucket:archive/",
         name="archive",
         path="archive",
         source_url="s3://example-bucket/archive/",
@@ -123,14 +123,14 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
         children=[nested_file],
     )
     root_file = _Item(
-        id="root-file",
+        id="example-bucket:summary.csv",
         name="summary.csv",
         path="summary.csv",
         source_url="s3://example-bucket/summary.csv",
         service_type="S3",
     )
     root = _Item(
-        id="root-folder",
+        id="example-bucket:",
         name="bucket",
         path="",
         source_url="s3://example-bucket",
@@ -141,8 +141,8 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
     catalog = root.to_catalog()
     assert isinstance(catalog, Catalog)
     assert catalog.title == "bucket"
-    assert catalog.sources[0].path == "s3://example-bucket"
-    assert catalog.sources[0].service_id == "root-folder"
+    assert catalog.sources[0].uri == "s3://example-bucket"
+    assert catalog.sources[0].service_id == "example-bucket:"
     assert catalog.sources[0].service_type == "S3"
     assert catalog.entity_type == "Directory"
     assert list(catalog.resources) == ["summary-csv"]

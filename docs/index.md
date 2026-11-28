@@ -21,7 +21,7 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - path: s3://my-bucket/exports/report.csv
+      - uri: s3://my-bucket/exports/report.csv
 ```
 
 Save this as `config/fileroute.yaml` and preview the transfer:
@@ -44,9 +44,10 @@ also gives a quick start for GitHub visitors.
 
 ## Go further
 
-Find files under a remote folder or S3 prefix with `fileroute discover`. The
+Find remote files and build a catalog with `fileroute discover`; it does not
+download file contents. The
 [discovery walkthrough](use-cases.md#discover-files-and-pull-a-concrete-catalog)
-shows how to save the matching files as a catalog and pull them.
+shows how to save the matching resources as a catalog and download them with `pull`.
 
 - [Descriptor diagrams](diagram.md): SVG, Mermaid, HTML, Markdown, and graph API.
 - [Authentication](authentication.md): SharePoint, Google Drive, and S3 setup.

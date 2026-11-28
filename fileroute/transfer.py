@@ -24,7 +24,8 @@ from fileroute.clients import get_provider
 from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import DEFAULT_EXPORTS
 from fileroute.descriptor import find, load, walk, resolve, local_path
-from fileroute.resolution import lookup_item, parse_location
+from fileroute.item import ServiceItem
+from fileroute.resolution import lookup_item, parse_location, source_address
 from fileroute.conversion import (
     ConversionResult,
     DocxToMarkdownRequest,
@@ -48,6 +49,17 @@ def _location_format(location: Location | None, path: str) -> str | None:
     return _document_format(location.remote_path or "", location.format) or (
         _document_format(path) if location.format is None else None
     )
+
+
+def _source_format(location: Location, address: Location) -> str | None:
+    """Infer from the execution address, not displayed companion locators."""
+    if location.format:
+        return _document_format("", location.format)
+    if address.remote_path:
+        suffix = Path(address.remote_path).suffix
+        return _document_format("", suffix)
+    field, locator = location.source_locator()
+    return _document_format(locator) if field == "uri" else None
 
 
 def _document_conversion(
@@ -88,7 +100,7 @@ class PullReceipt:
     resource: str | None
     outcome: Literal["complete", "failed"]
     stage: str
-    source_url: str
+    source_url: str | None
     source_id: str | None
     source_version: str | None
     source_sha256: str | None
@@ -99,6 +111,8 @@ class PullReceipt:
     report: Path | None = None
     conversion: DocumentConversion | None = None
     unsupported: tuple[str, ...] = ()
+    source_path: str | None = None
+    source_scope: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -236,13 +250,13 @@ def plan_pull(
                 f"{row.name_path or 'root'}: set path for the local artifact before pulling"
             )
         source = entity.sources[0]
-        if selected is not None:
-            parse_location(source, required=False)
-        service = source.service_type
-        if service is None:
+        field, locator = source.source_locator()
+        address = source_address(source)
+        if address is None or address.service_type is None:
             raise ValueError(
-                f"Set serviceType for remote source {source.path!r}; local provenance cannot be pulled"
+                f"Source {field} {locator!r} is not a supported provider address; provenance alone cannot be pulled"
             )
+        service = address.service_type
         provider = get_provider(service)
         if not provider.capabilities.supports_download:
             raise ValueError(f"Pull is not implemented for {service}")
@@ -264,7 +278,7 @@ def plan_pull(
         entries.append(
             PullEntry(
                 local,
-                source.path,
+                locator,
                 service,
                 directory,
                 source,
@@ -272,7 +286,7 @@ def plan_pull(
                 resource=row.name_path or "root",
                 conversion=(
                     _document_conversion(
-                        _location_format(source, source.path),
+                        _source_format(source, address),
                         _document_format(local),
                         direction="pull",
                     )
@@ -357,24 +371,37 @@ def _pull_conversion(
     mime = getattr(item, "mime_type", None)
     exported = DEFAULT_EXPORTS.get(mime, mime)
     extension = mimetypes.guess_extension(exported) if exported else None
+    address = source_address(entry.location) if entry.location is not None else None
     source_format = (
         (_document_format("source" + extension) if extension else None)
-        or _location_format(entry.location, entry.remote)
+        or (
+            _document_format("", entry.location.format)
+            if entry.location is not None and entry.location.format
+            else None
+        )
         or _document_format(_source_name(item, entry))
+        or (
+            _source_format(entry.location, address)
+            if entry.location is not None and address is not None
+            else _document_format(entry.remote)
+            if entry.location is None
+            else None
+        )
     )
     return _document_conversion(
         source_format, _document_format(target), direction="pull"
     )
 
 
-def _source_id(item: Any, entry: PullEntry) -> str | None:
-    try:
-        identifier = item.id
-    except (AttributeError, ValueError):
-        identifier = None
-    if identifier is None and not entry.directory and entry.location is not None:
-        identifier = entry.location.service_id
+def _source_id(item: Any) -> str | None:
+    identifier = getattr(item, "id", None)
     return str(identifier) if identifier is not None else None
+
+
+def _pull_item(client: BaseClient, entry: PullEntry) -> ServiceItem:
+    if entry.location is None:
+        return client.get_from_weburl(entry.remote)
+    return lookup_item(client, entry.location)
 
 
 def _source_version(item: Any) -> str | None:
@@ -413,11 +440,7 @@ def pull(
                 entry.location.auth_profile if entry.location is not None else None
             ) or profile
             client = clients[(entry.service_type, selected)]
-            item = (
-                lookup_item(client, entry.location)
-                if entry.location is not None and hasattr(client, "get_from_location")
-                else client.get_from_weburl(entry.remote)
-            )
+            item = _pull_item(client, entry)
             if item.is_directory != entry.directory:
                 raise ValueError(
                     f"Source has the wrong file/directory type: {entry.remote}"
@@ -458,18 +481,34 @@ def pull(
                     )
         for index, (item, target, entry, conversion) in enumerate(files):
             directory = execution / f"{index:04d}" if execution is not None else None
+            source = entry.location if not entry.directory else None
+            observed = (
+                item.source_metadata(source) if isinstance(item, ServiceItem) else None
+            )
+            uri = (
+                observed.uri
+                if observed is not None
+                else getattr(item, "source_url", None)
+            )
+            if uri is None and (
+                entry.location is None
+                or (source is not None and source.source_locator()[0] == "uri")
+            ):
+                uri = entry.remote
             receipt = PullReceipt(
                 resource=entry.resource,
                 outcome="failed",
                 stage="download",
-                source_url=getattr(item, "source_url", None) or entry.remote,
-                source_id=_source_id(item, entry),
+                source_url=uri,
+                source_id=_source_id(item),
                 source_version=_source_version(item),
                 source_sha256=None,
                 raw_source=None,
                 output=target,
                 report=directory / "receipt.json" if directory else None,
                 conversion=conversion,
+                source_path=observed.remote_path if observed is not None else None,
+                source_scope=observed.context if observed is not None else {},
             )
             try:
                 if (
@@ -500,12 +539,10 @@ def pull(
                         reader = clients[(entry.service_type, profile_key)]
                         if entry.directory:
                             fresh = reader.get_from_weburl(item.source_url)
-                        elif entry.location is not None:
-                            fresh = lookup_item(reader, entry.location)
                         else:
-                            fresh = reader.get_from_weburl(entry.remote)
+                            fresh = _pull_item(reader, entry)
                         if (
-                            _source_id(fresh, entry) != receipt.source_id
+                            _source_id(fresh) != receipt.source_id
                             or _source_version(fresh) != receipt.source_version
                         ):
                             raise ValueError("Source changed during download")
@@ -626,16 +663,17 @@ def plan_push(
         provider = get_provider(service)
         if not provider.capabilities.supports_upload:
             raise ValueError(f"Upload is not implemented for {service}")
-        url = urlparse(target.path)
+        target_path = target.target_path()
+        url = urlparse(target_path)
         if (url.query or url.fragment) and not (
-            service is ServiceType.GOOGLE_DRIVE and provider.recognizes_url(target.path)
+            service is ServiceType.GOOGLE_DRIVE and provider.recognizes_url(target_path)
         ):
             raise ValueError(
                 "Upload needs a direct folder/file URL without a query or fragment"
             )
         if (
-            "your-tenant" in target.path.casefold()
-            or "your-site" in target.path.casefold()
+            "your-tenant" in target_path.casefold()
+            or "your-site" in target_path.casefold()
         ):
             raise ValueError(
                 "Replace the SharePoint placeholder target before uploading"
@@ -644,7 +682,7 @@ def plan_push(
             raise ValueError(f"Upload input must be a file: {local}")
         conversion = _document_conversion(
             _document_format(local),
-            _location_format(target, target.path),
+            _location_format(target, target_path),
             direction="push",
         )
         if (
@@ -686,7 +724,7 @@ def plan_push(
             )
         entry = PushEntry(
             local,
-            target.path,
+            target_path,
             relative,
             service,
             direct,
@@ -754,7 +792,7 @@ def plan_push(
                         if target.entity_type in {"Directory", "Container"}
                         or (
                             target.service_type is ServiceType.GOOGLE_DRIVE
-                            and "/folders/" in urlparse(target.path).path
+                            and "/folders/" in urlparse(target.target_path()).path
                         )
                         else None
                     )

@@ -86,7 +86,7 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
         authProfile: work-reader
     targets:
       - path: https://drive.google.com/drive/folders/FOLDER_ID

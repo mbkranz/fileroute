@@ -123,7 +123,7 @@ the configured `drive` scope covers arbitrary accessible files, while
 
 | Command | Use it when | Result |
 | --- | --- | --- |
-| `fileroute discover` | You know a remote root and a `resourcePathTemplate`. | Lists matching remote paths. With `--output`, it saves a catalog of sources and local destinations. Artifact contents stay remote. |
+| `fileroute discover` | You know a remote root and a `resourcePathTemplate`. | Finds remote files and builds a catalog. With `--output`, it saves a catalog of sources and local destinations. Does not download file contents. |
 | `fileroute pull` | You have a catalog with concrete sources and local paths. | Downloads the listed artifacts to those paths. |
 
 Pull an authored catalog directly when the sources are already known. For a
@@ -163,18 +163,25 @@ Pull dry runs plan remote directories as units. Execution enumerates the
 remote files and checks their paths before writing; it replaces existing
 local files at planned paths. Use separate retrieval and publication
 catalogs when their source semantics differ.
-By default, pull prefers a saved `serviceId`, then a provider-scoped `remotePath`,
-then a URL. A Google Drive file source can explicitly select ID or path lookup
-with `binding.by`. A path-bound pull records the downloaded item's ID in its
-receipt. [Google Drive source bindings](descriptors.md#google-drive-source-bindings)
+Pull uses the one authoritative source locator (`path`, `uri`, or `serviceId`).
+When multiple are present, `locateBy` selects one. A stale companion never
+changes what gets downloaded or rescues a failed lookup. See
+[source locators](descriptors.md#source-locators).
+
+Pull does not edit descriptors. Python receipts, CLI `--format json`, and
+retained run receipts include `source_id`, `source_url`, and, when confirmed,
+`source_path` with its provider namespace in `source_scope`. A replacement at a
+bound path reports the new ID. An ID-based read can report a moved path, or no
+path if the provider cannot verify it. Use `resolve --online --write` to persist
+refreshed source metadata on purpose.
 
 A DOCX source and `.md`/`.markdown` local path trigger review import. Downloaded
 bytes are staged first, and a failed conversion preserves the previous Markdown.
 The retained original and images live beside the Markdown in its asset directory.
 Receipts record original and resulting hashes, the actual conversion, and known
 unsupported features. Directory pulls keep their existing filenames and bytes.
-Dry runs infer formats offline from paths or location `format` hints. Opaque
-source URLs can also be resolved from the downloaded item's name/export metadata
+Dry runs infer formats from the authoritative address or a location `format`
+hint. Opaque locators can be resolved from the item's name/export metadata
 during execution. Exact Google Drive target URLs use the existing binary file's
 name when no format hint is given. Provider-native exports still use the
 [provider's export formats](https://developers.google.com/workspace/drive/api/guides/ref-export-formats).

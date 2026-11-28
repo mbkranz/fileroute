@@ -76,7 +76,7 @@ def test_push_never_uses_provenance_as_destination(tmp_path):
     path = descriptor(
         tmp_path,
         resources={
-            "entry0": Resource(path="file", sources=[Location(path=REMOTE + "/source")])
+            "entry0": Resource(path="file", sources=[Location(uri=REMOTE + "/source")])
         },
     )
     with pytest.raises(ValueError, match="targets"):
@@ -147,7 +147,7 @@ def test_pull_sources_not_targets_and_dispatch(tmp_path, monkeypatch):
         resources={
             "entry0": Resource(
                 path="download/file.csv",
-                sources=[Location(path="s3://bucket/source.csv")],
+                sources=[Location(uri="s3://bucket/source.csv")],
                 targets=[Location(path=REMOTE + "/file")],
             )
         },
@@ -157,7 +157,8 @@ def test_pull_sources_not_targets_and_dispatch(tmp_path, monkeypatch):
         is_directory=False, download=lambda target: calls.append(target)
     )
     client = SimpleNamespace(
-        get_from_weburl=lambda url: calls.append(url) or item, close=lambda: None
+        get_from_location=lambda location: calls.append(location.path) or item,
+        close=lambda: None,
     )
     monkeypatch.setattr("fileroute.clients.s3.S3Client.build_default", lambda: client)
     entries = plan_pull(path, root=tmp_path)
@@ -172,8 +173,8 @@ def test_pull_refuses_multiple_sources(tmp_path):
             "entry0": Resource(
                 path="output",
                 sources=[
-                    Location(path="s3://bucket/one"),
-                    Location(path="s3://bucket/two"),
+                    Location(uri="s3://bucket/one"),
+                    Location(uri="s3://bucket/two"),
                 ],
             )
         },
@@ -186,7 +187,7 @@ def test_pull_dry_run_no_auth(tmp_path, monkeypatch):
     path = descriptor(
         tmp_path,
         resources={
-            "entry0": Resource(path="file", sources=[Location(path="s3://bucket/file")])
+            "entry0": Resource(path="file", sources=[Location(uri="s3://bucket/file")])
         },
     )
     monkeypatch.chdir(tmp_path)
@@ -205,7 +206,7 @@ def test_selected_pull_skips_invalid_sibling_and_dispatches_only_selection(
         tmp_path,
         resources={
             "good": Resource(
-                path="good.csv", sources=[Location(path="s3://bucket/good.csv")]
+                path="good.csv", sources=[Location(uri="s3://bucket/good.csv")]
             ),
             "bad": Resource(
                 path="bad.csv", sources=[Location(path="not-a-remote-source")]
@@ -228,7 +229,8 @@ def test_selected_pull_skips_invalid_sibling_and_dispatches_only_selection(
     monkeypatch.setattr(
         "fileroute.clients.s3.S3Client.build_default",
         lambda: SimpleNamespace(
-            get_from_weburl=lambda url: calls.append(url) or item, close=lambda: None
+            get_from_location=lambda location: calls.append(location.path) or item,
+            close=lambda: None,
         ),
     )
     result = CliRunner().invoke(app, ["pull", str(path), "--select", "good"])
@@ -284,7 +286,7 @@ def test_selected_linked_catalog_and_selector_errors(tmp_path):
             resources={
                 "file": Resource(
                     path="file.csv",
-                    sources=[Location(path="s3://bucket/file.csv")],
+                    sources=[Location(uri="s3://bucket/file.csv")],
                     targets=[Location(path=REMOTE + "/file.csv")],
                 )
             }
@@ -331,7 +333,7 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
         tmp_path,
         catalogs={
             "entry0": Catalog(
-                path="downloads", sources=[Location(path="s3://bucket/root/")]
+                path="downloads", sources=[Location(uri="s3://bucket/root/")]
             )
         },
     )
@@ -349,7 +351,9 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
     )
     monkeypatch.setattr(
         "fileroute.clients.s3.S3Client.build_default",
-        lambda: SimpleNamespace(get_from_weburl=lambda url: item, close=lambda: None),
+        lambda: SimpleNamespace(
+            get_from_location=lambda location: item, close=lambda: None
+        ),
     )
     with pytest.raises(ValueError, match="outside"):
         pull(plan_pull(path, root=tmp_path))
@@ -363,7 +367,7 @@ def test_directional_planning_ignores_opposite_location_errors(tmp_path):
         resources={
             "entry0": Resource(
                 path="file",
-                sources=[Location(path="s3://bucket/file")],
+                sources=[Location(uri="s3://bucket/file")],
                 targets=[Location(path="not-a-remote-target")],
             )
         },
@@ -374,7 +378,7 @@ def test_directional_planning_ignores_opposite_location_errors(tmp_path):
         resources={
             "entry0": Resource(
                 path="file",
-                sources=[Location(path="s3://bucket/file", service_type="SharePoint")],
+                sources=[Location(uri="s3://bucket/file", service_type="SharePoint")],
                 targets=[Location(path=REMOTE + "/file")],
             )
         },
@@ -393,7 +397,7 @@ def test_planning_before_and_after_resolve_write_is_identical(tmp_path):
     assert plan_push(path, root=tmp_path) == before
 
 
-def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
+def test_pull_uses_selected_s3_id_with_a_stale_uri(tmp_path, monkeypatch):
     from fileroute.clients.s3 import S3Client
 
     path = descriptor(
@@ -402,7 +406,12 @@ def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
             "entry0": Resource(
                 path="download.csv",
                 sources=[
-                    Location(path="s3://bucket/file.csv", serviceId="bucket:file.csv")
+                    Location(
+                        uri="s3://bucket/other.csv",
+                        serviceId="bucket:file.csv",
+                        serviceType="S3",
+                        locateBy="serviceId",
+                    )
                 ],
             )
         },
@@ -413,7 +422,9 @@ def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
     )
     client = S3Client(client=object())
     monkeypatch.setattr(
-        client, "get_from_id", lambda item_id: calls.append(item_id) or item
+        client,
+        "get_from_id",
+        lambda item_id, *, entity_type: calls.append(item_id) or item,
     )
     monkeypatch.setattr(
         client, "get_from_weburl", lambda url: pytest.fail("URL lookup")

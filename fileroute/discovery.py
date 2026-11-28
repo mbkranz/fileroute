@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path, PureWindowsPath
 import re
 from typing import Any, Iterator, Literal
@@ -16,20 +17,21 @@ from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import (
     FOLDER_MIME,
     GDriveItem,
-    GoogleDriveClient,
     GoogleMimeTypes,
 )
-from fileroute.clients.s3 import S3Item, _parse_s3_source_url
+from fileroute.clients.s3 import S3Item
 from fileroute.clients.sharepoint import SharepointItem
 from fileroute.descriptor import find, load, local_path, walk
 from fileroute.exceptions import GoogleRefreshError, RemoteApiError
 from fileroute.item import FileMatch, ServiceItem, _registered_name
 from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.resolution import (
+    ResolvedLocation,
     _compile_template,
     _normalized_path,
     lookup_item,
-    parse_location,
+    refresh_source,
+    source_address,
 )
 from fileroute.transfer import _location_clients
 
@@ -168,6 +170,7 @@ class _DiscoverySource:
     name: str
     local: Path
     location: Location
+    address: Location
     service: ServiceType
     parser: Parser
 
@@ -247,41 +250,47 @@ def _prepare_discovery(
             )
 
         source = templates[0].model_copy()
+        field, locator = source.source_locator()
         try:
             assert source.resource_path_template is not None
             parser = _compile_source_template(source.resource_path_template)
             if source.entity_type not in (None, "Directory"):
                 raise ValueError("A discovery source must have Directory entityType")
-            url = urlsplit(source.path)
-            parse_location(source)
-            service = source.service_type
-            if service is None:
+            address = source_address(source)
+            if address is None or address.service_type is None:
                 raise ValueError(
-                    "Set serviceType and its namespace or use a supported URL"
+                    "Set serviceType and its namespace or use a supported source URI"
                 )
-            if service is ServiceType.GOOGLE_DRIVE and any(
-                key.casefold() == "resourcekey"
-                for key, _ in parse_qsl(url.query, keep_blank_values=True)
+            service = address.service_type
+            if (
+                service is ServiceType.GOOGLE_DRIVE
+                and field == "uri"
+                and any(
+                    key.casefold() == "resourcekey"
+                    for key, _ in parse_qsl(
+                        urlsplit(locator).query, keep_blank_values=True
+                    )
+                )
             ):
                 raise ValueError(
                     "Google Drive discovery requires direct access without a resource key"
                 )
             if service is ServiceType.S3:
-                raw_key = (
-                    _parse_s3_source_url(source.path, allow_empty_key=True)[1]
-                    if url.scheme
-                    else source.path
-                )
-                if raw_key != source.remote_path or (
-                    url.scheme
-                    and (url.query or url.fragment or url.path.startswith("//"))
+                key = address.remote_path or ""
+                if address.entity_type not in {"Directory", "Container"} or (
+                    key.startswith("/")
+                    or "//" in key
+                    or "\\" in key
+                    or any(part in {".", ".."} for part in key.split("/"))
                 ):
                     raise ValueError(
                         "S3 discovery root must identify an exact bucket prefix"
                     )
         except ValueError as exc:
-            raise ValueError(f"{label} ({source.path}): {exc}") from exc
-        sources.append(_DiscoverySource(row.name_path, local, source, service, parser))
+            raise ValueError(f"{label} ({locator}): {exc}") from exc
+        sources.append(
+            _DiscoverySource(row.name_path, local, source, address, service, parser)
+        )
     if not sources:
         raise ValueError(
             "Discovery needs at least one Catalog source with resourcePathTemplate"
@@ -289,53 +298,20 @@ def _prepare_discovery(
     return sources
 
 
-def _file_source(match: FileMatch, source: Location, profile: str | None) -> Location:
-    item = match.item
-    path = item.source_url
-    context = {}
-    if isinstance(item, GDriveItem):
-        # Some native files expose a UI link outside the recognized ID forms.
-        try:
-            link_id = (
-                GoogleDriveClient._extract_id_from_url(path)
-                if GoogleDriveClient.recognizes_url(path)
-                else None
-            )
-        except ValueError:
-            link_id = None
-        if link_id != item.id:
-            path = f"https://drive.google.com/file/d/{item.id}/view"
-        if item._drive_id:
-            context["driveId"] = item._drive_id
-    elif isinstance(item, SharepointItem):
-        drive_id = item._drive_id or source.drive_id
-        if not drive_id:
-            raise ValueError(f"Missing driveId for SharePoint file {item.id!r}")
-        context["driveId"] = drive_id
-        if not path:
-            path = item.path
-            context.update({
-                key: value
-                for key, value in (("site", source.site), ("siteId", source.site_id))
-                if value is not None
-            })
-    elif isinstance(item, S3Item):
-        # A scoped key keeps characters that would otherwise become URL delimiters.
-        url = urlsplit(path)
-        if url.query or url.fragment or "?" in item.key or "#" in item.key:
-            path = item.key
-            context["bucket"] = item.bucket
-    if profile is not None:
-        context["authProfile"] = profile
-    return parse_location(
-        Location(
-            path=path,
-            serviceId=item.id,
-            serviceType=item.service_type,
-            entityType="File",
-            **context,
-        )
+def _file_source(
+    match: FileMatch, root: ServiceItem, source: _DiscoverySource, profile: str | None
+) -> Location:
+    location = match.item._catalog_source(
+        root=root, relative_path=match.relative_path, auth_profile=profile
     )
+    if source.service == ServiceType.SHAREPOINT and not location.path:
+        prefix = source.address.remote_path
+        # A root found by path fixes the drive-relative prefix for its children.
+        if prefix is not None and location.drive_id and not source.address.service_id:
+            location.path = "/".join(filter(None, (prefix, match.relative_path)))
+            if location.locate_by is None:
+                location.locate_by = "serviceId"
+    return location
 
 
 def _collect_discovery(
@@ -357,14 +333,6 @@ def _collect_discovery(
                 )
                 if item.service_type != source.service:
                     raise ValueError("Resolved root has the wrong provider")
-                if (
-                    isinstance(item, GDriveItem)
-                    and location.drive_id
-                    and (item._drive_id != location.drive_id)
-                ):
-                    raise ValueError(
-                        "Google Drive root conflicts with the declared driveId"
-                    )
                 matches = sorted(
                     source.matches(item),
                     key=lambda match: (match.relative_path, match.item.id),
@@ -398,7 +366,7 @@ def _collect_discovery(
                     resources[key] = Resource(
                         path=local.relative_to(root).as_posix(),
                         pathProperties=match.path_properties,
-                        sources=[_file_source(match, location, effective_profile)],
+                        sources=[_file_source(match, item, source, effective_profile)],
                     )
             except (
                 OSError,
@@ -408,7 +376,9 @@ def _collect_discovery(
                 BotoCoreError,
                 ClientError,
             ) as exc:
-                raise ValueError(f"{label} ({location.path}): {exc}") from exc
+                raise ValueError(
+                    f"{label} ({location.source_locator()[1]}): {exc}"
+                ) from exc
 
             collection = result
             if source.name:
@@ -439,7 +409,7 @@ def discover_resources(
     selector: str | None = None,
     profile: str | None = None,
 ) -> Catalog:
-    """Discover a catalog's declared remote sources and return concrete resources.
+    """Find remote files and build a catalog without downloading file contents.
 
     The working root defaults to the current directory. A source's authProfile
     overrides profile. Every selected source must yield a match and all clients
@@ -474,6 +444,7 @@ class DiscoveryScan(BaseModel):
     resources: dict[str, Resource] = Field(default_factory=dict)
     complete: bool = True
     error: str | None = None
+    root: Location | None = None
 
 
 class DiscoveryObservation(BaseModel):
@@ -482,6 +453,7 @@ class DiscoveryObservation(BaseModel):
     scope: str
     service_type: ServiceType | None = None
     service_id: str | None = None
+    drive_id: str | None = None
     local_path: str | None = None
     observed: bool = True
     statuses: list[DiscoveryStatus]
@@ -539,13 +511,6 @@ class DiscoveryResult(BaseModel):
         }
 
 
-def _identity(source: Location) -> tuple[ServiceType, str] | None:
-    resolved = parse_location(source.model_copy(deep=True))
-    if resolved.service_type is None or not resolved.service_id:
-        return None
-    return resolved.service_type, resolved.service_id
-
-
 def _observation_metadata(match: FileMatch, scope: str) -> dict[str, Any]:
     item = match.item
     metadata: dict[str, Any] = {
@@ -564,18 +529,11 @@ def _scan_source(
     scan = DiscoveryScan(scope=source.name)
     try:
         item = lookup_item(client, source.location)
-        if item.service_type != source.service or (
-            source.location.service_id and item.id != source.location.service_id
-        ):
+        if item.service_type != source.service:
             raise ValueError(
                 "Resolved root differs from the configured provider or identity"
             )
-        if (
-            isinstance(item, GDriveItem)
-            and source.location.drive_id
-            and item._drive_id != source.location.drive_id
-        ):
-            raise ValueError("Google Drive root conflicts with the declared driveId")
+        scan.root = item._catalog_source()
         for match in source.matches(item):
             local = local_path(match.relative_path, source.local, reject_symlinks=True)
             if local.exists() and not local.is_file():
@@ -585,24 +543,17 @@ def _scan_source(
                 raise ValueError(
                     f"Registered name collision for {match.relative_path!r}"
                 )
-            # Carry source provider/profile metadata to new resources.
-            data = source.location.model_dump(by_alias=True, exclude_unset=True)
-            data.pop("resourcePathTemplate", None)
-            data.pop("matchPathSegments", None)
-            data.update(
-                _file_source(match, source.location, profile).model_dump(
-                    by_alias=True, exclude_unset=True
-                )
-            )
-            data["discovery"] = {
+            location = _file_source(match, item, source, profile)
+            assert location.model_extra is not None
+            location.model_extra["discovery"] = {
                 **_observation_metadata(match, source.name),
                 "rootId": item.id,
-                "sourceUrl": data["path"],
+                "sourceUrl": location.uri,
             }
             scan.resources[key] = Resource(
                 path=local.relative_to(root).as_posix(),
                 pathProperties=match.path_properties,
-                sources=[Location.model_validate(data)],
+                sources=[location],
             )
     except (
         OSError,
@@ -613,7 +564,9 @@ def _scan_source(
         ClientError,
     ) as exc:
         scan.complete = False
-        scan.error = f"{source.name or 'root'} ({source.location.path}): {exc}"
+        scan.error = (
+            f"{source.name or 'root'} ({source.location.source_locator()[1]}): {exc}"
+        )
     scan.resources = dict(sorted(scan.resources.items()))
     return scan
 
@@ -703,6 +656,153 @@ def _check_destinations(catalog: Catalog, root: Path) -> None:
             raise ValueError(f"Overlapping discovery destination: {path}")
 
 
+_LocatorKey = tuple[ServiceType, Literal["id", "path"], tuple[str, ...], str]
+_Identity = tuple[ServiceType, str | None, str]
+
+
+def _locator_key(address: Location) -> _LocatorKey:
+    service = address.service_type
+    assert service is not None
+    scope: tuple[str, ...] = ()
+    if service == ServiceType.S3:
+        assert address.bucket is not None
+        return service, "path", ("bucket", address.bucket), address.remote_path or ""
+    if service == ServiceType.SHAREPOINT:
+        if address.drive_id:
+            scope = ("driveId", address.drive_id)
+        else:
+            host = urlsplit(address.path or "").hostname or ""
+            scope = (
+                "siteId" if address.site_id else "site",
+                address.site_id or (address.site or "").casefold(),
+                (address.drive or "").casefold(),
+                host,
+            )
+    if address.service_id:
+        return service, "id", scope, address.service_id
+    if service == ServiceType.GOOGLE_DRIVE:
+        if address.root_id:
+            scope = ("rootId", address.root_id)
+        elif address.drive_id:
+            scope = ("driveId", address.drive_id)
+        elif address.drive:
+            scope = ("drive", address.drive.lower().replace(" ", "").strip())
+    path = address.remote_path or ""
+    return (
+        service,
+        "path",
+        scope,
+        path.casefold() if service == ServiceType.SHAREPOINT else path,
+    )
+
+
+def _observed_keys(location: Location) -> set[_LocatorKey]:
+    authoritative, _ = location.source_locator()
+    address = source_address(location)
+    if address is None:
+        raise ValueError("A discovery observation requires a provider source")
+    keys = {_locator_key(address)}
+    for field in ("path", "uri", "serviceId"):
+        if (
+            field == authoritative
+            or getattr(location, "service_id" if field == "serviceId" else field)
+            is None
+        ):
+            continue
+        try:
+            companion = source_address(location.model_copy(update={"locate_by": field}))
+        except ValueError:
+            # A provider web link or display path need not be an address Fileroute can resolve.
+            continue
+        if companion is None:
+            continue
+        key = _locator_key(companion)
+        if companion.service_id and companion.service_id != location.service_id:
+            continue
+        if (
+            field == "uri"
+            and key[1] == "path"
+            and location.path is not None
+            and key[3]
+            != (
+                location.path.casefold()
+                if key[0] == ServiceType.SHAREPOINT
+                else location.path
+            )
+        ):
+            continue
+        keys.add(key)
+        if (
+            key[0] == ServiceType.GOOGLE_DRIVE
+            and key[1] == "path"
+            and companion.root_id is not None
+            and companion.root_id == companion.drive_id
+        ):
+            keys.add((key[0], "path", ("driveId", companion.root_id), key[3]))
+    return keys
+
+
+def _root_keys(owner: Catalog, scan: DiscoveryScan) -> set[_LocatorKey]:
+    if scan.root is None:
+        return set()
+    keys = _observed_keys(scan.root)
+    if len(owner.sources) == 1:
+        address = source_address(owner.sources[0])
+        if address is not None:
+            keys.add(_locator_key(address))
+    if scan.root.service_type == ServiceType.GOOGLE_DRIVE and scan.root.service_id:
+        keys.add((
+            ServiceType.GOOGLE_DRIVE,
+            "path",
+            ("rootId", scan.root.service_id),
+            "",
+        ))
+        if scan.root.drive_id == scan.root.service_id:
+            keys.add((
+                ServiceType.GOOGLE_DRIVE,
+                "path",
+                ("driveId", scan.root.service_id),
+                "",
+            ))
+    return {key for key in keys if key[1] == "path"}
+
+
+def _observed_identity(
+    service: ServiceType | None, drive_id: str | None, item_id: str | None
+) -> _Identity:
+    if (
+        service is None
+        or not item_id
+        or (service == ServiceType.SHAREPOINT and not drive_id)
+    ):
+        raise ValueError("Discovery observation needs a provider and scoped serviceId")
+    return service, drive_id if service == ServiceType.SHAREPOINT else None, item_id
+
+
+def _covered_path(
+    source: Location, locator: _LocatorKey, owner: Catalog, roots: set[_LocatorKey]
+) -> bool:
+    service, _, namespace, value = locator
+    address = source_address(source)
+    if address is None or not address.remote_path:
+        return False
+    for root_service, _, root_namespace, prefix in roots:
+        prefix = prefix.rstrip("/")
+        if (
+            root_service != service
+            or root_namespace != namespace
+            or (prefix and not value.startswith(prefix + "/"))
+        ):
+            continue
+        if len(owner.sources) != 1 or owner.sources[0].resource_path_template is None:
+            return True
+        parts = address.remote_path.split("/")
+        relative = "/".join(parts[len(prefix.split("/")) :] if prefix else parts)
+        if match_source_path(owner.sources[0], relative) is not None:
+            return True
+    return False
+
+
 def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     """Preserve registered identity and authored resource metadata while updating observations.
 
@@ -711,8 +811,8 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     it never claims a provider version is a downloaded-content checksum.
     """
     catalog = request.catalog.model_copy(deep=True)
-    existing: dict[tuple[ServiceType, str], tuple[Catalog, str, str, Resource]] = {}
-    existing_scopes: dict[tuple[ServiceType, str], str] = {}
+    existing: dict[_LocatorKey, tuple[Catalog, str, str, Resource]] = {}
+    existing_scopes: dict[_LocatorKey, str] = {}
     scopes = {scan.scope for scan in request.scans}
     for scope in sorted(scopes):
         owner = _catalog_at(catalog, scope)
@@ -723,25 +823,29 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
             if len(resource.sources) != 1:
                 # Manually authored non-transfer products remain outside inventory.
                 continue
-            identity = _identity(resource.sources[0])
-            if identity is None:
+            address = source_address(resource.sources[0])
+            if address is None:
                 continue
+            locator = _locator_key(address)
             parent_scope = (
                 row.name_path.rsplit(".", 1)[0] if "." in row.name_path else ""
             )
             parent = _catalog_at(owner, parent_scope)
             name = row.name_path.rsplit(".", 1)[-1]
             registered = ".".join(filter(None, (scope, row.name_path)))
-            if identity in existing and existing[identity][2] != registered:
-                raise ValueError(f"Duplicate remote identity {identity}: {registered}")
-            existing[identity] = parent, name, registered, resource
-            existing_scopes[identity] = scope
+            if locator in existing and existing[locator][2] != registered:
+                raise ValueError(f"Duplicate source locator {locator}: {registered}")
+            existing[locator] = parent, name, registered, resource
+            existing_scopes[locator] = scope
 
     result = DiscoveryResult(catalog=catalog)
-    seen: set[tuple[ServiceType, str]] = set()
+    seen: set[_Identity] = set()
+    matched: set[_LocatorKey] = set()
     scan_by_scope = {scan.scope: scan for scan in request.scans}
+    roots_by_scope = {}
     for scan in request.scans:
         owner = _catalog_at(catalog, scan.scope)
+        roots = roots_by_scope[scan.scope] = _root_keys(owner, scan)
         if not scan.complete:
             result.complete = False
             result.errors.append(
@@ -750,48 +854,80 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
         for key, observed in scan.resources.items():
             if len(observed.sources) != 1:
                 raise ValueError("Discovered resources require exactly one source")
-            identity = _identity(observed.sources[0])
-            if identity is None:
-                raise ValueError(
-                    f"Discovered source lacks stable provider/serviceId: {key}"
-                )
+            fresh = observed.sources[0]
+            identity = _observed_identity(
+                fresh.service_type, fresh.drive_id, fresh.service_id
+            )
             if identity in seen:
                 raise ValueError(f"Remote identity observed more than once: {identity}")
             seen.add(identity)
-            metadata = dict(
-                (observed.sources[0].model_extra or {}).get("discovery", {})
-            )
-            if identity in existing:
-                parent, name, registered, resource = existing[identity]
+            metadata = dict((fresh.model_extra or {}).get("discovery", {}))
+            keys = _observed_keys(fresh)
+            relative = metadata.get("relativePath")
+            if isinstance(relative, str):
+                keys.update(
+                    (
+                        service,
+                        kind,
+                        scope,
+                        "/".join(
+                            filter(
+                                None,
+                                (
+                                    prefix.rstrip("/"),
+                                    relative.casefold()
+                                    if service == ServiceType.SHAREPOINT
+                                    else relative,
+                                ),
+                            )
+                        ),
+                    )
+                    for service, kind, scope, prefix in roots
+                    if service == identity[0]
+                )
+                if identity[0] == ServiceType.SHAREPOINT:
+                    keys.update(
+                        (service, "id", scope, identity[2])
+                        for service, _, scope, _ in roots
+                        if service == identity[0]
+                    )
+            matching_keys = keys & existing.keys()
+            if len(matching_keys) > 1 or matching_keys & matched:
+                raise ValueError(f"Ambiguous discovery match for {identity}")
+            if matching_keys:
+                (locator,) = matching_keys
+                matched.add(locator)
+                parent, name, registered, resource = existing[locator]
                 source = resource.sources[0]
                 prior = dict((source.model_extra or {}).get("discovery", {}))
                 statuses = _changed_observations(prior, metadata)
-                source_data = source.model_dump(by_alias=True, exclude_unset=True)
-                # Keep a bound source's authored locators when discovery observes its ID.
-                if source.binding is None:
-                    fresh = parse_location(
-                        observed.sources[0].model_copy(deep=True)
-                    ).model_dump(by_alias=True, exclude_unset=True)
-                    for field in (
-                        "path",
-                        "serviceType",
-                        "serviceId",
-                        "entityType",
-                        "remotePath",
-                        "drive",
-                        "driveId",
-                        "site",
-                        "siteId",
-                        "bucket",
-                    ):
-                        if field in fresh:
-                            source_data[field] = fresh[field]
-                        else:
-                            source_data.pop(field, None)
-                source_data["discovery"] = metadata
+                if (
+                    source.service_id not in (None, identity[2])
+                    and "changed" not in statuses
+                ):
+                    statuses = [
+                        status for status in statuses if status != "unchanged"
+                    ] + ["changed"]
+                updated_source = refresh_source(
+                    source,
+                    ResolvedLocation(
+                        identity[0],
+                        fresh.path,
+                        identity[2],
+                        fresh.entity_type,
+                        {
+                            field: value
+                            for field in ("drive_id", "site_id", "root_id", "bucket")
+                            if (value := getattr(fresh, field)) is not None
+                        },
+                        fresh.uri,
+                    ),
+                )
+                assert updated_source.model_extra is not None
+                updated_source.model_extra["discovery"] = metadata
                 resource = resource.model_copy(
                     update={
-                        "sources": [Location.model_validate(source_data)],
+                        "sources": [updated_source],
                         "path_properties": observed.path_properties,
                     }
                 )
@@ -813,30 +949,51 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                     resource=registered,
                     scope=scan.scope,
                     service_type=identity[0],
-                    service_id=identity[1],
+                    service_id=identity[2],
+                    drive_id=identity[1],
                     local_path=resource.path,
                     statuses=statuses,
                     path_properties=observed.path_properties or {},
                     metadata=metadata,
                 )
             )
-    for identity, (_, _, registered, resource) in existing.items():
-        if identity in seen:
+    for locator, (_, _, registered, resource) in existing.items():
+        if locator in matched:
             continue
-        prior = dict((resource.sources[0].model_extra or {}).get("discovery", {}))
-        scope = str(prior.get("scope", existing_scopes[identity]))
+        source = resource.sources[0]
+        prior = dict((source.model_extra or {}).get("discovery", {}))
+        scope = str(prior.get("scope", existing_scopes[locator]))
         scan = scan_by_scope.get(scope)
         if scan is None:
             continue
+        service, kind, namespace, value = locator
+        roots = roots_by_scope[scope]
+        if kind == "id":
+            covered = scan.root is None or (
+                scan.root.service_type == service
+                and (
+                    service != ServiceType.SHAREPOINT
+                    or namespace == ("driveId", scan.root.drive_id)
+                    or any(
+                        root_service == service and root_namespace == namespace
+                        for root_service, _, root_namespace, _ in roots
+                    )
+                )
+            )
+        else:
+            covered = _covered_path(source, locator, _catalog_at(catalog, scope), roots)
         result.observations.append(
             DiscoveryObservation(
                 resource=registered,
                 scope=scope,
-                service_type=identity[0],
-                service_id=identity[1],
+                service_type=service,
+                service_id=value if kind == "id" else source.service_id,
+                drive_id=source.drive_id if service == ServiceType.SHAREPOINT else None,
                 local_path=resource.path,
                 observed=False,
-                statuses=["missing_from_scope" if scan.complete else "unknown"],
+                statuses=[
+                    "missing_from_scope" if scan.complete and covered else "unknown"
+                ],
                 metadata=prior,
                 error=scan.error,
             )
@@ -913,7 +1070,13 @@ def discover_report(
     before = load(request.descriptor, resolve_references=True)
     sources = _prepare_discovery(request.descriptor, root, request.selector)
     roots = {
-        source.name: source.location.service_id or source.location.path
+        source.name: (
+            source.address.service_id
+            if source.service == ServiceType.GOOGLE_DRIVE and source.address.service_id
+            else source.location.uri
+            if source.location.source_locator()[0] == "uri"
+            else json.dumps(_locator_key(source.address))
+        )
         for source in sources
     }
     if previous is not None and previous.roots != roots:
@@ -938,27 +1101,72 @@ def discover_report(
     )
     positives = [row for row in result.observations if row.observed and row.service_id]
     if previous is not None:
-        prior = {(row.service_type, row.service_id): row for row in previous.files}
+        prior = {
+            _observed_identity(row.service_type, row.drive_id, row.service_id): row
+            for row in previous.files
+        }
         if len(prior) != len(previous.files):
             raise ValueError(
                 "Duplicate provider identity in previous discovery inventory"
             )
+        by_registration = {
+            (row.scope, row.resource): identity for identity, row in prior.items()
+        }
+        authored = {
+            row.name_path: row.model.sources[0]
+            for row in walk(before)
+            if isinstance(row.model, Resource) and len(row.model.sources) == 1
+        }
         for row in positives:
-            old = prior.pop((row.service_type, row.service_id), None)
-            row.statuses = (
-                _changed_observations(old.metadata, row.metadata) if old else ["new"]
+            identity = _observed_identity(
+                row.service_type, row.drive_id, row.service_id
             )
-        existing = {(row.service_type, row.service_id) for row in result.observations}
+            source = authored.get(row.resource)
+            registered = by_registration.get((row.scope, row.resource))
+            if registered is not None and registered in prior and source is not None:
+                address = source_address(source)
+                if address is not None and _locator_key(address)[1] == "path":
+                    old = prior.pop(registered)
+                    row.statuses = _changed_observations(old.metadata, row.metadata)
+                    if registered != identity and "changed" not in row.statuses:
+                        row.statuses = [
+                            status for status in row.statuses if status != "unchanged"
+                        ]
+                        row.statuses.append("changed")
+                    continue
+            old = prior.pop(identity, None)
+            if old:
+                row.statuses = _changed_observations(old.metadata, row.metadata)
+            elif "changed" not in row.statuses:
+                row.statuses = ["new"]
+        existing = {
+            _observed_identity(row.service_type, row.drive_id, row.service_id)
+            for row in result.observations
+            if row.service_type
+            and row.service_id
+            and (row.service_type != ServiceType.SHAREPOINT or row.drive_id)
+        }
         by_scope = {scan.scope: scan for scan in scans}
+        templates = {source.name: source.location for source in sources}
         for identity, old in prior.items():
             if identity not in existing:
-                scan = by_scope[old.scope]
+                scan = by_scope.get(old.scope)
+                if scan is None:
+                    raise ValueError(
+                        f"Unknown scope in previous discovery inventory: {old.scope!r}"
+                    )
+                relative = old.metadata.get("relativePath")
+                covered = not isinstance(relative, str) or (
+                    match_source_path(templates[old.scope], relative) is not None
+                )
                 result.observations.append(
                     old.model_copy(
                         update={
                             "observed": False,
                             "statuses": [
-                                "missing_from_scope" if scan.complete else "unknown"
+                                "missing_from_scope"
+                                if scan.complete and covered
+                                else "unknown"
                             ],
                             "error": scan.error,
                         }

@@ -11,8 +11,11 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    field_validator,
     PrivateAttr,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    WrapSerializer,
+    field_validator,
     model_validator,
 )
 
@@ -95,22 +98,17 @@ class _Metadata(BaseModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
 
-class LocationBinding(BaseModel):
-    """Choose the authoritative locator for a Google Drive file source."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    by: tuple[Literal["serviceId", "path"]] = Field(
-        description="Choose exactly one locator: serviceId or path.",
-        examples=[["serviceId"], ["path"]],
-    )
+LocatorField = Literal["path", "uri", "serviceId"]
+_LOCATOR_FIELDS: tuple[LocatorField, ...] = ("path", "uri", "serviceId")
+_URI_PATTERN = r"^[A-Za-z][A-Za-z0-9+.-]*://"
+_SOURCE_URI_PATTERN = _URI_PATTERN + r"[^/?#\s]+"
 
 
 class Location(_Metadata):
     """Upstream input or downstream destination, with optional provider metadata.
 
-    ``path`` may be a local provenance file or remote URL. ``serviceType`` uses
-    OpenMetadata's drive service vocabulary; it is resolved only for transfers.
+    Sources distinguish paths from provider URIs. Targets retain their historic
+    ``path`` and ``remotePath`` fields. Catalog validation enforces these roles.
     """
 
     model_config = ConfigDict(
@@ -128,25 +126,21 @@ class Location(_Metadata):
                         "before_push",
                     )
                 ]
-            },
-            "if": {
-                "required": ["binding"],
-                "properties": {"binding": {"type": "object"}},
-            },
-            "then": {
-                "properties": {
-                    "serviceType": {"enum": ["GoogleDrive", None]},
-                    "entityType": {"enum": ["File", None]},
-                    "resourcePathTemplate": {"type": "null"},
-                }
-            },
+            }
         },
     )
 
-    path: str = Field(
+    path: str | None = Field(
+        default=None,
         min_length=1,
-        description="Authored remote URL or provider-scoped path. A source may also be a local provenance path; pull requires a supported remote source.",
-        examples=["s3://example-reports/monthly/report.csv", "docs/report.qmd"],
+        description="Provider-scoped source path or local provenance. For targets this is required and may also be a remote URL.",
+        examples=["monthly/report.csv", "docs/report.qmd"],
+    )
+    uri: str | None = Field(
+        default=None,
+        pattern=_SOURCE_URI_PATTERN,
+        description="Provider locator or external provenance link. Use only on sources.",
+        examples=["s3://example-reports/monthly/report.csv"],
     )
     format: str | None = Field(
         default=None,
@@ -185,12 +179,14 @@ class Location(_Metadata):
     service_id: str | None = Field(
         default=None,
         alias="serviceId",
-        description="Provider item identifier, preferred over path lookup unless binding chooses path. Online resolution can populate it; S3 uses bucket:key.",
+        description="Provider item identifier; S3 uses bucket:key. Authoritative on a source when it is the sole locator or locateBy selects it.",
         examples=["example-reports:monthly/report.csv"],
     )
-    binding: LocationBinding | None = Field(
+    locate_by: LocatorField | None = Field(
         default=None,
-        description="Choose the locator for a concrete Google Drive resource source. Omit to use the provider's default lookup order.",
+        alias="locateBy",
+        description="Select the authoritative source locator. Required when multiple locator fields are present.",
+        examples=["path", "uri", "serviceId"],
     )
     entity_type: EntityTypeValue | None = Field(
         default=None,
@@ -201,7 +197,7 @@ class Location(_Metadata):
     remote_path: str | None = Field(
         default=None,
         alias="remotePath",
-        description="Supplemental path within the remote namespace. Resolution may derive it without changing the authored path; parent traversal is not allowed.",
+        description="Target-only resolved path within the remote namespace.",
         examples=["monthly/report.csv"],
     )
     site: str | None = Field(
@@ -224,6 +220,13 @@ class Location(_Metadata):
         alias="driveId",
         description="Resolved SharePoint or Google shared-drive identifier, used to scope item lookup.",
     )
+    root_id: str | None = Field(
+        default=None,
+        alias="rootId",
+        pattern=r"\S",
+        description="Google Drive folder ID. A source located by path uses this folder as its root.",
+        examples=["FOLDER_ID"],
+    )
     bucket: str | None = Field(
         default=None,
         description="S3 bucket namespace, required for S3 paths that are not full URLs.",
@@ -245,30 +248,136 @@ class Location(_Metadata):
                 )
         return value
 
-    @model_validator(mode="after")
-    def _validate_binding(self) -> Location:
-        if self.binding is None:
-            return self
-        if self.service_type not in (None, ServiceType.GOOGLE_DRIVE):
-            raise ValueError("binding is supported only for Google Drive sources")
-        if self.resource_path_template is not None or self.entity_type not in (
-            None,
-            "File",
-        ):
-            raise ValueError("binding requires a concrete file source")
-        return self
+    def source_locator(self) -> tuple[LocatorField, str]:
+        """Return the sole authoritative locator, without provider I/O."""
+        if self.service_id is not None and not self.service_id.strip():
+            raise ValueError("Source serviceId must not be blank")
+        values = {"path": self.path, "uri": self.uri, "serviceId": self.service_id}
+        fields = [key for key in _LOCATOR_FIELDS if values[key] is not None]
+        if self.locate_by is not None:
+            field = self.locate_by
+        elif len(fields) == 1:
+            field = fields[0]
+        elif not fields:
+            raise ValueError("A source needs path, uri, or serviceId")
+        else:
+            raise ValueError(
+                "A source with multiple locators needs locateBy; run fileroute migrate for legacy sources"
+            )
+        value = values[field]
+        if value is None:
+            raise ValueError(f"Source locateBy: {field} requires a value for {field}")
+        return field, value
+
+    def target_path(self) -> str:
+        """Return the required target address."""
+        if self.path is None:
+            raise ValueError("A target requires path")
+        return self.path
 
 
-def _unbound_location(location: Location) -> Location:
-    if location.binding is not None:
-        raise ValueError("binding is supported only on concrete Resource file sources")
+def _validate_source(location: Location) -> Location:
+    if "remote_path" in location.model_fields_set:
+        raise ValueError(
+            "Source remotePath is no longer supported; run fileroute migrate"
+        )
+    if location.path is not None and re.match(_URI_PATTERN, location.path):
+        raise ValueError(
+            "Use uri for a source URL; run fileroute migrate for legacy sources"
+        )
+    field, _ = location.source_locator()
+    if field == "serviceId" and location.service_type is None:
+        raise ValueError("A serviceId source requires serviceType")
+    if location.root_id is not None and location.service_type not in (
+        None,
+        ServiceType.GOOGLE_DRIVE,
+    ):
+        raise ValueError("Source rootId is supported only for Google Drive")
     return location
 
 
-_UnboundLocation = Annotated[
+def _validate_target(location: Location) -> Location:
+    location.target_path()
+    if location.locate_by is not None:
+        raise ValueError("locateBy is supported only on sources")
+    if location.uri is not None or location.root_id is not None:
+        raise ValueError("uri and rootId are supported only on sources")
+    return location
+
+
+def _populated(field: str) -> dict[str, Any]:
+    return {"required": [field], "properties": {field: {"type": "string"}}}
+
+
+def _serialize_source(
+    location: Location, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+) -> Any:
+    data = handler(location)
+    if "remote_path" not in location.model_fields_set:
+        data.pop("remotePath" if info.by_alias else "remote_path", None)
+    return data
+
+
+_SourceLocation = Annotated[
     Location,
-    AfterValidator(_unbound_location),
-    Field(json_schema_extra={"properties": {"binding": {"type": "null"}}}),
+    AfterValidator(_validate_source),
+    WrapSerializer(_serialize_source),
+    Field(
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "properties": {"locateBy": {"type": "null"}},
+                    "oneOf": [_populated(field) for field in _LOCATOR_FIELDS],
+                    "if": _populated("serviceId"),
+                    "then": _populated("serviceType"),
+                },
+                {
+                    "required": ["locateBy"],
+                    "oneOf": [
+                        {
+                            "required": [field, "serviceType"]
+                            if field == "serviceId"
+                            else [field],
+                            "properties": {
+                                field: {"type": "string"},
+                                "locateBy": {"const": field},
+                                **(
+                                    {"serviceType": {"type": "string"}}
+                                    if field == "serviceId"
+                                    else {}
+                                ),
+                            },
+                        }
+                        for field in _LOCATOR_FIELDS
+                    ],
+                },
+            ],
+            "not": {
+                "anyOf": [{"required": [key]} for key in ("remotePath", "remote_path")]
+            },
+            "properties": {
+                "path": {"not": {"pattern": _URI_PATTERN, "type": "string"}},
+                "serviceId": {
+                    "anyOf": [{"type": "string", "pattern": r"\S"}, {"type": "null"}]
+                },
+            },
+            "if": _populated("rootId"),
+            "then": {"properties": {"serviceType": {"enum": ["GoogleDrive", None]}}},
+        }
+    ),
+]
+_TargetLocation = Annotated[
+    Location,
+    AfterValidator(_validate_target),
+    Field(
+        json_schema_extra={
+            "required": ["path"],
+            "properties": {
+                "path": {"type": "string"},
+                **{field: {"type": "null"} for field in ("locateBy", "uri", "rootId")},
+            },
+        }
+    ),
 ]
 
 
@@ -296,20 +405,20 @@ class _Artifact(_Metadata):
         description="Local artifact or directory path relative to the transfer root (current working directory by default). A catalog path anchors inherited target paths.",
         examples=["artifacts"],
     )
-    sources: list[Location] = Field(
+    sources: list[_SourceLocation] = Field(
         default_factory=list,
         description="Upstream inputs or provenance. Pull requires exactly one remote source per selected artifact; sources never select publication destinations.",
         examples=[
             [
                 {
-                    "path": "s3://example-reports/monthly/report.csv",
+                    "uri": "s3://example-reports/monthly/report.csv",
                     "authProfile": "archive-reader",
                 }
             ]
         ],
     )
     # None inherits catalog targets; [] explicitly disables publication.
-    targets: list[_UnboundLocation] | None = Field(
+    targets: list[_TargetLocation] | None = Field(
         default=None,
         description="Publication destinations. Omitted or null inherits the nearest catalog's targets; an empty list opts out. Explicit child targets replace inherited targets.",
         examples=[
@@ -397,7 +506,7 @@ def validate_name(name: str) -> str:
 
 
 def _catalog_schema(schema: dict[str, Any]) -> None:
-    """Expose the input alias and restrict the role of catalog source locations."""
+    """Expose the input alias and reject removed catalog fields."""
     schema["not"] = {
         "anyOf": [
             {"required": [key]}
@@ -407,9 +516,6 @@ def _catalog_schema(schema: dict[str, Any]) -> None:
     schema["properties"]["pathTemplate"] = {
         **schema["properties"]["resourcePathTemplate"],
         "description": "Input alias for resourcePathTemplate; saved using the canonical spelling.",
-    }
-    schema["properties"]["sources"]["items"]["properties"] = {
-        "binding": {"type": "null"}
     }
 
 
@@ -453,13 +559,6 @@ class Catalog(_Artifact):
         default_factory=dict
     )
     _expanded: bool = PrivateAttr(default=False)
-
-    @field_validator("sources")
-    @classmethod
-    def _unbound_sources(cls, sources: list[Location]) -> list[Location]:
-        for source in sources:
-            _unbound_location(source)
-        return sources
 
     @model_validator(mode="before")
     @classmethod
@@ -512,7 +611,6 @@ __all__ = [
     "Catalog",
     "Resource",
     "Location",
-    "LocationBinding",
     "CatalogLink",
     "validate_name",
     "CATALOG_PROFILE",

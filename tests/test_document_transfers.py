@@ -43,7 +43,7 @@ def descriptor(tmp_path, *, source=REMOTE, targets=None, format=None):
             resources={
                 "report": Resource(
                     path="review/report.md",
-                    sources=[Location(path=source, format=format)],
+                    sources=[Location(uri=source, format=format)],
                     targets=targets if targets is not None else [Location(path=REMOTE)],
                 )
             }
@@ -272,7 +272,7 @@ def test_remote_markdown_conversion_is_not_published_without_its_bundle(tmp_path
             resources={
                 "report": Resource(
                     path="report.docx",
-                    sources=[Location(path=REMOTE.replace(".docx", ".md"))],
+                    sources=[Location(uri=REMOTE.replace(".docx", ".md"))],
                     targets=[Location(path=REMOTE.replace(".docx", ".md"))],
                 )
             }

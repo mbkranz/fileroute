@@ -26,6 +26,7 @@ class DiagramNode:
     entity_type: str | None = None
     anchor: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    uri: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,7 @@ def _artifact_label(artifact: Catalog | Resource, fallback: str) -> str:
 def _location_label(location: Location) -> str:
     if location.service_type is not None:
         return location.service_type.value
-    return "Local" if "://" not in location.path else "External"
+    return "External" if location.uri is not None else "Local"
 
 
 class _NodeDetails(TypedDict):
@@ -98,12 +99,16 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         key = f"{kind}:{len(locations) + 1}"
         locations[identity] = key
         label = _location_label(location)
+        locator = (
+            location.target_path() if kind == "target" else location.source_locator()[1]
+        )
         nodes.append(
             DiagramNode(
                 key=key,
                 label=label,
                 kind=kind,
-                path=location.path,
+                path=location.path or locator,
+                uri=location.uri,
                 service_type=location.service_type,
                 entity_type=location.entity_type,
                 **node_details(location, identity),
@@ -255,16 +260,16 @@ def render_mermaid(graph: DescriptorGraph, output: Path | str) -> Path:
 
     def label(node: DiagramNode) -> str:
         if node.kind in {"source", "target"} and node.path:
-            if node.service_type is ServiceType.SHAREPOINT:
+            if node.service_type is ServiceType.SHAREPOINT and "://" in node.path:
                 parts = urlsplit(node.path).path.strip("/").split("/")
                 site = parts[1] if len(parts) > 1 else "SharePoint"
                 return f"SharePoint: {site}/{unquote(parts[-1])}"
-            if node.service_type is ServiceType.GOOGLE_DRIVE:
+            if node.service_type is ServiceType.GOOGLE_DRIVE and "://" in node.path:
                 parts = urlsplit(node.path).path.strip("/").split("/")
                 return f"Google Drive: {parts[-2] if len(parts) > 1 and parts[-1] == 'view' else parts[-1]}"
             if node.service_type is ServiceType.S3:
                 return f"S3: {node.path.removeprefix('s3://')}"
-            return node.path
+            return f"{node.label}: {node.path}" if node.service_type else node.path
         return node.path or node.label
 
     lines = ["flowchart LR"]

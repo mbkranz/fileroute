@@ -1,6 +1,7 @@
-"""A source binding selects the existing ID or scoped-path lookup."""
+"""A source locator selects an ID, scoped path, or URI lookup."""
 
 import json
+from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -13,13 +14,14 @@ from fileroute.clients.googledrive import (
     GDriveApiFile,
     GoogleDriveClient,
 )
-from fileroute.descriptor import load
+from fileroute.descriptor import load, resolve
+from fileroute.diagram import load_graph
 from fileroute.discovery import (
     DiscoveryScan,
     ReconcileDiscoveryRequest,
     reconcile_discovery,
 )
-from fileroute.exceptions import AmbiguousPathError
+from fileroute.exceptions import AmbiguousPathError, GoogleDriveError
 from fileroute.models import Catalog, Location, Resource
 from fileroute.transfer import plan_pull, pull
 
@@ -95,47 +97,94 @@ def drive(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "binding_fields, expected_id",
+    "locator_fields, expected_id",
     [
-        ({}, "file-a"),
-        ({"binding": None}, "file-a"),
-        ({"binding": {"by": ["serviceId"]}}, "file-a"),
-        ({"binding": {"by": ["path"]}}, "file-b"),
+        ({"path": None, "drive": None}, "file-a"),
+        ({"locateBy": "serviceId"}, "file-a"),
+        ({"locateBy": "path"}, "file-b"),
     ],
 )
 def test_pull_can_follow_the_saved_id_or_the_current_path(
-    tmp_path, drive, binding_fields, expected_id
+    tmp_path, drive, locator_fields, expected_id
 ):
     path = tmp_path / "catalog.json"
-    location = source(serviceId="file-a", **binding_fields)
+    location = source(serviceId="file-a", **locator_fields)
     path.write_text(json.dumps(catalog(location)))
 
+    before = path.read_bytes()
     (receipt,) = pull(plan_pull(path, root=tmp_path, selector="report"))
 
     assert receipt.source_id == expected_id
+    assert receipt.source_path == (
+        "Review/current.txt" if expected_id == "file-b" else None
+    )
+    assert path.read_bytes() == before
     assert (tmp_path / "local/current.txt").read_text() == expected_id
 
 
+def test_path_bound_pull_emits_refreshed_metadata_in_both_json_receipts(
+    tmp_path, drive, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    descriptor = tmp_path / "catalog.json"
+    locator = source(
+        serviceId="file-a",
+        uri="https://drive.google.com/file/d/file-a/view",
+        locateBy="path",
+    )
+    descriptor.write_text(json.dumps(catalog(locator)))
+    before = descriptor.read_bytes()
+
+    result = CliRunner().invoke(
+        app, ["pull", str(descriptor), "--format", "json", "--run-dir", "runs"]
+    )
+
+    assert result.exit_code == 0, result.output
+    (receipt,) = json.loads(result.stdout)
+    assert receipt["source_id"] == "file-b"
+    assert receipt["source_path"] == "Review/current.txt"
+    assert receipt["source_scope"] == {
+        "root_id": "reviews-drive",
+        "drive_id": "reviews-drive",
+    }
+    assert receipt["source_url"] == "https://drive.google.com/file/d/file-b/view"
+    assert json.loads(Path(receipt["report"]).read_text()) == receipt
+    assert descriptor.read_bytes() == before
+
+
 @pytest.mark.parametrize(
-    "fields",
+    "fields,expected_id",
     [
-        {"path": "https://drive.google.com/file/d/file-a/view"},
-        {"path": "https://drive.google.com/file/d/file-b/view", "serviceId": "file-a"},
+        ({"uri": "https://drive.google.com/file/d/file-a/view"}, "file-a"),
+        (
+            {
+                "uri": "https://drive.google.com/file/d/file-b/view",
+                "serviceId": "file-a",
+                "serviceType": "GoogleDrive",
+                "locateBy": "serviceId",
+            },
+            "file-a",
+        ),
+        (
+            {
+                "uri": "https://drive.google.com/file/d/file-b/view",
+                "serviceId": "file-a",
+                "locateBy": "uri",
+            },
+            "file-b",
+        ),
     ],
 )
-def test_direct_id_lookup_uses_the_saved_id_or_a_file_url(drive, fields):
+def test_direct_lookup_uses_only_the_chosen_locator(drive, fields, expected_id):
     client, _ = drive
-    location = Location.model_validate({**fields, "binding": {"by": ["serviceId"]}})
-    assert client.get_from_location(location).id == "file-a"
+    location = Location.model_validate(fields)
+    assert client.get_from_location(location).id == expected_id
 
 
-@pytest.mark.parametrize("path", ["/drive/folders/file-a", "/drive/search?id=file-a"])
-def test_id_binding_does_not_infer_ids_from_folder_or_search_urls(drive, path):
+def test_uri_locator_does_not_resolve_a_drive_search(drive):
     client, _ = drive
-    location = Location(
-        path=f"https://drive.google.com{path}", binding={"by": ["serviceId"]}
-    )
-    with pytest.raises(ValueError, match="file URL"):
+    location = Location(uri="https://drive.google.com/drive/search?id=file-a")
+    with pytest.raises(ValueError, match="file or folder URI"):
         client.get_from_location(location)
 
 
@@ -147,34 +196,97 @@ def test_direct_path_lookup_normalizes_and_prefers_drive_id_scope(drive):
             drive="Ignored name",
             driveId="reviews-drive",
             serviceId="file-a",
-            binding={"by": ["path"]},
+            locateBy="path",
         )
     )
 
     assert client.get_from_location(by_path).id == "file-b"
 
 
-@pytest.mark.parametrize("failure", ["missing_id", "missing_path", "ambiguous_path"])
+@pytest.mark.parametrize(
+    "failure", ["missing_id", "missing_path", "ambiguous_path", "ambiguous_parent"]
+)
 def test_selected_lookup_failure_never_falls_back(drive, failure):
     client, files = drive
     selector = "serviceId" if failure == "missing_id" else "path"
-    location = Location.model_validate(
-        source(serviceId="file-a", binding={"by": [selector]})
-    )
+    location = Location.model_validate(source(serviceId="file-a", locateBy=selector))
     if failure == "missing_id":
         del files["file-a"]
     elif failure == "missing_path":
         del files["file-b"]
+    elif failure == "ambiguous_parent":
+        files["extra"] = files["review"].model_copy(update={"id": "extra"})
     else:
         files["extra"] = files["file-b"].model_copy(update={"id": "extra"})
 
-    error = AmbiguousPathError if failure == "ambiguous_path" else FileNotFoundError
+    error = AmbiguousPathError if failure.startswith("ambiguous") else FileNotFoundError
     with pytest.raises(error):
         client.get_from_location(location)
 
 
+def test_drive_id_reports_moved_path_only_when_lineage_is_accessible(
+    tmp_path, drive, monkeypatch
+):
+    client, files = drive
+    files["file-a"].name = "renamed.txt"
+    files["ready"] = GDriveApiFile(
+        id="ready",
+        name="Ready",
+        parents=["reviews-drive"],
+        mimeType=FOLDER_MIME,
+        trashed=False,
+    )
+    files["reviews-drive"] = GDriveApiFile(
+        id="reviews-drive", name="Reviews", mimeType=FOLDER_MIME, trashed=False
+    )
+    locator = source(
+        serviceId="file-a",
+        rootId="reviews-drive",
+        uri="https://drive.google.com/file/d/old",
+        locateBy="serviceId",
+    )
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(catalog(locator)))
+    before = path.read_bytes()
+
+    (receipt,) = pull(plan_pull(path, root=tmp_path))
+    assert receipt.source_path == "Ready/renamed.txt"
+    assert receipt.source_scope["root_id"] == "reviews-drive"
+    assert receipt.source_id == "file-a"
+    assert path.read_bytes() == before
+
+    get_file = client.get_file
+    status = 403
+    reason = "insufficientFilePermissions"
+
+    def lookup(item_id):
+        if item_id == "ready":
+            raise GoogleDriveError(
+                "ancestor could not be inspected",
+                status_code=status,
+                response_json={"error": {"errors": [{"reason": reason}]}},
+            )
+        return get_file(item_id)
+
+    monkeypatch.setattr(client, "get_file", lookup)
+    (receipt,) = pull(plan_pull(path, root=tmp_path))
+    assert receipt.source_id == "file-a" and receipt.source_path is None
+    assert path.read_bytes() == before
+    refreshed = resolve(load(path), online=True).resources["report"].sources[0]
+    assert refreshed.path is None and refreshed.service_id == "file-a"
+    write = CliRunner().invoke(app, ["resolve", str(path), "--online", "--write"])
+    assert write.exit_code == 0, write.output
+    assert (
+        "path" not in json.loads(path.read_text())["resources"]["report"]["sources"][0]
+    )
+
+    reason = "rateLimitExceeded"
+    with pytest.raises(GoogleDriveError, match="could not be inspected"):
+        pull(plan_pull(path, root=tmp_path))
+
+
 @pytest.mark.parametrize("drive_name", ["Reviews", None])
-def test_pull_dry_run_validates_path_binding_without_authenticating(
+def test_pull_dry_run_validates_path_locator_without_authenticating(
     tmp_path, monkeypatch, drive_name
 ):
     monkeypatch.chdir(tmp_path)
@@ -184,9 +296,7 @@ def test_pull_dry_run_validates_path_binding_without_authenticating(
     path = tmp_path / "catalog.json"
     path.write_text(
         json.dumps(
-            catalog(
-                source(drive=drive_name, serviceId="file-a", binding={"by": ["path"]})
-            )
+            catalog(source(drive=drive_name, serviceId="file-a", locateBy="path"))
         )
     )
 
@@ -202,14 +312,14 @@ def test_pull_dry_run_validates_path_binding_without_authenticating(
 
 
 @pytest.mark.parametrize("saved_id", [{}, {"serviceId": "file-a"}])
-def test_resolve_selected_bound_source_preserves_authored_id_in_linked_owner(
+def test_resolve_selected_path_refreshes_id_only_in_linked_owner(
     tmp_path, drive, saved_id
 ):
     parent = tmp_path / "catalog.json"
     owner = tmp_path / "review.json"
     parent.write_text(json.dumps({"catalogs": {"review": {"descriptor": owner.name}}}))
     before = parent.read_bytes()
-    location = source(path="Review//current.txt", binding={"by": ["path"]}, **saved_id)
+    location = source(path="Review//current.txt", locateBy="path", **saved_id)
     owner.write_text(json.dumps(catalog(location, name="targets")))
 
     result = CliRunner().invoke(
@@ -229,22 +339,27 @@ def test_resolve_selected_bound_source_preserves_authored_id_in_linked_owner(
     metadata = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
     assert metadata == {
         **location,
-        "remotePath": "Review/current.txt",
+        "serviceId": "file-b",
+        "uri": "https://drive.google.com/file/d/file-b/view",
         "entityType": "File",
     }
     assert parent.read_bytes() == before
 
 
-def test_discovery_updates_metadata_without_replacing_bound_locator(tmp_path):
-    authored = source(serviceId="file-a", binding={"by": ["path"]})
+def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
+    authored = source(rootId="folder", serviceId="file-a", locateBy="path")
     document = Catalog.model_validate(catalog(authored))
     observed = Resource(
         path="local/ready.txt",
         sources=[
             Location(
-                path="https://drive.google.com/file/d/file-a/view",
-                serviceId="file-a",
-                discovery={"relativePath": "Ready/current.txt", "version": "2"},
+                uri="https://drive.google.com/file/d/file-b/view",
+                serviceId="file-b",
+                serviceType="GoogleDrive",
+                rootId="folder",
+                path="Review/current.txt",
+                locateBy="serviceId",
+                discovery={"relativePath": "Review/current.txt", "version": "2"},
             )
         ],
     )
@@ -263,38 +378,108 @@ def test_discovery_updates_metadata_without_replacing_bound_locator(tmp_path):
     bound = report.catalog.resources["report"].sources[0]
     assert bound.model_dump(mode="json", by_alias=True, exclude_unset=True) == {
         **authored,
-        "discovery": {"relativePath": "Ready/current.txt", "version": "2"},
+        "serviceId": "file-b",
+        "uri": "https://drive.google.com/file/d/file-b/view",
+        "discovery": {"relativePath": "Review/current.txt", "version": "2"},
     }
 
 
-@pytest.mark.parametrize("by", [["path"], ["serviceId"]])
-def test_catalog_schema_accepts_one_binding_selector(by):
-    document = catalog(source(serviceId="file-a", binding={"by": by}))
-    Catalog.model_validate(document)
+@pytest.mark.parametrize("selector", ["path", "serviceId", "uri"])
+def test_catalog_schema_accepts_one_locator_selector(selector):
+    document = catalog(
+        source(
+            serviceId="file-a",
+            uri="https://drive.google.com/file/d/file-a/view",
+            locateBy=selector,
+        )
+    )
+    location = Catalog.model_validate(document).resources["report"].sources[0]
+    assert location.locate_by == selector
+    assert location.model_dump(by_alias=True)["locateBy"] == selector
     Draft202012Validator(Catalog.model_json_schema(by_alias=True)).validate(document)
 
 
-BOUND_SOURCE = source(serviceId="file-a", binding={"by": ["path"]})
+@pytest.mark.parametrize(
+    "locator",
+    [
+        {"uri": "https://drive.google.com/file/d/file-a/view"},
+        {"serviceId": "file-a", "serviceType": "GoogleDrive"},
+        {"serviceType": "GoogleDrive", "rootId": "review", "path": "current.txt"},
+        {"serviceType": "SharePoint", "driveId": "drive-a", "serviceId": "file-a"},
+        {"serviceType": "S3", "bucket": "bucket", "path": "reports/current.csv"},
+        {"path": "reports/presentation.qmd"},
+        {"path": "reports/presentation.qmd", "binding": {"by": ["serviceId"]}},
+        {"uri": "https://example.org/citation"},
+    ],
+)
+def test_single_locator_needs_no_selector_and_round_trips(locator):
+    document = catalog(locator)
+    model = Catalog.model_validate(document)
+    schema = Draft202012Validator(Catalog.model_json_schema(by_alias=True))
+    schema.validate(document)
+    dumped = model.model_dump(mode="json", by_alias=True)
+    schema.validate(dumped)
+    assert Catalog.model_validate(dumped) == model
+
+
+def test_id_only_source_is_listed_and_diagrammed_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        GoogleDriveClient, "build_default", lambda: pytest.fail("authenticated")
+    )
+    descriptor = tmp_path / "catalog.json"
+    descriptor.write_text(
+        json.dumps(catalog({"serviceId": "file-a", "serviceType": "GoogleDrive"}))
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "list",
+            str(descriptor),
+            "--select",
+            "/resources/report/sources/0",
+            "--format",
+            "json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (row,) = json.loads(result.output)["locations"]
+    assert row["location"] == {"serviceType": "GoogleDrive", "serviceId": "file-a"}
+    (node,) = [node for node in load_graph(descriptor).nodes if node.kind == "source"]
+    assert node.path == "file-a" and node.uri is None
+
+
+SELECTED_SOURCE = source(serviceId="file-a", locateBy="path")
 
 
 @pytest.mark.parametrize(
     "document",
     [
-        catalog(source(binding={"by": []})),
-        catalog(source(binding={"by": ["path", "serviceId"]})),
-        catalog(source(binding={"by": ["unknown"]})),
-        catalog(source(binding={"by": ["path"], "root": {"serviceId": "folder"}})),
-        catalog({key: value for key, value in BOUND_SOURCE.items() if key != "path"}),
-        {"sources": [BOUND_SOURCE]},
-        {"targets": [BOUND_SOURCE]},
+        catalog(source(locateBy=[])),
+        catalog(source(locateBy=["path"])),
+        catalog(source(locateBy="unknown")),
+        catalog(source(locateBy={"by": ["path"]})),
+        catalog({
+            key: value for key, value in SELECTED_SOURCE.items() if key != "path"
+        }),
+        catalog({"path": "s3://bucket/legacy.csv"}),
+        catalog({"uri": "s3://bucket/legacy.csv", "remotePath": None}),
+        catalog({"uri": "s3://bucket/legacy.csv", "remote_path": "legacy.csv"}),
+        catalog({"serviceId": "file-a"}),
+        catalog({"serviceType": "GoogleDrive", "serviceId": " "}),
+        catalog(source(serviceId="file-a")),
+        catalog(source(serviceId="file-a", binding={"by": ["path"]})),
+        {"targets": [{"path": "target.txt", "locateBy": "path"}]},
         {
             "resources": {
-                "report": {"path": "local/current.txt", "targets": [BOUND_SOURCE]}
+                "report": {
+                    "path": "local/current.txt",
+                    "targets": [{"path": "target.txt", "locateBy": "path"}],
+                }
             }
         },
     ],
 )
-def test_catalog_schema_and_runtime_reject_invalid_binding_shape_or_role(document):
+def test_catalog_schema_and_runtime_reject_invalid_source_selector_or_role(document):
     with pytest.raises(ValueError):
         Catalog.model_validate(document)
     validator = Draft202012Validator(Catalog.model_json_schema(by_alias=True))

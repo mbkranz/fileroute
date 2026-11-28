@@ -14,6 +14,7 @@ def client(monkeypatch, *, item=None, uploads=None):
     uploads = uploads if uploads is not None else []
     value = SimpleNamespace(
         get_from_weburl=lambda url: item,
+        get_from_location=lambda location: item,
         upload_to_location=lambda location, relative, local: uploads.append((
             location,
             relative,
@@ -153,7 +154,9 @@ def test_directory_child_never_borrows_parent_source_identity(tmp_path, monkeypa
         ServiceType.S3,
         directory=True,
         root=tmp_path,
-        location=Location(path="s3://bucket/root", serviceId="parent-id"),
+        location=Location(
+            uri="s3://bucket/root/", serviceId="bucket:root/", locateBy="uri"
+        ),
     )
     (receipt,) = pull((entry,), run_dir=tmp_path / "runs")
     assert receipt.source_id is None

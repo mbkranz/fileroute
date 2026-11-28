@@ -22,7 +22,7 @@ def _write_descriptor(path: Path) -> None:
                         "path": "downloads/source.csv",
                         "sources": [
                             {
-                                "path": "s3://bucket/source.csv",
+                                "uri": "s3://bucket/source.csv",
                                 "serviceType": "S3",
                                 "entityType": "File",
                             }

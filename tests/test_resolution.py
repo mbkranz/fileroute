@@ -56,7 +56,7 @@ def test_unknown_targets_require_explicit_provider(url):
 
 
 def test_unknown_source_can_be_provenance():
-    result = resolve(Catalog(sources=[Location(path="https://example.org/article")]))
+    result = resolve(Catalog(sources=[Location(uri="https://example.org/article")]))
     assert result.sources[0].service_type is None
 
 
@@ -133,7 +133,7 @@ def test_resolve_preserves_references_and_does_not_edit_referenced_files(tmp_pat
 
     child = tmp_path / "child.yaml"
     child.write_text(
-        "resources:\n  entry0:\n    path: file\n    sources:\n    - path: s3://bucket/file\n"
+        "resources:\n  entry0:\n    path: file\n    sources:\n    - uri: s3://bucket/file\n"
     )
     before = child.read_bytes()
     parent = tmp_path / "parent.yaml"
@@ -294,6 +294,79 @@ def test_sharepoint_site_url_uses_default_drive_online(monkeypatch):
         online.context["drive_id"],
         online.service_id,
     ) == ("site-id", "default-drive", "root")
+
+
+def test_sharepoint_source_observations_keep_drive_and_uri_scopes_separate(monkeypatch):
+    from fileroute.clients.sharepoint import SharepointClient
+
+    client = SharepointClient(access_token="token", host_url="home.sharepoint.com")
+    hosts, requests = [], []
+    uri = "https://other.sharepoint.com/sites/data/Docs/old.csv"
+
+    def site_id(site):
+        hosts.append((client.host_url, site))
+        return (
+            "other-site" if client.host_url == "other.sharepoint.com" else "home-site"
+        )
+
+    def drive_id(site, *, drive_name):
+        assert drive_name == "Docs"
+        return site + "-drive"
+
+    def metadata(drive, *, item_path=None, item_id=None):
+        requests.append((drive, item_path, item_id))
+        return {
+            "id": "same-item-id",
+            "name": "current.csv",
+            "parentReference": {
+                "driveId": drive,
+                "path": f"/drives/{drive}/root:/New%20place",
+            },
+        }
+
+    monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
+    monkeypatch.setattr(client, "get_site_id", site_id)
+    monkeypatch.setattr(client, "get_drive_id", drive_id)
+    monkeypatch.setattr(client, "get_item_metadata", metadata)
+    catalog = Catalog(
+        sources=[
+            Location(uri=uri, site="stale", driveId="stale-drive"),
+            Location(
+                path="reports/current.csv",
+                serviceType="SharePoint",
+                site="data",
+                drive="Docs",
+            ),
+            Location(
+                serviceId="same-item-id",
+                serviceType="SharePoint",
+                driveId="second-drive",
+            ),
+            Location(
+                serviceId="same-item-id",
+                serviceType="SharePoint",
+                siteId="home-site",
+                drive="Docs",
+            ),
+        ]
+    )
+    url_bound, path_bound, by_drive, by_site = resolve(catalog, online=True).sources
+    assert hosts == [("other.sharepoint.com", "data"), ("home.sharepoint.com", "data")]
+    assert requests == [
+        ("other-site-drive", "old.csv", None),
+        ("home-site-drive", "reports/current.csv", None),
+        ("second-drive", None, "same-item-id"),
+        ("home-site-drive", None, "same-item-id"),
+    ]
+    assert url_bound.source_locator() == ("uri", uri)
+    assert (
+        url_bound.path == "New place/current.csv"
+        and url_bound.drive_id == "other-site-drive"
+    )
+    assert url_bound.site is None
+    assert path_bound.path == "reports/current.csv" and path_bound.drive_id is None
+    assert by_drive.path == by_site.path == "New place/current.csv"
+    assert by_drive.drive_id == "second-drive" and by_site.site_id == "home-site"
 
 
 def test_online_google_named_drive_and_id_url(monkeypatch):

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Callable
 import json
 import mimetypes
 from io import BytesIO
@@ -20,7 +21,7 @@ from fileroute.auth.google import GoogleAuth
 from fileroute.clients.base import BaseClient, ClientCapabilities
 from fileroute.exceptions import GoogleApiError, GoogleDriveError
 from fileroute.models import Location, ServiceType
-from fileroute.resolution import ResolvedLocation, relative_path
+from fileroute.resolution import ResolvedLocation, relative_path, source_address
 import pydantic
 from pydantic import BeforeValidator, Field
 from typing import Annotated
@@ -887,37 +888,30 @@ class GoogleDriveClient(GoogleBaseClient):
         ).lower() in {"drive.google.com", "docs.google.com"}
 
     @classmethod
-    def parse_location(cls, location: Location) -> ResolvedLocation:
-        parsed = urlparse(location.path)
-        if location.binding is not None:
-            if location.binding.by[0] == "serviceId":
-                item_id = location.service_id
-                if item_id is None and cls.recognizes_url(location.path):
-                    item_id = cls._extract_id_from_file_url(location.path)
-                if item_id is None or not item_id.strip():
-                    raise ValueError(
-                        "Google Drive ID binding requires a serviceId or a Drive file URL"
-                    )
-                return ResolvedLocation(ServiceType.GOOGLE_DRIVE, service_id=item_id)
-
-            if parsed.scheme or not (location.drive_id or location.drive or "").strip():
+    def parse_location(
+        cls, location: Location, *, source: bool = False
+    ) -> ResolvedLocation:
+        if source and location.service_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", location.service_id):
                 raise ValueError(
-                    "Google Drive path binding requires a relative path and drive or driveId"
+                    f"Invalid Google Drive serviceId: {location.service_id!r}"
                 )
-            path = relative_path(location.path)
-            if not path.strip():
-                raise ValueError(
-                    "Google Drive path binding requires a relative file path"
-                )
-            return ResolvedLocation(ServiceType.GOOGLE_DRIVE, remote_path=path)
-
+            return ResolvedLocation(
+                ServiceType.GOOGLE_DRIVE, service_id=location.service_id
+            )
+        path = location.target_path()
+        parsed = urlparse(path)
         context = {
             key: value
-            for key in ("drive", "drive_id")
+            for key in ("drive", "drive_id", "root_id")
             if (value := getattr(location, key)) is not None
         }
-        if cls.recognizes_url(location.path):
-            item_id = cls._extract_id_from_url(location.path)
+        if cls.recognizes_url(path):
+            item_id = (
+                cls._extract_source_id(path)
+                if source
+                else cls._extract_id_from_url(path)
+            )
             return ResolvedLocation(
                 ServiceType.GOOGLE_DRIVE, service_id=item_id, context=context
             )
@@ -927,35 +921,44 @@ class GoogleDriveClient(GoogleBaseClient):
                     f"Google Drive requires a URL or scoped path: {location.path}"
                 )
             return ResolvedLocation(ServiceType.GOOGLE_DRIVE, context=context)
-        if not (location.drive or location.drive_id or location.service_id):
+        if not (
+            location.drive
+            or location.drive_id
+            or location.root_id
+            or location.service_id
+        ):
             raise ValueError(
-                f"Google Drive path requires drive or driveId: {location.path}"
+                f"Google Drive path requires drive, driveId, or rootId: {path!r}"
             )
         return ResolvedLocation(
-            ServiceType.GOOGLE_DRIVE, relative_path(location.path), context=context
+            ServiceType.GOOGLE_DRIVE, relative_path(path), context=context
         )
 
     def get_from_location(self, location: Location) -> GDriveItem:
-        if location.binding is not None:
-            resolved = self.parse_location(location)
-            if resolved.service_id is not None:
-                item = self.get_from_id(resolved.service_id)
-            else:
-                assert resolved.remote_path is not None
-                item = self._get_from_scoped_path(location, resolved.remote_path)
-            if item.is_directory:
-                raise ValueError(
-                    f"Google Drive binding requires a file: {location.path!r}"
-                )
-            return item
-
+        if location.locate_by is not None or location.uri is not None:
+            address = source_address(location)
+            if address is None or address.service_type != ServiceType.GOOGLE_DRIVE:
+                raise ValueError("Expected a Google Drive source")
+            location = address
         if location.service_id:
             return self.get_from_id(location.service_id)
-        if location.drive_id or location.drive:
-            return self._get_from_scoped_path(location, location.remote_path or "")
-        return self.get_from_weburl(location.path)
+        if location.root_id or location.drive_id or location.drive:
+            path = location.remote_path
+            if path is None:
+                path = relative_path(location.target_path())
+            return self._get_from_scoped_path(location, path)
+        return self.get_from_weburl(location.target_path())
 
     def _get_from_scoped_path(self, location: Location, path: str) -> GDriveItem:
+        if location.root_id:
+            root = self.get_from_id(location.root_id)
+            if root.id != location.root_id or not root.is_directory:
+                raise ValueError(
+                    f"Google Drive rootId must identify a folder: {location.root_id!r}"
+                )
+            root._container_id = root.id
+            root._path = ""
+            return cast(GDriveItem, root.get_path(path))
         if location.drive_id:
             root = GDriveItem(
                 client=self,
@@ -973,15 +976,6 @@ class GoogleDriveClient(GoogleBaseClient):
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         item = self.get_from_location(location)
-        if location.binding is not None:
-            # Preserve the authored ID and drive scope for later lookup choices.
-            return ResolvedLocation(
-                ServiceType.GOOGLE_DRIVE,
-                location.remote_path,
-                item.id if location.binding.by[0] == "serviceId" else None,
-                "File",
-            )
-
         context = {
             key: value
             for key in ("drive", "drive_id")
@@ -1047,20 +1041,23 @@ class GoogleDriveClient(GoogleBaseClient):
         return cast(GDriveItem, root.get_path(path))
 
     @staticmethod
-    def _extract_id_from_file_url(url: str) -> str:
+    def _extract_source_id(url: str, *, file_only: bool = False) -> str:
         parsed = urlparse(url)
+        route = r"(?:file|document|spreadsheets|presentation)/(?:u/[0-9]+/)?d"
+        if not file_only:
+            route += r"|(?:drive/)?(?:u/[0-9]+/)?folders"
         match = re.match(
-            r"^/(?:u/[0-9]+/)?(?:file|document|spreadsheets|presentation)/"
-            r"(?:u/[0-9]+/)?d/([A-Za-z0-9_-]+)(?:/|$)",
-            parsed.path,
+            rf"^/(?:u/[0-9]+/)?(?:{route})/([A-Za-z0-9_-]+)(?:/|$)", parsed.path
         )
         if match:
             return match[1]
-        if re.fullmatch(r"/(?:u/[0-9]+/)?open/?", parsed.path):
+        query_route = "open" if file_only else "(?:open|uc)"
+        if re.fullmatch(rf"/(?:u/[0-9]+/)?{query_route}/?", parsed.path):
             ids = parse_qs(parsed.query, keep_blank_values=True).get("id", [])
             if len(ids) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+", ids[0]):
                 return ids[0]
-        raise ValueError(f"Expected an ID-bearing Google Drive file URL: {url!r}")
+        kind = "file" if file_only else "file or folder"
+        raise ValueError(f"Expected an ID-bearing Google Drive {kind} URI: {url!r}")
 
     @staticmethod
     def _extract_id_from_url(url: str) -> str:
@@ -1080,6 +1077,52 @@ class GoogleDriveClient(GoogleBaseClient):
 
 
 __all__ = ["GoogleBaseClient", "GoogleDriveClient", "GDriveItem"]
+
+
+class _UnverifiedLineage(ValueError):
+    """Folder metadata cannot prove a path relative to the requested root."""
+
+
+def _path_below(
+    item: GDriveApiFile, root_id: str, get_file: Callable[[str], GDriveApiFile]
+) -> tuple[str | None, bool]:
+    """Return the path to an item only when its folder lineage reaches root."""
+    current = item
+    seen: set[str | None] = set()
+    parts: list[str] = []
+    trashed = bool(item.trashed)
+    while not trashed:
+        if current.id in seen:
+            raise _UnverifiedLineage("Repeated ancestor in Drive lineage")
+        seen.add(current.id)
+        if current.id == root_id:
+            if current.mimeType != FOLDER_MIME:
+                raise _UnverifiedLineage("Drive root must be a folder")
+            return "/".join(reversed(parts)), False
+        if (
+            not current.name
+            or current.name in {".", ".."}
+            or "/" in current.name
+            or "\\" in current.name
+        ):
+            raise _UnverifiedLineage(
+                "Drive name cannot be represented in a template path"
+            )
+        parts.append(current.name)
+        if not current.parents:
+            break
+        if len(current.parents) != 1:
+            raise _UnverifiedLineage("Ambiguous Drive lineage")
+        parent = current.parents[0]
+        current = get_file(parent)
+        if (
+            current.id != parent
+            or current.mimeType != FOLDER_MIME
+            or current.trashed is None
+        ):
+            raise _UnverifiedLineage("Incomplete Drive folder lineage")
+        trashed = current.trashed
+    return None, trashed
 
 
 class GDriveItem(ServiceItem):
@@ -1307,6 +1350,61 @@ class GDriveItem(ServiceItem):
     @property
     def source_url(self) -> str:
         return self._source_url or ""
+
+    def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
+        context = {"drive_id": self._drive_id} if self._drive_id else {}
+        root_id = source.root_id if source is not None else None
+        path = None
+        if self._container_id and root_id in (None, self._container_id):
+            root_id = self._container_id
+            path = self.path
+        elif source is not None and (root_id or self._drive_id):
+            root_id = root_id or self._drive_id
+            assert root_id is not None
+            metadata = GDriveApiFile(
+                id=self.id,
+                name=self._name,
+                mimeType=self.mime_type,
+                parents=[self._parent_id] if self._parent_id else [],
+                trashed=self._trashed,
+            )
+            try:
+                path, _ = _path_below(metadata, root_id, self.client.get_file)
+            except (FileNotFoundError, _UnverifiedLineage):
+                pass
+            except GoogleDriveError as exc:
+                details = (exc.response_json or {}).get("error") or {}
+                reasons = {error.get("reason") for error in details.get("errors", [])}
+                if exc.status_code != HTTPStatus.NOT_FOUND and not (
+                    exc.status_code == HTTPStatus.FORBIDDEN
+                    and reasons <= {"forbidden", "insufficientFilePermissions"}
+                ):
+                    raise
+        if root_id:
+            context["root_id"] = root_id
+        uri = self.source_url or None
+        try:
+            if (
+                uri is None
+                or not GoogleDriveClient.recognizes_url(uri)
+                or GoogleDriveClient._extract_source_id(uri) != self.id
+            ):
+                uri = None
+        except ValueError:
+            uri = None
+        if uri is None:
+            if self.is_directory:
+                uri = f"https://drive.google.com/drive/folders/{self.id}"
+            else:
+                uri = f"https://drive.google.com/file/d/{self.id}/view"
+        return ResolvedLocation(
+            self.service_type,
+            path or None,
+            self.id,
+            "Directory" if self.is_directory else "File",
+            context,
+            uri,
+        )
 
     @property
     def is_directory(self) -> bool:

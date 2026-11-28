@@ -149,7 +149,7 @@ Auto-generated from source signatures and docstrings.
 ### Functions
 
 - `def discover_resources(descriptor: Path, *, root: Path | None = None, selector: str | None = None, profile: str | None = None) -> Catalog`
-  - Discover a catalog's declared remote sources and return concrete resources.
+  - Find remote files and build a catalog without downloading file contents.
 - `def match_source_path(location: Location, relative_path: str) -> dict[str, Any] | None`
   - Apply the catalog source template to an exact ID's verified root-relative path.
 - `def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult`
@@ -180,6 +180,7 @@ Auto-generated from source signatures and docstrings.
   - `resources: dict[str, Resource]`
   - `complete: bool`
   - `error: str | None`
+  - `root: Location | None`
 
 #### `DiscoveryObservation`
 - Fields:
@@ -187,6 +188,7 @@ Auto-generated from source signatures and docstrings.
   - `scope: str`
   - `service_type: ServiceType | None`
   - `service_id: str | None`
+  - `drive_id: str | None`
   - `local_path: str | None`
   - `observed: bool`
   - `statuses: list[DiscoveryStatus]`
@@ -237,7 +239,7 @@ Auto-generated from source signatures and docstrings.
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> ServiceItem`
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: 'Location') -> 'ResolvedLocation'`
+  - `def parse_location(cls, location: 'Location', *, source: bool = False) -> 'ResolvedLocation'`
   - `def get_from_location(self, location: 'Location') -> ServiceItem`
   - `def resolve_location(self, location: 'Location') -> 'ResolvedLocation'`
   - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> ServiceItem`
@@ -280,7 +282,7 @@ Auto-generated from source signatures and docstrings.
   - `resource: str | None`
   - `outcome: Literal['complete', 'failed']`
   - `stage: str`
-  - `source_url: str`
+  - `source_url: str | None`
   - `source_id: str | None`
   - `source_version: str | None`
   - `source_sha256: str | None`
@@ -291,6 +293,8 @@ Auto-generated from source signatures and docstrings.
   - `report: Path | None`
   - `conversion: DocumentConversion | None`
   - `unsupported: tuple[str, ...]`
+  - `source_path: str | None`
+  - `source_scope: dict[str, str]`
 
 #### `PushEntry`
 - Fields:
@@ -411,6 +415,7 @@ Auto-generated from source signatures and docstrings.
   - `entity_type: str | None`
   - `anchor: str`
   - `metadata: dict[str, Any]`
+  - `uri: str | None`
 
 
 ## `fileroute.diagram_reports`
@@ -459,26 +464,28 @@ Auto-generated from source signatures and docstrings.
 #### `Location`
 - Upstream input or downstream destination, with optional provider metadata.
 - Fields:
-  - `path: str`
+  - `path: str | None`
+  - `uri: str | None`
   - `format: str | None`
   - `service_type: ServiceTypeField | None`
   - `resource_path_template: str | None`
   - `match_path_segments: bool`
   - `auth_profile: str | None`
   - `service_id: str | None`
-  - `binding: LocationBinding | None`
+  - `locate_by: LocatorField | None`
   - `entity_type: EntityTypeValue | None`
   - `remote_path: str | None`
   - `site: str | None`
   - `site_id: str | None`
   - `drive: str | None`
   - `drive_id: str | None`
+  - `root_id: str | None`
   - `bucket: str | None`
-
-#### `LocationBinding`
-- Choose the authoritative locator for a Google Drive file source.
-- Fields:
-  - `by: tuple[Literal['serviceId', 'path']]`
+- Methods:
+  - `def source_locator(self) -> tuple[LocatorField, str]`
+    - Return the sole authoritative locator, without provider I/O.
+  - `def target_path(self) -> str`
+    - Return the required target address.
 
 #### `CatalogLink`
 - Link to a local catalog document, relative to its containing file.
@@ -524,8 +531,10 @@ Auto-generated from source signatures and docstrings.
     - Match files below this folder or prefix using a source-relative template.
   - `def download(self, target: Path | str) -> None`
     - Download this item to *target*.
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
+    - Report known provider facts; a runtime display path is not evidence.
   - `def to_catalog(self) -> Catalog | Resource`
-    - Export local artifact paths and remote provenance as owned models.
+    - Export local artifact paths and canonical remote sources.
 
 
 ## `fileroute.clients.s3`
@@ -544,11 +553,12 @@ Auto-generated from source signatures and docstrings.
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> 'S3Item'`
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
-  - `def get_from_id(self, item_id: str) -> 'S3Item'`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
+  - `def get_from_id(self, item_id: str, *, entity_type: str | None = None) -> 'S3Item'`
   - `def get_from_location(self, location: Location) -> 'S3Item'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
-  - `def get_from_path(self, *, bucket: str, key: str = '') -> 'S3Item'`
+    - Resolve target metadata using the unchanged target key rules.
+  - `def get_from_path(self, *, bucket: str, key: str = '', entity_type: str | None = None) -> 'S3Item'`
   - `def resolve_descendant(self, *, bucket: str, parent_key: str, name: str) -> 'S3Item'`
   - `def list_children(self, *, bucket: str, prefix: str) -> tuple[list[dict[str, Any]], list[str]]`
   - `def scan_descendants(self, *, bucket: str, prefix: str) -> list[dict[str, Any]]`
@@ -562,6 +572,7 @@ Auto-generated from source signatures and docstrings.
   - `def service_type(self) -> ServiceType`
   - `def source_url(self) -> str`
   - `def is_directory(self) -> bool`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def children(self) -> list['S3Item']`
   - `def refresh(self, *, include_children: bool = True) -> 'S3Item'`
   - `def download(self, target_dir: str | Path) -> None`
@@ -617,7 +628,7 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_weburl(self, url: str) -> GDriveItem`
     - Resolve a Google Drive file or folder URL.
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
   - `def get_from_location(self, location: Location) -> GDriveItem`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
   - `def get_from_id(self, file_id: str) -> GDriveItem`
@@ -641,6 +652,7 @@ Auto-generated from source signatures and docstrings.
   - `def name(self) -> str`
   - `def path(self) -> str`
   - `def source_url(self) -> str`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def is_directory(self) -> bool`
   - `def service_type(self) -> ServiceType`
   - `def refresh(self, *, include_children: bool = True) -> 'GDriveItem'`
@@ -846,7 +858,7 @@ Auto-generated from source signatures and docstrings.
   - `def resolve_descendant(self, *, drive_id: str, parent_path: str, name: str) -> dict[str, Any]`
   - `def get_from_weburl(self, url: str) -> 'SharepointItem'`
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
   - `def get_from_id(self, item_id: str, *, drive_id: str, path: str = '') -> 'SharepointItem'`
   - `def get_from_location(self, location: Location) -> 'SharepointItem'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
@@ -873,6 +885,7 @@ Auto-generated from source signatures and docstrings.
   - `def path(self) -> str`
   - `def service_type(self) -> ServiceType`
   - `def source_url(self) -> str`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def is_directory(self) -> bool`
   - `def children(self) -> list['SharepointItem']`
     - Direct children of this directory; empty list for files.

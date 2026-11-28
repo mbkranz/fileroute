@@ -3,7 +3,7 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
         authProfile: work-reader
     targets:
       - path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
@@ -11,5 +11,5 @@ resources:
   archive-report:
     path: artifacts/archive-report.csv
     sources:
-      - path: s3://example-reports/monthly/archive-report.csv
+      - uri: s3://example-reports/monthly/archive-report.csv
         authProfile: archive-reader

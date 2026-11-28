@@ -29,7 +29,7 @@ def test_add_resource_writes_artifact_path_and_source(tmp_path: Path) -> None:
         name="source-export",
         path="background/exports/source-export.csv",
         sources=[
-            {"path": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
+            {"uri": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
         ],
         title="Source export",
         description="Exported source data",
@@ -40,19 +40,20 @@ def test_add_resource_writes_artifact_path_and_source(tmp_path: Path) -> None:
     # assert
     assert resource["path"] == "background/exports/source-export.csv"
     assert "_cache" not in resource
-    assert resource["sources"][0]["path"] == "s3://my-bucket/path/to/source-export.csv"
+    assert resource["sources"][0]["uri"] == "s3://my-bucket/path/to/source-export.csv"
     assert document["resources"]["source-export"]["sources"][0]["serviceType"] == "S3"
 
 
 def test_add_resource_to_descriptor_rejects_duplicate_names(tmp_path: Path) -> None:
     descriptor = tmp_path / "descriptor.yaml"
     _write_catalog_descriptor(descriptor)
-    _add_resource_to_descriptor(
+    added = _add_resource_to_descriptor(
         descriptor,
         name="source-export",
         path="existing.csv",
         source="s3://bucket/existing.csv",
     )
+    assert added["sources"] == [{"uri": "s3://bucket/existing.csv"}]
 
     with pytest.raises(ValueError, match="already exists"):
         _add_resource_to_descriptor(
@@ -109,7 +110,7 @@ def test_add_resource_to_descriptor_allows_create_if_missing(tmp_path: Path) -> 
         name="source-export",
         path="background/exports/source-export.csv",
         sources=[
-            {"path": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
+            {"uri": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
         ],
         create_if_missing=True,
     )

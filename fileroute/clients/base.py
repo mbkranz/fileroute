@@ -74,7 +74,9 @@ class BaseClient(ABC):
         return False
 
     @classmethod
-    def parse_location(cls, location: "Location") -> "ResolvedLocation":
+    def parse_location(
+        cls, location: "Location", *, source: bool = False
+    ) -> "ResolvedLocation":
         raise NotImplementedError
 
     def get_from_location(self, location: "Location") -> ServiceItem:

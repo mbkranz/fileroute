@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Optional
@@ -35,6 +36,7 @@ from fileroute.models import (
     Resource,
     normalize_entity_type,
     Location,
+    _URI_PATTERN,
 )
 
 
@@ -87,7 +89,9 @@ def _add_resource_to_descriptor(
         raise ValueError(f"Entity '{entity_name}' already exists in the descriptor")
 
     if "source" in kwargs:
-        kwargs.setdefault("sources", [{"path": kwargs.pop("source")}])
+        source = kwargs.pop("source")
+        field = "uri" if isinstance(source, str) and re.match(_URI_PATTERN, source) else "path"
+        kwargs.setdefault("sources", [{field: source}])
     if "target" in kwargs:
         kwargs.setdefault("targets", [{"path": kwargs.pop("target")}])
     from fileroute.models import validate_name
@@ -219,7 +223,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             ValueError,
             NotImplementedError,
             GoogleApiError,
+            GoogleRefreshError,
             GraphApiError,
+            BotoCoreError,
+            ClientError,
         ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -252,7 +259,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             help="Apply a complete discovery proposal to its owning catalogs.",
         ),
     ) -> None:
-        """Match remote file paths and build a concrete catalog for pull."""
+        """Find remote files and build a catalog; does not download file contents."""
         from fileroute.discovery import (
             _collect_discovery,
             _prepare_discovery,
@@ -272,7 +279,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             if dry_run:
                 for source in sources:
                     typer.echo(
-                        f"{source.name or 'root'}: {source.location.path} "
+                        f"{source.name or 'root'}: {source.location.source_locator()[1]} "
                         f"with {source.location.resource_path_template!r} -> {source.local}"
                     )
                 return
@@ -355,7 +362,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             help="Authentication profile default for --online; location authProfile takes precedence.",
         ),
     ) -> None:
-        """Resolve locators offline by default; --online verifies IDs and types."""
+        """Preview locators offline; --online refreshes verified provider metadata."""
         try:
             path = prepare_descriptor_path(descriptor)
             if select is not None:
@@ -373,13 +380,16 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 echo_json(
                     catalog.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 )
-        except (OSError, ValueError, GoogleApiError, GraphApiError) as exc:
+        except (
+            OSError, ValueError, GoogleApiError, GoogleRefreshError, GraphApiError,
+            BotoCoreError, ClientError,
+        ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
 
     @app.command(
         "migrate",
-        help="Convert named-list descriptors and $ref links to the keyed format.",
+        help="Convert legacy source locators, named lists, and $ref links.",
     )
     def migrate_command(
         descriptor: Path = typer.Argument(..., help="Legacy descriptor to read."),
@@ -449,6 +459,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             'fileroute update --title "Hello" --description "hello"',
             'fileroute update --name file1 --title "Hello" --description "hello"',
             "fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'",
+            "fileroute update --select /resources/guide/sources/0 --locate-by serviceId",
         ),
     )
     def update_command(
@@ -504,12 +515,16 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 "entityType": "entity_type",
                 "service-id": "service_id",
                 "serviceId": "service_id",
+                "locate-by": "locate_by",
+                "locateBy": "locate_by",
                 "remote-path": "remote_path",
                 "remotePath": "remote_path",
                 "site-id": "site_id",
                 "siteId": "site_id",
                 "drive-id": "drive_id",
                 "driveId": "drive_id",
+                "root-id": "root_id",
+                "rootId": "root_id",
             }.get(property_name, property_name)
             value = raw_value
             if property_path == "service_type":
@@ -532,11 +547,14 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 "service_type",
                 "auth_profile",
                 "service_id",
+                "uri",
+                "locate_by",
                 "remote_path",
                 "site",
                 "site_id",
                 "drive",
                 "drive_id",
+                "root_id",
                 "bucket",
             } and not isinstance(field_target, Location):
                 raise typer.BadParameter(
@@ -553,9 +571,12 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             typer.echo("No changes needed.")
             return
 
-        document = Catalog.model_validate(
-            document.model_dump(by_alias=True, exclude_unset=True, warnings=False)
-        )
+        try:
+            document = Catalog.model_validate(
+                document.model_dump(by_alias=True, exclude_unset=True, warnings=False)
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
         if dry_run:
             for change in changed_properties:
                 typer.echo(f"Would update {target_label}: {change}")
@@ -716,9 +737,18 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from rich.tree import Tree
 
         root = Tree(descriptor_path.name)
+
+        def display_locator(pointer: str, location: Location) -> str:
+            if pointer.rsplit("/", 2)[-2] == "sources":
+                field, value = location.source_locator()
+                return f"{field}={value}"
+            return location.target_path()
+
         if not references:
             for pointer, location in location_rows:
-                root.add(f"{location.path} [dim]{_pointer_json_path(pointer)}[/dim]")
+                root.add(
+                    f"{display_locator(pointer, location)} [dim]{_pointer_json_path(pointer)}[/dim]"
+                )
         nodes: dict[str, Any] = {}
         for reference in references:
             item = reference.model
@@ -743,7 +773,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 for index, location in enumerate(getattr(item, field, None) or []):
                     pointer = f"{reference.json_pointer}/{field}/{index}"
                     details.append(
-                        f"{field}={location.path} ({_pointer_json_path(pointer)})"
+                        f"{field}={display_locator(pointer, location)} ({_pointer_json_path(pointer)})"
                     )
             services = sorted({
                 location.service_type.value

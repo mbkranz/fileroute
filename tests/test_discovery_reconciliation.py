@@ -14,7 +14,6 @@ from fileroute.discovery import (
     reconcile_discovery,
 )
 from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
-from fileroute.resolution import parse_location
 from fileroute.transfer import PullEntry, pull
 
 
@@ -25,9 +24,10 @@ def observed(
         path=f"data/{name}",
         sources=[
             Location(
-                path=f"https://drive.google.com/file/d/{item_id}/view",
+                uri=f"https://drive.google.com/file/d/{item_id}/view",
                 serviceType="GoogleDrive",
                 serviceId=item_id,
+                locateBy="serviceId",
                 discovery={
                     "scope": scope,
                     "relativePath": name,
@@ -188,7 +188,7 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
         targets=[],
         sources=[
             Location(
-                path="https://drive.google.com/drive/folders/folder",
+                uri="https://drive.google.com/drive/folders/folder",
                 serviceType="GoogleDrive",
                 resourcePathTemplate="{name}.docx",
             )
@@ -298,9 +298,7 @@ def test_real_drive_item_version_reaches_retained_pull_receipt(tmp_path, monkeyp
         remote="https://drive.google.com/file/d/file/view",
         service_type=ServiceType.GOOGLE_DRIVE,
         root=tmp_path,
-        location=Location(
-            path="https://drive.google.com/file/d/file/view", serviceId="file"
-        ),
+        location=Location(serviceType=ServiceType.GOOGLE_DRIVE, serviceId="file"),
     )
     (receipt,) = pull((entry,), run_dir=tmp_path / "runs")
     assert receipt.source_version == "42"
@@ -312,13 +310,14 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
     tmp_path,
 ):
     def resource(filename):
-        source = parse_location(
-            Location(
-                path=f"https://contoso.sharepoint.com/sites/review/Shared%20Documents/{filename}",
-                serviceId="same-file",
-                driveId="same-drive",
-                discovery={"scope": "", "name": filename, "relativePath": filename},
-            )
+        source = Location(
+            uri=f"https://contoso.sharepoint.com/sites/review/Shared%20Documents/{filename}",
+            path=filename,
+            serviceType=ServiceType.SHAREPOINT,
+            locateBy="serviceId",
+            serviceId="same-file",
+            driveId="same-drive",
+            discovery={"scope": "", "name": filename, "relativePath": filename},
         )
         return Resource(path="authored/term.md", sources=[source])
 
@@ -331,8 +330,8 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
     )
     updated = report.catalog.resources["stable"]
     assert updated.path == "authored/term.md"
-    assert updated.sources[0].remote_path == "renamed.docx"
-    assert parse_location(updated.sources[0]).service_id == "same-file"
+    assert updated.sources[0].path == "renamed.docx"
+    assert updated.sources[0].service_id == "same-file"
 
 
 def test_inventory_preserves_authored_artifacts_and_publication_choices(tmp_path):
@@ -421,7 +420,7 @@ def test_report_compares_previous_complete_inventory_without_writing(
 ):
     path = tmp_path / "catalog.yaml"
     path.write_text(
-        "path: local\ntargets: []\nsources:\n  - path: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: '{stage}/{filename}'\n"
+        "path: local\ntargets: []\nsources:\n  - uri: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: '{stage}/{filename}'\n"
     )
     scans = iter([
         [DiscoveryScan(scope="", resources={"file": observed("Review/term.docx")})],
@@ -439,3 +438,141 @@ def test_report_compares_previous_complete_inventory_without_writing(
     absent = discover_report(path, root=tmp_path, previous=moved.inventory)
     assert absent.observations[0].statuses == ["missing_from_scope"]
     assert absent.inventory.files == []
+
+
+@pytest.mark.parametrize("scope", [{"drive": "Reviews"}, {"driveId": "drive-root"}])
+def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
+    tmp_path, monkeypatch, scope
+):
+    root_address = Location(
+        serviceType="GoogleDrive",
+        drive="Reviews",
+        path="Review",
+        resourcePathTemplate="{filename}.docx",
+    )
+    scanned_root = Location(
+        serviceType="GoogleDrive",
+        serviceId="folder",
+        path="Review",
+        driveId="drive-root",
+        rootId="drive-root",
+        locateBy="serviceId",
+    )
+    authored = Location(serviceType="GoogleDrive", path="Review/term.docx", **scope)
+    uncovered = authored.model_copy(update={"path": "Other/report.docx"})
+    skipped = authored.model_copy(update={"path": "Review/skipped.csv"})
+    path = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            path="data",
+            targets=[],
+            sources=[root_address],
+            resources={
+                "authored": Resource(path="reviewed/term.md", sources=[authored]),
+                "uncovered": Resource(path="reviewed/report.md", sources=[uncovered]),
+                "skipped": Resource(path="reviewed/skipped.csv", sources=[skipped]),
+            },
+        ),
+        path,
+    )
+    before = path.read_bytes()
+
+    def scan(item_id):
+        resource = observed(item_id=item_id)
+        resource.sources[0].root_id = "folder"
+        resource.sources[0].path = "term.docx"
+        return [
+            DiscoveryScan(
+                scope="", resources={"candidate": resource}, root=scanned_root
+            )
+        ]
+
+    scans = iter([scan("before"), scan("replacement")])
+    monkeypatch.setattr("fileroute.discovery._scan_sources", lambda *args: next(scans))
+    first = discover_report(path, root=tmp_path)
+    second = discover_report(path, root=tmp_path, previous=first.inventory)
+    rows = {row.resource: row for row in second.observations}
+    assert len(second.observations) == len(rows) == 3
+    assert rows["uncovered"].statuses == ["unknown"]
+    assert rows["skipped"].statuses == ["unknown"]
+    assert rows["authored"].statuses == ["changed"]
+    assert rows["authored"].service_id == "replacement"
+    source = second.catalog.resources["authored"].sources[0]
+    assert source.source_locator() == ("path", "Review/term.docx")
+    assert source.drive == scope.get("drive") and source.drive_id == scope.get(
+        "driveId"
+    )
+    assert source.root_id is None
+    assert second.catalog.resources["authored"].path == "reviewed/term.md"
+    assert path.read_bytes() == before
+
+
+def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
+    tmp_path, monkeypatch
+):
+    def make_source(drive, filename):
+        return Location(
+            serviceType="SharePoint",
+            serviceId="same-item",
+            driveId=drive,
+            path=filename,
+            uri="https://tenant.sharepoint.com/:w:/r/unparsed",
+            locateBy="serviceId",
+            discovery={"relativePath": filename, "name": filename, "version": "1"},
+        )
+
+    scopes = {
+        drive: Catalog(
+            path=drive,
+            targets=[],
+            sources=[
+                Location(
+                    serviceType="SharePoint",
+                    serviceId="root",
+                    driveId=drive,
+                    resourcePathTemplate="{filename}",
+                )
+            ],
+            resources={
+                "authored": Resource(
+                    path=f"reviewed/{drive}.md",
+                    sources=[make_source(drive, "old.docx")],
+                )
+            },
+        )
+        for drive in ("first", "second")
+    }
+    descriptor = tmp_path / "catalog.yaml"
+    save(Catalog(catalogs=scopes), descriptor)
+
+    def scans(first, second):
+        return [
+            DiscoveryScan(
+                scope=drive,
+                root=catalog.sources[0],
+                resources={
+                    "candidate": Resource(
+                        path=f"{drive}/{filename}",
+                        sources=[make_source(drive, filename)],
+                    )
+                },
+            )
+            for (drive, catalog), filename in zip(
+                scopes.items(), (first, second), strict=True
+            )
+        ]
+
+    responses = iter([scans("old.docx", "old.docx"), scans("new.docx", "old.docx")])
+    monkeypatch.setattr(
+        "fileroute.discovery._scan_sources", lambda *args: next(responses)
+    )
+    first = discover_report(descriptor, root=tmp_path)
+    second = discover_report(descriptor, root=tmp_path, previous=first.inventory)
+    assert {row.drive_id: row.statuses for row in second.observations} == {
+        "first": ["renamed"],
+        "second": ["unchanged"],
+    }
+    assert (
+        second.catalog.catalogs["first"].resources["authored"].sources[0].path
+        == "new.docx"
+    )

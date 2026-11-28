@@ -23,7 +23,15 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
 from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
 from fileroute.clients.base import BaseClient
-from fileroute.resolution import parse_location, resolve_online, resolve_path_properties
+from fileroute.resolution import (
+    lookup_item,
+    parse_location,
+    preview_source,
+    refresh_source,
+    resolve_online,
+    resolve_path_properties,
+    source_address,
+)
 
 
 def _yaml() -> YAML:
@@ -432,33 +440,47 @@ def resolve(
     resolve_path_properties(result)
     clients: dict[tuple[ServiceType, str | None], BaseClient] = {}
 
-    def enrich(location: Location, *, required: bool) -> None:
-        parse_location(location, required=required)
-        if online and location.service_type is not None:
+    with ExitStack() as stack:
+
+        def client_for(service: ServiceType, location: Location) -> BaseClient:
             selected = location.auth_profile or profile
-            key = (location.service_type, selected)
+            key = (service, selected)
             if key not in clients:
                 if selected is None:
                     from fileroute.clients import get_provider
 
-                    clients[key] = get_provider(location.service_type).build_default()
+                    clients[key] = get_provider(service).build_default()
                 else:
                     from fileroute.auth.profiles import build_profile_client
 
-                    clients[key] = build_profile_client(selected, location.service_type)
+                    clients[key] = build_profile_client(selected, service)
                 stack.callback(clients[key].close)
-            resolve_online(location, clients[key])
+            return clients[key]
 
-    with ExitStack() as stack:
         for row in walk(result, include_self=True):
             if isinstance(row.model, CatalogLink):
                 continue
             if direction != "push":
-                for location in row.model.sources:
-                    enrich(location, required=False)
+                for index, location in enumerate(row.model.sources):
+                    address = source_address(location)
+                    if address is None:
+                        continue
+                    if not online:
+                        row.model.sources[index] = preview_source(location, address)
+                        continue
+                    service = address.service_type
+                    assert service is not None
+                    item = lookup_item(client_for(service, location), location)
+                    row.model.sources[index] = refresh_source(
+                        location, item.source_metadata(location)
+                    )
             if direction != "pull":
                 for location in row.model.targets or []:
-                    enrich(location, required=True)
+                    parse_location(location, required=True)
+                    if online:
+                        service = location.service_type
+                        assert service is not None
+                        resolve_online(location, client_for(service, location))
     return result
 
 

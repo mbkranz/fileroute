@@ -78,8 +78,8 @@ def test_locations_with_different_metadata_are_not_silently_merged():
                 "entry0": Resource(
                     path="a",
                     sources=[
-                        Location(path="https://example.org/file", description="first"),
-                        Location(path="https://example.org/file", description="second"),
+                        Location(uri="https://example.org/file", description="first"),
+                        Location(uri="https://example.org/file", description="second"),
                     ],
                 )
             }
@@ -122,7 +122,7 @@ def test_html_escapes_metadata_and_rejects_executable_links(tmp_path):
                     title="<img src=x onerror=alert(1)>",
                     path="javascript:alert(1)",
                     description="</script><script>alert(2)</script>",
-                    sources=[Location(path="https://example.org/file?a=1&b=2")],
+                    sources=[Location(uri="https://example.org/file?a=1&b=2")],
                 )
             }
         )

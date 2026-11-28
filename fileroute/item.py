@@ -4,10 +4,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from fileroute.exceptions import AmbiguousPathError
 from fileroute.models import Catalog, Resource, Location, ServiceType
+
+if TYPE_CHECKING:
+    from fileroute.resolution import ResolvedLocation
 
 
 def _index_path(path: str | Path) -> str:
@@ -316,17 +319,69 @@ class ServiceItem(ABC):
             "Concrete subclasses must override download()."
         )
 
-    def to_catalog(self) -> Catalog | Resource:
-        """Export local artifact paths and remote provenance as owned models.
+    def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
+        """Report known provider facts; a runtime display path is not evidence."""
+        from fileroute.resolution import ResolvedLocation
 
-        Provider ServiceItem traversal remains independent of descriptor traversal.
-        """
-        source = Location(
-            path=self.source_url,
-            serviceId=self.id,
-            serviceType=self.service_type,
-            entityType="Directory" if self.is_directory else "File",
+        return ResolvedLocation(
+            self.service_type,
+            service_id=self.id,
+            entity_type="Directory" if self.is_directory else "File",
+            uri=self.source_url or None,
         )
+
+    def _catalog_source(
+        self,
+        *,
+        auth_profile: str | None = None,
+        root: ServiceItem | None = None,
+        relative_path: str | None = None,
+    ) -> Location:
+        from fileroute.resolution import _observed_source_path, source_address
+
+        observed = self.source_metadata()
+        context = dict(observed.context)
+        path = observed.remote_path
+        if root is not None and relative_path is not None:
+            if self.service_type == ServiceType.GOOGLE_DRIVE:
+                context["root_id"] = root.id
+                path = relative_path
+            elif self.service_type == ServiceType.SHAREPOINT and path is None:
+                root_path = root.source_metadata().remote_path
+                if root_path is not None:
+                    path = f"{root_path}/{relative_path}"
+        data = {
+            key: value
+            for key, value in {
+                **context,
+                "path": _observed_source_path(path),
+                "uri": observed.uri,
+                "service_id": observed.service_id,
+                "service_type": observed.service_type,
+                "entity_type": observed.entity_type,
+                "auth_profile": auth_profile,
+            }.items()
+            if value is not None
+        }
+        locator = "serviceId"
+        if not observed.service_id or (
+            self.service_type == ServiceType.SHAREPOINT and not context.get("drive_id")
+        ):
+            locator = "uri"
+            data.pop("service_id", None)
+            if not observed.uri:
+                raise ValueError(
+                    f"No scoped ID or URI for {self.service_type} item {self.id!r}"
+                )
+        if sum(field in data for field in ("path", "uri", "service_id")) > 1:
+            data["locate_by"] = locator
+        location = Location.model_validate(data)
+        source_address(location)
+        return location
+
+    def to_catalog(self) -> Catalog | Resource:
+        """Export local artifact paths and canonical remote sources."""
+        source = self._catalog_source()
         if not self.is_directory:
             format_str = None
             if "." in self.name:

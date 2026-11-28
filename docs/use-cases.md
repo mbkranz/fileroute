@@ -21,7 +21,7 @@ resources:
   monthly-report:
     path: artifacts/monthly-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
       - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
       - path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
@@ -32,7 +32,7 @@ resources:
 ```mermaid
 flowchart LR
     n0["artifacts/monthly-report.csv"]
-    n1["SharePoint: data/monthly-report.csv"]
+    n1["SharePoint: monthly-report.csv"]
     n2["SharePoint: reports/monthly-report.csv"]
     n3["SharePoint: archive/monthly-report.csv"]
     n1 --> n0
@@ -60,7 +60,7 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
       - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
 ```
@@ -70,7 +70,7 @@ resources:
 ```mermaid
 flowchart LR
     n0["artifacts/partner-report.csv"]
-    n1["SharePoint: data/partner-report.csv"]
+    n1["SharePoint: partner-report.csv"]
     n2["Google Drive: GOOGLE_FILE_ID"]
     n1 --> n0
     n0 --> n2
@@ -89,7 +89,7 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
       - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
       - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
@@ -100,7 +100,7 @@ resources:
 ```mermaid
 flowchart LR
     n0["artifacts/partner-report.csv"]
-    n1["SharePoint: data/partner-report.csv"]
+    n1["SharePoint: partner-report.csv"]
     n2["SharePoint: reports/partner-report.csv"]
     n3["Google Drive: GOOGLE_FILE_ID"]
     n1 --> n0
@@ -164,7 +164,7 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
         authProfile: work-reader
     targets:
       - path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
@@ -172,7 +172,7 @@ resources:
   archive-report:
     path: artifacts/archive-report.csv
     sources:
-      - path: s3://example-reports/monthly/archive-report.csv
+      - uri: s3://example-reports/monthly/archive-report.csv
         authProfile: archive-reader
 ```
 <!-- example:profile-identities:end -->
@@ -181,10 +181,10 @@ resources:
 ```mermaid
 flowchart LR
     n0["artifacts/partner-report.csv"]
-    n1["SharePoint: data/partner-report.csv"]
+    n1["SharePoint: partner-report.csv"]
     n2["Google Drive: GOOGLE_FOLDER_ID"]
     n3["artifacts/archive-report.csv"]
-    n4["S3: example-reports/monthly/archive-report.csv"]
+    n4["S3: monthly/archive-report.csv"]
     n1 --> n0
     n0 --> n2
     n4 --> n3
@@ -219,6 +219,8 @@ See [Transfers](transfers.md) for inheritance and execution details and
 
 A single catalog can declare SharePoint, S3 and Google Drive roots. Replace the
 example locators and profile names with your own for an online run.
+Discovery finds remote files and builds a catalog; it does not download file
+contents. Use `pull` to download the files to their catalog paths.
 
 <!-- example:discover:start -->
 ```yaml
@@ -228,19 +230,19 @@ catalogs:
   specifications:
     path: data/specifications
     sources:
-      - path: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/Specs
+      - uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/Specs
         resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
         authProfile: sharepoint-reader
   definitions:
     path: data/definitions
     sources:
-      - path: s3://example-survey-source/definitions/
+      - uri: s3://example-survey-source/definitions/
         resourcePathTemplate: "{environment}/{survey_id}/definition_v{revision:d}.json"
         authProfile: s3-reader
   drive_references:
     path: data/references
     sources:
-      - path: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
+      - uri: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
         resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
         authProfile: drive-reader
 ```
@@ -250,9 +252,9 @@ catalogs:
 ```mermaid
 flowchart LR
     n0["data/specifications"]
-    n1["SharePoint: docs/Specs"]
+    n1["SharePoint: Specs"]
     n2["data/definitions"]
-    n3["S3: example-survey-source/definitions/"]
+    n3["S3: definitions/"]
     n4["data/references"]
     n5["Google Drive: EXAMPLE_FOLDER_ID"]
     n1 --> n0
@@ -290,11 +292,12 @@ catalogs:
           survey_id: "2001"
           revision: 27
         sources:
-          - path: s3://example-survey-source/definitions/dev/2001/definition_v27.json
+          - uri: s3://example-survey-source/definitions/dev/2001/definition_v27.json
             serviceType: S3
             serviceId: "example-survey-source:definitions/dev/2001/definition_v27.json"
+            locateBy: serviceId
             entityType: File
-            remotePath: definitions/dev/2001/definition_v27.json
+            path: definitions/dev/2001/definition_v27.json
             bucket: example-survey-source
             authProfile: s3-reader
 ```

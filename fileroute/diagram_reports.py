@@ -26,6 +26,7 @@ def _metadata(node: DiagramNode, detail: Detail) -> dict[str, Any]:
     fields = {
         "kind": node.kind,
         "path": node.path,
+        "uri": node.uri,
         "serviceType": node.service_type,
         "entityType": node.entity_type,
         **node.metadata,
@@ -41,6 +42,7 @@ def _metadata(node: DiagramNode, detail: Detail) -> dict[str, Any]:
                 "description",
                 "kind",
                 "path",
+                "uri",
                 "format",
                 "serviceType",
                 "entityType",
@@ -134,7 +136,7 @@ def render_markdown(
                 else str(value)
             )
             parts.append(f"- **{_md(key)}:** {_md(value)}")
-        url = _web_url(node.path)
+        url = _web_url(node.uri or node.path)
         if url:
             parts.append(f"- [Open file/location](<{quote(url, safe=':/?=&%#@+;,~')}>)")
         for label, other, owner in _relations(graph, node):
@@ -176,7 +178,7 @@ def render_html(
             )
             parts.append(f"<dt>{escape(key)}</dt><dd>{escape(value)}</dd>")
         parts.append("</dl>")
-        url = _web_url(node.path)
+        url = _web_url(node.uri or node.path)
         if url:
             parts.append(
                 f'<p><a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">Open file/location</a></p>'

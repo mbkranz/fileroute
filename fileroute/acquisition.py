@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fileroute.clients.googledrive import FOLDER_MIME, GoogleDriveClient
+from fileroute.clients.googledrive import FOLDER_MIME, GoogleDriveClient, _path_below
 from fileroute.discovery import DiscoveryObservation
 from fileroute.exceptions import GoogleDriveError
 from fileroute.models import ServiceType
@@ -81,41 +81,9 @@ def observe_drive(
     item = client.get_file(file_id)
     if item.id != file_id or not item.mimeType or item.trashed is None:
         raise ValueError(f"Incomplete Drive metadata for {file_id}")
-    current = item
-    seen = set()
-    parts = []
-    relative = None
-    trashed = item.trashed
-    while root_id and not trashed:
-        if current.id in seen:
-            raise ValueError("Repeated ancestor in Drive lineage")
-        seen.add(current.id)
-        if current.id == root_id:
-            if current.mimeType != FOLDER_MIME:
-                raise ValueError("Drive root must be a folder")
-            relative = "/".join(reversed(parts))
-            break
-        if (
-            not current.name
-            or current.name in {".", ".."}
-            or "/" in current.name
-            or "\\" in current.name
-        ):
-            raise ValueError("Drive name cannot be represented in a template path")
-        parts.append(current.name)
-        if not current.parents:
-            break
-        if len(current.parents) != 1:
-            raise ValueError("Ambiguous Drive lineage")
-        parent = current.parents[0]
-        current = client.get_file(parent)
-        if (
-            current.id != parent
-            or current.mimeType != FOLDER_MIME
-            or current.trashed is None
-        ):
-            raise ValueError("Incomplete Drive folder lineage")
-        trashed = trashed or current.trashed
+    relative, trashed = (
+        _path_below(item, root_id, client.get_file) if root_id else (None, item.trashed)
+    )
     return SourceObservation(
         id=file_id,
         url=item.webViewLink or f"https://drive.google.com/file/d/{file_id}/view",

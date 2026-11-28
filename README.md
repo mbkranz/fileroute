@@ -16,8 +16,12 @@ Pull and push infer the built-in DOCX/Markdown review conversion from source, lo
 Catalogs and resources are now keyed maps: `resources: {report: {path: report.csv}}`.
 The map key is the registered name. Cross-file catalogs use
 `catalogs: {archive: {descriptor: catalogs/archive.yaml}}`.
-Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` before
-converting existing named lists and `$ref` links. See the
+Remote source URLs now use `uri`, not `path`. Existing descriptors with URLs in
+source `path`, source `remotePath`, implicit precedence between a path and an
+ID, or the legacy `binding.by` selector must be migrated. Use `locateBy` for
+an explicit source selector.
+Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` first. The same
+command also converts named lists and `$ref` links. See the
 [migration guide](docs/descriptors.md#migrate-the-old-format).
 
 ## Get started
@@ -57,14 +61,14 @@ resources:
   monthly-report:
     path: artifacts/monthly-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
       - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
       - path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
   annual-report:
     path: artifacts/annual-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
+      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
     targets:
       - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
 ```
@@ -85,8 +89,9 @@ Omit `--select` to process all eligible resources; selecting a catalog includes
 its descendants. A selected pull uses its remote source, while a selected push
 publishes to all effective targets.
 
-`resolve` parses URLs and scoped paths offline; `resolve --online --write`
-verifies remote locations and saves their IDs and entity types. `diagram` and
+`resolve` parses locators offline; `resolve --online --write` verifies remote
+locations and refreshes source metadata while preserving the selected locator.
+`pull` reports the location it read and never edits the descriptor itself. `diagram` and
 dry runs also work without provider access; `--online` and actual transfers
 require credentials. Configure a reusable authentication profile, then select it
 for a transfer or set `authProfile` on individual source/target locations:
@@ -131,15 +136,18 @@ for nested folders, shared drives, and ambiguous names.
 
 ## Documentation
 
-Use `fileroute discover` when you know the remote folder or prefix and a path
-pattern. It lists matches and can save them as a catalog. Use `fileroute pull`
-to download files to the local paths in a catalog you wrote or discovered.
+Use `fileroute discover` to find remote files and build a catalog when you know
+the remote folder or prefix and a path pattern. It does not download file
+contents. Use `fileroute pull` to download files to the local paths in a catalog
+you wrote or discovered.
 See [discovery and pull](docs/transfers.md#discover-and-pull) and the
 [discovery walkthrough](docs/use-cases.md#discover-files-and-pull-a-concrete-catalog).
 
-For a Google Drive file source, `binding.by` chooses whether Fileroute follows
-the file ID or looks up the current file at a drive-relative path.
-[Google Drive source bindings](docs/descriptors.md#google-drive-source-bindings)
+A source needs only one locator: a scoped `path`, a `uri`, or a provider
+`serviceId`. If you record more than one, `locateBy` selects the authoritative
+locator. `locateBy: serviceId` follows the item. `locateBy: path` follows the item
+currently at the declared path. Lookup uses only the selected locator.
+See [source locators](docs/descriptors.md#source-locators).
 
 - [Descriptor model, paths, references, and resolution](docs/descriptors.md)
 - [More use cases, saved YAML, and generated diagrams](docs/use-cases.md)

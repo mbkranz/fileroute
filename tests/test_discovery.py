@@ -31,9 +31,10 @@ def collection(
     template="{day:%Y-%m-%d}/v{revision:d}.json",
     **source,
 ):
+    locator = {"uri" if "://" in path else "path": path}
     return Catalog(
         path="data",
-        sources=[Location(path=path, resourcePathTemplate=template, **source)],
+        sources=[Location(resourcePathTemplate=template, **locator, **source)],
     )
 
 
@@ -177,7 +178,7 @@ def test_dry_run_and_guards_observe_selection_and_links(tmp_path, monkeypatch):
             catalogs={"nested": CatalogLink(descriptor=child.name)},
             resources={
                 "concrete": Resource(
-                    path="ready.json", sources=[Location(path="s3://bucket/ready.json")]
+                    path="ready.json", sources=[Location(uri="s3://bucket/ready.json")]
                 )
             },
         ),
@@ -331,6 +332,7 @@ def drive_entry(id, name, *, parent=None, drive=None, mime="text/csv", **fields)
         "mimeType": mime,
         "parents": [parent] if parent else [],
         "driveId": drive,
+        "trashed": False,
         **fields,
     }
 
@@ -388,7 +390,9 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     assert entry.path_properties == {"name": "group/Mike's café 10%"}
     (source,) = entry.sources
     assert source.service_id == "report"
-    assert source.path == "https://drive.google.com/file/d/report/view"
+    assert source.uri == "https://drive.google.com/file/d/report/view"
+    assert source.path == "group/Mike's café 10%.csv"
+    assert source.root_id == "folder"
     assert source.drive_id == shared_drive
     assert source.auth_profile == "drive-read"
     assert [url.rsplit("/", 1)[-1] for _, url, _ in session.calls] == [
@@ -411,11 +415,13 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     assert all("incompleteSearch" in p["fields"] for p in params)
 
     renamed = drive_entry("report", "renamed.csv", parent="sub", drive=shared_drive)
-    session.responses.append(DummyResponse(payload=renamed))
+    session.responses.extend(
+        DummyResponse(payload=payload) for payload in (renamed, nested, folder)
+    )
     download = Mock()
     monkeypatch.setattr(client, "download_file", download)
-    pull(plan_pull(output, root=tmp_path))
-    assert session.calls[-1][1].endswith("/files/report")
+    (receipt,) = pull(plan_pull(output, root=tmp_path))
+    assert receipt.source_path == "group/renamed.csv"
     assert download.call_args.args == ("report",)
 
 
