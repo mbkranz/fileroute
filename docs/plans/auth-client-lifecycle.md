@@ -51,11 +51,28 @@ loading without introducing another settings system.
 - **Failure behavior:** refresh failures stop before a request is sent; runtime
   delegated acquisition never opens a browser. Existing locks and atomic writes
   protect persistent credentials.
-- **Scope decision:** optional keyring storage is deferred. Private cache files
-  retain their current protections; no demonstrated desktop requirement justifies
-  another credential backend. S3 transport ownership is outside this HTTP fix.
+- **Scope decision:** private cache files retain their current protections for
+  the lifecycle fix. S3 transport ownership is outside this HTTP fix.
 
 Review outcome: proceed with these bounded, additive changes.
+
+## Delegated session recovery
+
+[Issue #48](https://github.com/mbkranz/fileroute/issues/48) identifies the
+cross-invocation sign-in workflow already available with named profiles.
+Document how to migrate legacy Microsoft settings and add
+`auth logout --profile NAME` to clear a named cache while keeping the settings.
+Keep one Microsoft account per delegated cache. Reject a different account
+before saving an interactive sign-in and give actionable recovery guidance for
+unreadable or ambiguous caches. Verify these paths with SDK doubles and
+temporary profile caches.
+
+Platform-backed encryption remains an open decision. Microsoft Authentication
+Extensions uses DPAPI on Windows, Keychain on macOS, and LibSecret on Linux.
+Adoption would add a dependency and requires an explicit fallback policy for
+hosts without an available credential store, such as some headless Linux and
+WSL environments. The current private JSON files provide file access controls
+and remain readable on disk. See [Microsoft Authentication Extensions](https://github.com/AzureAD/microsoft-authentication-extensions-for-python).
 
 ## References
 

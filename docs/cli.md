@@ -277,6 +277,7 @@ $ fileroute auth [OPTIONS] COMMAND [ARGS]...
 * `list`: List configured names, providers, and...
 * `show`: Show settings and secret references; never...
 * `remove`: Remove a profile and its Fileroute token...
+* `logout`: Clear a profile's local token cache and...
 * `check`: Check credentials and optional read access...
 * `login`: Interactive login commands.
 
@@ -363,6 +364,22 @@ $ fileroute auth remove [OPTIONS] NAME
 
 **Options**:
 
+* `--config PATH`: Profile configuration file.
+* `--help`: Show this message and exit.
+
+### `fileroute auth logout`
+
+Clear a profile's local token cache and keep its saved settings.
+
+**Usage**:
+
+```console
+$ fileroute auth logout [OPTIONS]
+```
+
+**Options**:
+
+* `--profile TEXT`: Saved profile to log out.  [required]
 * `--config PATH`: Profile configuration file.
 * `--help`: Show this message and exit.
 
