@@ -306,6 +306,20 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
             remove_profile(name, config_path=config)
         typer.echo(f"Removed profile '{name}'.")
 
+    @auth_app.command("logout")
+    def auth_logout(
+        profile: str = typer.Option(..., "--profile", help="Saved profile to log out."),
+        config: Optional[Path] = typer.Option(
+            None, "--config", help="Profile configuration file."
+        ),
+    ) -> None:
+        """Clear a profile's local token cache and keep its saved settings."""
+        from fileroute.auth.profiles import logout_profile
+
+        with _profile_errors():
+            logout_profile(profile, config_path=config)
+        typer.echo(f"Cleared the local session for profile '{profile}'.")
+
     @auth_app.command("check")
     def auth_check(
         profile: str = typer.Option(..., "--profile", help="Saved profile to check."),

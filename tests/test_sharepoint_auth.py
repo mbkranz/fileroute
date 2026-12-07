@@ -121,7 +121,7 @@ def test_delegated_cache_reloads_silent_refresh_and_private_persistence(
             assert "account-key" in json.loads(self.cache.serialize())["Account"]
             return [{"home_account_id": "user"}]
 
-        def acquire_token_silent(self, scopes, account):
+        def acquire_token_silent_with_error(self, scopes, account):
             assert scopes == ["Files.Read"]
             assert account["home_account_id"] == "user"
             self.cache.deserialize(
@@ -263,7 +263,7 @@ def test_delegated_runtime_renewal_never_reopens_initial_login(monkeypatch):
             self.logged_in = True
             return {"access_token": "initial"}
 
-        def acquire_token_silent(self, scopes, account):
+        def acquire_token_silent_with_error(self, scopes, account):
             self.silent_calls += 1
             return {"access_token": "renewed"} if self.silent_calls == 1 else None
 
