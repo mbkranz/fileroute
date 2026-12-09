@@ -1262,7 +1262,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.4.0.dev0/fileroute-catalog.schema.json",
+  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.4.0/fileroute-catalog.schema.json",
   "$ref": "#/$defs/Catalog",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }
