@@ -39,6 +39,7 @@ from fileroute.models import (
     normalize_entity_type,
     Location,
     _URI_PATTERN,
+    _catalog_path_input,
 )
 
 
@@ -523,6 +524,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 raise typer.BadParameter(str(exc)) from exc
             target_label = f"{name} in {descriptor_path}"
 
+        if isinstance(target, Catalog):
+            try:
+                parsed = _catalog_path_input(parsed)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc)) from exc
         changed_properties: list[str] = []
         for property_name, raw_value in parsed.items():
             property_path = {
@@ -581,8 +587,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     "select it with --select '$.resources.guide.sources.source'"
                 )
             if property_path not in type(field_target).model_fields:
-                if property_path in {"basepath", "basePath"}:
+                if property_path == "basepath":
                     raise typer.BadParameter("Use --path for the catalog directory")
+                if property_path == "basePath":
+                    raise typer.BadParameter("--basePath applies only to catalogs")
                 raise typer.BadParameter(
                     f"Unknown descriptor field --{property_name}; use --meta with a JSON object for custom metadata"
                 )

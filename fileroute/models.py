@@ -493,10 +493,8 @@ class _Artifact(_Metadata):
     @classmethod
     def _reject_legacy_fields(cls, value: Any) -> Any:
         if isinstance(value, dict):
-            if "basepath" in value or "basePath" in value:
-                raise ValueError(
-                    "Use 'path' for the catalog directory instead of 'basepath' or 'basePath'"
-                )
+            if "basepath" in value:
+                raise ValueError("Use 'path' instead of 'basepath'")
             legacy = set(_ARTIFACT_LEGACY_FIELDS) & value.keys()
             if legacy:
                 raise ValueError(
@@ -562,9 +560,25 @@ class CatalogLink(_Metadata):
         return value
 
 
+def _catalog_path_input(data: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a catalog's basePath input without changing the authored mapping."""
+    if "basePath" not in data:
+        return data
+    result = data.copy()
+    path = result.pop("basePath")
+    if "path" in result and result["path"] != path:
+        raise ValueError("basePath and path must agree when both are provided")
+    result["path"] = path
+    return result
+
+
 def _catalog_schema(schema: dict[str, Any]) -> None:
-    """Expose the supported input alias even in a closed schema."""
+    """Expose catalog input aliases in the closed editor schema."""
     properties = schema["properties"]
+    properties["basePath"] = {
+        **properties["path"],
+        "description": "Catalog-only input alias for path. If both are supplied they must agree. Saved as path.",
+    }
     template = (
         properties.get("resourcePathTemplate") or properties["resource_path_template"]
     )
@@ -617,6 +631,8 @@ class Catalog(_Artifact):
     @model_validator(mode="before")
     @classmethod
     def _reject_schema_key(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            value = _catalog_path_input(value)
         if isinstance(value, dict) and "pipelines" in value:
             raise ValueError(
                 "Catalog pipelines are not supported; compose explicit Python operations "

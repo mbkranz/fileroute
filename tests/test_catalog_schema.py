@@ -28,6 +28,8 @@ from fileroute.commands.config import resolve_descriptor_path, set_active_descri
             },
         },
         {"pathTemplate": "{id}.csv"},
+        {"basePath": "build", "catalogs": {"nested": {"basePath": "data"}}},
+        {"path": "build", "basePath": "build"},
     ],
 )
 def test_valid_schema(value):
@@ -44,6 +46,10 @@ def test_valid_schema(value):
         {"catalogs": {"bad": {"descriptor": "x.yaml", "path": "out"}}},
         {"catalogs": {"bad": {"name": "legacy"}}},
         {"basepath": "unintended"},
+        {"catalogs": {"bad": {"descriptor": "x.yaml", "basePath": "out"}}},
+        {"resources": {"bad": {"path": "file", "basePath": "out"}}},
+        {"sources": {"bad": {"path": "input", "basePath": "out"}}},
+        {"targets": {"bad": {"path": "output", "basePath": "out"}}},
         {"extra": "root"},
         {"catalogs": {"child": {"extra": "inline"}}},
         {"catalogs": {"child": {"descriptor": "child.yaml", "extra": "link"}}},

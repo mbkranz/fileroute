@@ -137,3 +137,48 @@ def test_absolute_templates_keep_the_full_metadata_path(absolute):
     resource = resolved.catalogs["survey"].resources["report"]
     assert resource.path_properties == {"year": 2026, "file": "report"}
     assert select(resolved, "report").effective_path == resource.path
+
+
+def test_catalog_base_path_alias_in_cli_and_saved_output(tmp_path):
+    root = tmp_path / "catalog.yaml"
+    root.write_text("basePath: data\ncatalogs: {archive: {basePath: old}}\n")
+    runner = CliRunner()
+    args = ["update", "--descriptor", str(root), "--select", "archive"]
+    before = root.read_bytes()
+    assert (
+        runner.invoke(app, [*args, "--basePath", "new", "--path", "other"]).exit_code
+        != 0
+    )
+    assert root.read_bytes() == before
+    result = runner.invoke(app, [*args, "--basePath", "new", "--path", "new"])
+    assert result.exit_code == 0, result.output
+    assert "basePath" not in root.read_text()
+    assert select(load(root), "archive").effective_path == "data/new"
+    with pytest.raises(ValueError, match="must agree"):
+        Catalog(basePath="archive", path="different")
+
+
+def test_migrate_keeps_parent_relative_paths_under_base_path_including_links(tmp_path):
+    root = tmp_path / "root.yaml"
+    root.write_text("""basePath: data
+catalogs:
+  modern:
+    basePath: surveys
+    path: surveys
+    catalogs: {linked: {descriptor: linked.yaml}}
+""")
+    child = tmp_path / "linked.yaml"
+    child.write_text("""path: monthly
+resourcePathTemplate: "{year:d}.csv"
+resources: {report: {path: 2026.csv}}
+""")
+    expected = "data/surveys/monthly/2026.csv"
+    out = tmp_path / "converted"
+    migrate(root, out)
+    for entry in (root, out / root.name):
+        selection = select(resolve(load(entry, resolve_references=True)), "report")
+        assert selection.effective_path == expected
+        assert selection.model.path == "2026.csv"
+        assert selection.model.path_properties == {"year": 2026}
+    assert "basePath" not in (out / root.name).read_text()
+    assert load(out / child.name).resources["report"].path == "2026.csv"

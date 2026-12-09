@@ -62,7 +62,9 @@ Python operations and catalog the resulting artifacts when useful; see
 [DOCX and Markdown reviews](processing.md).
 
 Catalogs, resources, locations, and descriptor links reject unknown fields.
-Use `path` for the catalog directory. A top-level `basepath` is invalid.
+Use `path` for the catalog directory. Catalogs also accept the case-sensitive
+input alias `basePath`. If both fields appear, their values must agree.
+Saving writes `path`. The alias applies only to catalogs.
 Put custom properties such as `steps`, `params`, `type`, or `kwargs` inside
 `meta`. Custom values are preserved on save and have no effect on discovery,
 provider resolution, or transfers. Discovery's recorded provider observations
@@ -331,7 +333,9 @@ when no title was supplied and moves into `meta` otherwise.
 Migration converts working-root-relative paths from 0.3.0 and earlier to paths
 relative to each containing catalog, including linked documents. If a child
 artifact lies outside its catalog directory, move the entry to a common parent
-before migrating. The conversion preserves the working-root destination. Run transfers
+before migrating. Catalogs authored with `basePath` already use parent-relative
+paths. Migration canonicalizes that field and preserves child paths throughout
+the subtree, including across descriptor links. Run transfers
 from the original project working root or supply `root` through the Python API.
 Historical pre-`path`/`sources`/`targets` descriptor shapes are intentionally
 not carried forward as a second compatibility layer.

@@ -206,6 +206,8 @@ child with `path: surveys`, and a resource with `path: schema.json` resolve to
 `build/surveys/schema.json`. A linked catalog inherits the same directory as an
 inline child. Use `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to
 preview conversion of working-root-relative paths from 0.3.0 and earlier.
+Catalogs also accept `basePath` as an input alias for `path`. If both appear,
+their values must agree. Saving a descriptor writes the canonical `path` field.
 
 `Catalog.resourcePathTemplate` matches paths relative to the composed directory of the declaring catalog.
 `pathTemplate` is also accepted as an input alias. During `resolve`, Fileroute
