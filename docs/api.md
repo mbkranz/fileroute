@@ -708,6 +708,12 @@ Auto-generated from source signatures and docstrings.
   - `def get_access_token(self) -> str`
     - Acquire a usable token through MSAL without interactive login.
 
+#### `MicrosoftCacheError`
+- A local Microsoft cache must be cleared before authenticating again.
+
+#### `MicrosoftRefreshError`
+- A silent acquisition failure that browser login would not resolve.
+
 
 ## `fileroute.auth.token_store`
 
@@ -784,6 +790,8 @@ Auto-generated from source signatures and docstrings.
   - Find one profile without resolving credentials or creating a client.
 - `def remove_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
   - Remove the profile and its private token cache; external credentials are untouched.
+- `def logout_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
+  - Clear one profile's local token cache while retaining its settings.
 - `def build_profile_client(name: str, service_type: ServiceType, *, config_path: Path | None = None, interactive: bool = False) -> BaseClient`
   - Build a matching provider client; named profiles never load legacy settings.
 - `def authenticate_profile(name: str, *, config_path: Path | None = None, interactive: bool = False) -> ProfileReceipt`
@@ -827,7 +835,7 @@ Auto-generated from source signatures and docstrings.
   - `name: ProfileName`
   - `provider: ServiceType`
   - `mode: ProfileMode`
-  - `action: Literal['saved', 'removed', 'authenticated']`
+  - `action: Literal['saved', 'removed', 'authenticated', 'logged_out']`
   - `config_path: Path`
 
 

@@ -12,7 +12,7 @@ transfers download or upload content.
 ## Configure and use a profile
 
 ```bash
-uv run fileroute auth configure work --provider sharepoint
+uv run fileroute auth configure work --provider sharepoint --mode delegated
 uv run fileroute auth login sharepoint --profile work
 uv run fileroute auth show work
 uv run fileroute auth check --profile work
@@ -40,10 +40,19 @@ contact the provider. A successful authentication check establishes that
 credentials can be acquired. Adding `--url` also checks read access to that
 location. It does not write a test file or prove publication permission.
 
-Use `auth remove NAME` to remove a local profile and its Fileroute token cache.
-This is not provider-side credential revocation; revoke grants or credentials in
-the provider when needed. Finish active login commands before replacing or
-removing a profile; configuration changes do not cancel a login already running.
+## Clear a cached session
+
+```bash
+uv run fileroute auth logout --profile work-reader
+uv run fileroute auth login sharepoint --profile work-reader
+```
+
+Logout clears the selected profile's Fileroute-managed token cache and keeps
+its settings. Use it to reset an unusable cache or before switching accounts
+on a delegated SharePoint profile. Use `auth remove NAME` to delete the
+profile and its cache. Both commands operate locally. Revoke provider grants
+or credentials through the provider when needed. Finish active Fileroute
+commands using the profile before logging out, replacing, or removing it.
 See the [CLI reference](cli.md#fileroute-auth) for exact flags.
 
 ## Storage and selection
@@ -114,8 +123,12 @@ Register an Entra application and grant the Microsoft Graph permissions needed
 for the intended sites. For local delegated use, the registration must permit
 interactive public-client sign-in. Configure the tenant, client, host, and
 appropriate scopes. `auth login sharepoint --profile NAME` persists its MSAL
-session so later commands can acquire tokens silently. `auth login microsoft`
-is an alias for the same provider.
+session so later commands can acquire tokens silently. Run explicit login
+when the cached session no longer works, for example after grant revocation
+or when new consent is needed. A delegated profile accepts one Microsoft
+account at a time. If a sign-in selects a different account, clear the cached
+session before retrying. `auth login microsoft` is an alias for the same
+provider.
 
 For app-only automation, name the environment variable that supplies the secret:
 
@@ -184,8 +197,16 @@ selected. Start from the repository's
 For example, legacy Microsoft app-only setup still uses
 `SHAREPOINT_AUTH_MODE`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
 `AZURE_CLIENT_SECRET`, `SHAREPOINT_HOST_URL`, and `SHAREPOINT_SCOPES`.
-Legacy S3 use can select `AWS_PROFILE=team-dev`. Existing `--env-file` behavior
-is unchanged: an explicitly selected file overrides the process environment.
+Legacy S3 use can select `AWS_PROFILE=team-dev`. An explicit `--env-file`
+overrides the process environment.
+
+Legacy delegated Microsoft settings keep the MSAL session in memory for the
+current invocation. To persist future sign-ins across CLI invocations,
+configure a delegated profile using `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
+and `SHAREPOINT_HOST_URL` as the tenant, client, and host values. Pass each
+`SHAREPOINT_SCOPES` value with a separate `--scope` flag for custom scopes. Run
+`auth login sharepoint --profile NAME` once, then select the profile with
+`--profile NAME` or a location's `authProfile`.
 
 Credential loading depends on the entry point:
 
@@ -266,6 +287,6 @@ do not trigger automatic replay of mutations.
 
 See [MSAL token acquisition](https://learn.microsoft.com/en-us/entra/msal/python/getting-started/acquiring-tokens)
 and [Requests session management](https://requests.readthedocs.io/en/latest/user/advanced/#session-objects).
-Token cache files retain their existing private permissions, locking, and atomic
-writes. They are not encrypted. An OS keyring backend remains deferred until a
-desktop use case warrants another credential-store dependency.
+Fileroute's file-backed token cache uses private permissions, locking, and
+atomic writes. It stores tokens as unencrypted JSON. To track the remaining
+platform storage requirement, see [issue #48](https://github.com/mbkranz/fileroute/issues/48).

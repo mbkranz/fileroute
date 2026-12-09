@@ -6,11 +6,23 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import msal
+from requests import RequestException
 
 from fileroute.exceptions import GraphAuthError
 from fileroute.auth.token_store import atomic_private_write, private_file_lock
 
 DEFAULT_MICROSOFT_GRAPH_SCOPES = ("https://graph.microsoft.com/.default",)
+_LOGIN_REQUIRED_ERRORS = frozenset({
+    "consent_required", "interaction_required", "invalid_grant", "login_required",
+})
+
+
+class MicrosoftCacheError(GraphAuthError):
+    """A local Microsoft cache must be cleared before authenticating again."""
+
+
+class MicrosoftRefreshError(GraphAuthError):
+    """A silent acquisition failure that browser login would not resolve."""
 
 
 def normalize_microsoft_scopes(
@@ -40,10 +52,18 @@ def _load_cache(path: Path) -> msal.SerializableTokenCache:
     cache = msal.SerializableTokenCache()
     if path.exists():
         try:
-            cache.deserialize(path.read_text(encoding="utf-8"))
+            serialized = path.read_text(encoding="utf-8")
+            entries = json.loads(serialized)
+            if not isinstance(entries, dict) or any(
+                not isinstance(category, dict)
+                or any(not isinstance(entry, dict) for entry in category.values())
+                for category in entries.values()
+            ):
+                raise ValueError("Invalid MSAL cache structure.")
+            cache.deserialize(serialized)
         except (ValueError, OSError):
-            raise GraphAuthError(
-                "Cannot read Microsoft token cache; remove it and log in again."
+            raise MicrosoftCacheError(
+                "Cannot read the Microsoft token cache. Clear the cached session and log in again."
             ) from None
     return cache
 
@@ -153,15 +173,53 @@ class MicrosoftAuth:
             client_id, authority=authority, token_cache=cache
         )
 
-        def silent_result() -> dict[str, Any] | None:
-            accounts = app.get_accounts()
+        account_id: str | None = None
+
+        def cached_account() -> dict[str, Any] | None:
+            try:
+                accounts = app.get_accounts()
+                account = accounts[0] if accounts else None
+                current_id = account["home_account_id"] if account is not None else None
+            except (KeyError, TypeError):
+                raise MicrosoftCacheError(
+                    "Cannot read the Microsoft token cache. Clear the cached session and log in again."
+                ) from None
             if len(accounts) > 1:
-                raise GraphAuthError(
-                    "Microsoft profile cache contains multiple accounts; clear it and log in again."
+                raise MicrosoftCacheError(
+                    "The Microsoft token cache contains multiple accounts. "
+                    "Clear the cached session before signing in."
                 )
-            if accounts:
-                return app.acquire_token_silent(normalized_scopes, account=accounts[0])
-            return None
+            if account is not None and account_id not in (None, current_id):
+                raise MicrosoftCacheError(
+                    "The Microsoft token cache contains a different account. "
+                    "Start a new command to use that session, or clear the cache to switch accounts."
+                )
+            return account
+
+        def silent_result() -> dict[str, Any] | None:
+            nonlocal account_id
+            account = cached_account()
+            if account is None:
+                return None
+            account_id = account["home_account_id"]
+            try:
+                result = app.acquire_token_silent_with_error(
+                    normalized_scopes, account=account
+                )
+            except RequestException:
+                raise MicrosoftRefreshError(
+                    "Could not reach Microsoft to refresh the session. Check connectivity and retry."
+                ) from None
+            error = result.get("error") if result else None
+            if error in ("server_error", "temporarily_unavailable"):
+                raise MicrosoftRefreshError(
+                    "Microsoft is temporarily unable to refresh the session. Retry shortly."
+                )
+            if error and error not in _LOGIN_REQUIRED_ERRORS:
+                raise MicrosoftRefreshError(
+                    "Microsoft could not refresh the session. Check the Entra application and permissions."
+                )
+            return result
 
         def require_silent_token(result: dict[str, Any] | None) -> str:
             if result and "access_token" in result:
@@ -181,19 +239,31 @@ class MicrosoftAuth:
         elif not interactive:
             token = require_silent_token(result)
         else:
+            before_login = json.loads(cache.serialize())
             result = app.acquire_token_interactive(scopes=normalized_scopes)
             token = _extract_access_token(result)
+            account = cached_account()
+            if account is not None:
+                account_id = account["home_account_id"]
             if cache_path is not None:
                 with private_file_lock(cache_path):
-                    # Another process may refresh while the browser is open.
-                    # Merge its entries before adding this consent result.
+                    # Keep concurrent changes and add only entries written by this login.
                     latest = json.loads(_load_cache(cache_path).serialize())
+                    if before_login.get("Account") and not latest:
+                        raise MicrosoftRefreshError(
+                            "The Microsoft session was cleared during sign-in. Run the login command again."
+                        )
                     for category, entries in json.loads(cache.serialize()).items():
-                        if isinstance(entries, dict):
-                            latest.setdefault(category, {}).update(entries)
-                        else:
-                            latest[category] = entries
-                    atomic_private_write(cache_path, json.dumps(latest))
+                        previous = before_login.get(category, {})
+                        latest.setdefault(category, {}).update({
+                            key: entry
+                            for key, entry in entries.items()
+                            if entry != previous.get(key)
+                        })
+                    serialized = json.dumps(latest)
+                    cache.deserialize(serialized)
+                    cached_account()
+                    atomic_private_write(cache_path, serialized)
         auth = cls(token)
         auth._token_provider = acquire
         return auth
@@ -234,4 +304,4 @@ class MicrosoftAuth:
         return self._access_token
 
 
-__all__ = ["MicrosoftAuth"]
+__all__ = ["MicrosoftAuth", "MicrosoftCacheError", "MicrosoftRefreshError"]

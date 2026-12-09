@@ -97,17 +97,21 @@ require credentials. Configure a reusable authentication profile, then select it
 for a transfer or set `authProfile` on individual source/target locations:
 
 ```bash
-uv run fileroute auth configure work --provider sharepoint
+uv run fileroute auth configure work --provider sharepoint --mode delegated
 uv run fileroute auth login sharepoint --profile work
 uv run fileroute pull config/fileroute.yaml --profile work
 ```
 
-Configuration guides you through the selected provider's settings; cloud app
-registration and access grants are still required. Profiles store settings and
-credential references, with session tokens cached privately outside the project.
-Existing environment and `.env` workflows remain supported. See
-[Authentication](docs/authentication.md) for setup, selection precedence, and
-the [profile template](examples/auth/profiles.yaml).
+Configuration prompts for the Entra app and SharePoint settings. The app must
+allow interactive public-client sign-in and have the permissions needed for the
+intended sites. Later commands reuse the MSAL session silently when possible.
+Run `uv run fileroute auth logout --profile work` to clear the cached session
+and keep the profile settings.
+
+Existing environment and `.env` workflows remain supported. For delegated
+SharePoint sign-in across CLI invocations, copy the app and site settings into
+a named profile. See the [authentication guide](docs/authentication.md) and
+[profile template](examples/auth/profiles.yaml).
 
 Python callers explicitly load a private `.env` file with
 `dotenv.load_dotenv(path, override=False)` before building named-profile clients;
