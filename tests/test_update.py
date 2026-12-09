@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml_support as yaml
+from click import unstyle
 from typer.testing import CliRunner
 
 from fileroute.cli import app
@@ -15,10 +16,8 @@ def test_update_custom_metadata_requires_meta(tmp_path):
     path.write_text("title: Report\n")
     args = ["update", "--descriptor", str(path)]
     rejected = RUNNER.invoke(app, [*args, "--owner", "team"])
-    assert (
-        rejected.exit_code != 0
-        and "Unknown descriptor field --owner" in rejected.output
-    )
+    assert rejected.exit_code == 2
+    assert "Unknown descriptor field --owner" in unstyle(rejected.output)
     assert path.read_text() == "title: Report\n"
 
     updated = RUNNER.invoke(
