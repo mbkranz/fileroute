@@ -5,6 +5,19 @@
       "additionalProperties": false,
       "description": "Keyed resources and catalogs with parent-relative artifact paths.\n\nMap keys are registered names. A linked catalog has its own descriptor file.",
       "properties": {
+        "$schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Editor JSON Schema association. Preserved on save; runtime validation uses local models and never fetches this URI.",
+          "title": "$Schema"
+        },
         "basePath": {
           "anyOf": [
             {
@@ -354,6 +367,9 @@
               "additionalProperties": {
                 "$ref": "#/$defs/Location",
                 "properties": {
+                  "lastPullDateTime": {
+                    "type": "null"
+                  },
                   "locateBy": {
                     "type": "null"
                   },
@@ -558,6 +574,20 @@
             "md"
           ],
           "title": "Format"
+        },
+        "lastPullDateTime": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UTC completion time of the last successful pull recorded with --write. This is local acquisition history, not the remote modification time or proof that every local copy is current. Source-only.",
+          "title": "Lastpulldatetime"
         },
         "locateBy": {
           "anyOf": [
@@ -1021,6 +1051,9 @@
               "additionalProperties": {
                 "$ref": "#/$defs/Location",
                 "properties": {
+                  "lastPullDateTime": {
+                    "type": "null"
+                  },
                   "locateBy": {
                     "type": "null"
                   },

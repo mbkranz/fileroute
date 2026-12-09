@@ -281,7 +281,11 @@ resources:
 Here `rootId` and `path` record where the file was observed. With `locateBy: path`,
 they control lookup, and a replacement yields a new observed ID.
 `resolve --online --write` refreshes observations or removes an unverified path.
-`pull` reports the item it read without editing the descriptor. Use
+Plain `pull` reports the item it read without editing the descriptor.
+`pull --write` persists those acquisition observations and a successful
+`lastPullDateTime` in the source's physical origin file, without changing its
+selected locator. The timestamp is local acquisition history, not the remote
+modification time. See [Pull writeback](transfers.md#pull). Use
 `fileroute update --select /resources/report/sources/monthly_report --locate-by path` to
 switch the example source to path lookup.
 

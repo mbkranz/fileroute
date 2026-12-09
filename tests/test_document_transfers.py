@@ -213,20 +213,24 @@ def test_transfer_dry_runs_show_conversion_without_pandoc_auth_or_writes(
 
 
 @pytest.mark.skipif(shutil.which("pandoc") is None, reason="Pandoc not installed")
+@pytest.mark.parametrize("write", [False, True])
 def test_pull_failure_preserves_previous_markdown_and_reports_downloaded_bytes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, write
 ):
     provider(monkeypatch, b"invalid DOCX")
     catalog = descriptor(tmp_path)
+    before_descriptor = catalog.read_bytes()
     local = tmp_path / "review/report.md"
     local.parent.mkdir()
     local.write_text("Previous review")
     with pytest.raises(ValueError, match="DOCX package"):
-        pull(plan_pull(catalog, root=tmp_path), run_dir=tmp_path / "runs")
+        pull(plan_pull(catalog, root=tmp_path), run_dir=tmp_path / "runs", write=write)
     assert local.read_text() == "Previous review"
     report = json.loads(next((tmp_path / "runs").glob("**/receipt.json")).read_text())
     assert report["stage"] == "convert" and report["outcome"] == "failed"
     assert report["source_sha256"] == sha256(b"invalid DOCX").hexdigest()
+    assert report["completed_at"] is None and not report["metadata_written"]
+    assert catalog.read_bytes() == before_descriptor
 
 
 def test_all_conversions_prepare_before_first_upload(tmp_path, monkeypatch, document):

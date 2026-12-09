@@ -202,12 +202,50 @@ When multiple are present, `locateBy` selects one. A stale companion never
 changes what gets downloaded or rescues a failed lookup. See
 [source locators](descriptors.md#source-locators).
 
-Pull does not edit descriptors. Python receipts, CLI `--format json`, and
+Plain pull does not edit descriptors. Python receipts, CLI `--format json`, and
 retained run receipts include `source_id`, `source_url`, and, when confirmed,
 `source_path` with its provider namespace in `source_scope`. A replacement at a
 bound path reports the new ID. An ID-based read can report a moved path, or no
-path if the provider cannot verify it. Use `resolve --online --write` to persist
-refreshed source metadata on purpose.
+path if the provider cannot verify it.
+
+Use `pull --write` to acquire files and save the observations from that
+acquisition, without a separate metadata-only lookup:
+
+```bash
+uv run fileroute pull catalog.yaml --write
+uv run fileroute pull catalog.yaml --select report --write --format json --run-dir runs
+```
+
+Writeback refreshes the source's observed `serviceId`, provider scope, `path`,
+and `uri` while preserving its authoritative locator, `locateBy`, custom
+metadata, and authentication profile. A path-bound source remains path-bound;
+an ID-bound source remains ID-bound. Only pulled sources in their physical
+origin files are changed; linked catalogs remain links and unrelated sources
+and targets are untouched. YAML comments and existing `$schema` values survive.
+If the selected source binding or authentication profile changes during
+acquisition, writeback refuses to overwrite it.
+
+Each successfully acquired source gets `lastPullDateTime`, a timezone-aware
+UTC timestamp in RFC 3339 form. It records local completion after download,
+verification, conversion, and output hashing, not the provider's modification
+time. A directory source is saved only after every enumerated file succeeds;
+an empty directory is materialized and counts as a successful acquisition.
+Failures leave that source's previous timestamp unchanged. Earlier completed
+sources stay recorded if a later download fails. `--write --dry-run` remains
+offline and never writes files.
+
+Receipts include `completed_at`, `metadata_written`, and `metadata_error`.
+A descriptor save failure does not undo successful downloads or prevent
+remaining acquisitions: their outcome stays `complete`, with the persistence
+error reported separately. The CLI exits nonzero if any metadata save fails;
+JSON and retained receipts still describe the successful acquisitions.
+Python callers use `pull(plan_pull(path), write=True)` and inspect
+`metadata_error` in returned receipts. `write=True` requires origins from
+`plan_pull`. A timestamp alone is not proof that a particular machine's local
+copy is current.
+
+`resolve --online --write` remains the metadata-only operation when no
+acquisition is needed.
 
 A DOCX source and `.md`/`.markdown` local path trigger review import. Downloaded
 bytes are staged first, and a failed conversion preserves the previous Markdown.

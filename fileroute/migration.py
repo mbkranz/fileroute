@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from ruamel.yaml.comments import CommentedMap
 
 from fileroute.descriptor import local_path
+from fileroute.schemas import schema_url
 from fileroute.models import (
     Catalog,
     CatalogLink,
@@ -383,7 +384,7 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
     Missing/invalid names fail rather than silently creating public identities.
     """
     root_name = data.get("name")
-    if "$schema" in data:
+    if data.get("$schema") == "fileroute-catalog":
         if "profile" in data:
             raise ValueError(f"{label}: both $schema and profile are present")
         data["profile"] = data.pop("$schema")
@@ -577,6 +578,7 @@ def migrate(
         for target, data in documents.items():
             out = stage / target.relative_to(root)
             out.parent.mkdir(parents=True, exist_ok=True)
+            data.setdefault("$schema", schema_url("catalog"))
             if out.suffix.lower() == ".json":
                 out.write_text(
                     json.dumps(data, ensure_ascii=False, indent=2) + "\n",

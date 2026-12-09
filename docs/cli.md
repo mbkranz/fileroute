@@ -72,6 +72,7 @@ $ fileroute pull [OPTIONS] [DESCRIPTOR]
 * `--dry-run`: Plan without authenticating or writing.
 * `--profile TEXT`: Authentication profile default; each source's authProfile takes precedence.
 * `--run-dir PATH`: Retain acquired originals and transfer receipts here.
+* `--write`: Save observed source metadata and successful pull times to origin descriptors.
 * `--format [text|json]`: Print progress or JSON receipts.  [default: text]
 * `--help`: Show this message and exit.
 

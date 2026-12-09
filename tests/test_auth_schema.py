@@ -53,7 +53,8 @@ def test_all_six_modes_validate_in_runtime_and_schema(options):
     validator = _validator()
     validator.validate({"profiles": {"example": options}})
     # Public serialization includes explicit nulls for irrelevant fields.
-    validator.validate(model.model_dump(mode="json"))
+    validator.validate(model.model_dump(mode="json", by_alias=True))
+    assert ProfileConfig.model_validate(model.model_dump()) == model
 
 
 @pytest.mark.parametrize("mode", ["adc", "app_only", "default"])

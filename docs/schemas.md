@@ -70,8 +70,15 @@ resources:
         authProfile: archive-reader
 ```
 
-For stable installed packages, Fileroute writes a version-pinned schema comment
-when `auth configure` saves a YAML profile file. A source checkout uses its
+Explicit catalog saves and profile configuration edits add a root `$schema`
+property when it is absent, in both YAML and JSON. An existing value is preserved,
+even if it identifies an older or custom schema. Loading, validation, inspection,
+and dry runs never modify files. Only physical document roots receive automatic
+associations, not inline catalogs or resources. Provider-owned credential and
+token files are not modified.
+
+For stable installed packages, the association identifies the exact release.
+`auth configure` also writes a matching YAML schema comment. A source checkout uses its
 local schema file URI, so private profiles get editor assistance before release.
 An installed prerelease or unpackaged installation without local schemas uses
 the latest stable schema; point its modeline to a matching checkout schema for
@@ -95,9 +102,25 @@ the same Fileroute version. See the [migration guide](descriptors.md#migrate-the
 ## JSON completion and validation
 
 The repository's `.vscode/settings.json` associates catalog and profile
-filenames with local schemas. The JSON starters contain ordinary configuration
-data. Fileroute does not accept `$schema` as a catalog/profile configuration
-field, so use editor associations for JSON.
+filenames with local schemas. Catalogs and profile files also accept an optional
+`$schema` property, which explicit saves add when missing:
+
+```json
+{
+  "$schema": "https://github.com/mbkranz/fileroute/releases/download/vVERSION/fileroute-catalog.schema.json",
+  "profile": "fileroute-catalog",
+  "resources": {}
+}
+```
+
+Replace `VERSION` with the installed version. This editor association is distinct
+from the catalog's `profile` metadata identifier. Fileroute always validates with
+its local Python models, never downloads `$schema`, and does not switch runtime
+validation based on its value. Preserving existing associations avoids silently
+changing the editor's validation contract; update them explicitly after an
+upgrade when appropriate. Older release schemas published before `$schema`
+support remain immutable; use a release containing this feature or local
+checkout schemas.
 
 For files outside this checkout, add appropriate mappings to your editor's
 user or workspace settings. For example:

@@ -660,6 +660,19 @@
   "additionalProperties": false,
   "description": "Validated contents of a profiles YAML file; parsing performs no auth I/O.",
   "properties": {
+    "$schema": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Editor JSON Schema association. Preserved on save; runtime validation uses local models and never fetches this URI.",
+      "title": "$Schema"
+    },
     "profiles": {
       "description": "Map local identity names to provider authentication settings. Catalog authProfile references use these case-sensitive names. Never store raw secrets or session tokens here.",
       "examples": [

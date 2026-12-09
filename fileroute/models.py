@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from enum import StrEnum
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AwareDatetime,
     AfterValidator,
     BaseModel,
     BeforeValidator,
@@ -246,6 +248,23 @@ class Location(_Metadata):
         default=None,
         description="Provider observations written by discovery for reconciliation.",
     )
+    last_pull_date_time: AwareDatetime | None = Field(
+        default=None,
+        alias="lastPullDateTime",
+        description="UTC completion time of the last successful pull recorded with --write. This is local acquisition history, not the remote modification time or proof that every local copy is current. Source-only.",
+    )
+
+    @field_validator("last_pull_date_time", mode="before")
+    @classmethod
+    def _pull_datetime_input(cls, value: Any) -> Any:
+        if value is not None and not isinstance(value, (str, datetime)):
+            raise ValueError("lastPullDateTime must be a timezone-aware datetime")
+        return value
+
+    @field_validator("last_pull_date_time")
+    @classmethod
+    def _pull_datetime_utc(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(timezone.utc) if value is not None else None
 
     @model_validator(mode="before")
     @classmethod
@@ -318,6 +337,8 @@ def _validate_target(location: Location) -> Location:
         raise ValueError("locateBy is supported only on sources")
     if location.uri is not None or location.root_id is not None:
         raise ValueError("uri and rootId are supported only on sources")
+    if location.last_pull_date_time is not None:
+        raise ValueError("lastPullDateTime is supported only on sources")
     return location
 
 
@@ -390,7 +411,10 @@ _TargetLocation = Annotated[
             "required": ["path"],
             "properties": {
                 "path": {"type": "string"},
-                **{field: {"type": "null"} for field in ("locateBy", "uri", "rootId")},
+                **{
+                    field: {"type": "null"}
+                    for field in ("locateBy", "uri", "rootId", "lastPullDateTime")
+                },
             },
         }
     ),
@@ -598,6 +622,12 @@ class Catalog(_Artifact):
         title="Fileroute catalog", json_schema_extra=_catalog_schema
     )
 
+    schema_uri: str | None = Field(
+        default=None,
+        alias="$schema",
+        strict=True,
+        description="Editor JSON Schema association. Preserved on save; runtime validation uses local models and never fetches this URI.",
+    )
     resource_path_template: str | None = Field(
         default=None,
         alias="resourcePathTemplate",
@@ -630,17 +660,13 @@ class Catalog(_Artifact):
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_schema_key(cls, value: Any) -> Any:
+    def _normalize_catalog_input(cls, value: Any) -> Any:
         if isinstance(value, dict):
             value = _catalog_path_input(value)
         if isinstance(value, dict) and "pipelines" in value:
             raise ValueError(
                 "Catalog pipelines are not supported; compose explicit Python operations "
                 "using fileroute.conversion between pull and push"
-            )
-        if isinstance(value, dict) and "$schema" in value:
-            raise ValueError(
-                f"Use 'profile' instead of '$schema' in catalog descriptors; {_MIGRATION_HINT}"
             )
         if isinstance(value, dict) and "pathTemplate" in value:
             value = dict(value)

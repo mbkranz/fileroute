@@ -395,7 +395,9 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     )
     assert cli.exit_code == 0, cli.output
     result = load(output)
-    assert json.loads(cli.stdout) == json.loads(output.read_text())
+    saved = json.loads(output.read_text())
+    assert saved.pop("$schema") == result.schema_uri
+    assert json.loads(cli.stdout) == saved
     (entry,) = result.resources.values()
     assert entry.path_properties == {"name": "group/Mike's café 10%"}
     (source,) = entry.sources.values()

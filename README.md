@@ -195,6 +195,13 @@ types and expose `status_code`, `response_text`, `response_json`, and
 
 ## Root catalogs and profile schemas
 
+`fileroute pull catalog.yaml --write` downloads artifacts and records verified
+source observations, including SharePoint `serviceId` and `driveId`, plus
+`lastPullDateTime` in UTC after successful acquisition. It preserves source
+bindings and writes only the pulled sources' physical origin files. Plain pull
+and dry runs do not edit descriptors. Descriptor-save failures are reported
+separately from successful downloads. See [Pull writeback](docs/transfers.md#pull).
+
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.
 Discovery checks an explicit argument, then the activated descriptor, then a root
 catalog, then `resources/descriptor.*`. A stale activation remains an error;
@@ -273,9 +280,12 @@ under `dist/schemas/`, and stable releases publish both as GitHub Release assets
   provider/mode combinations, with required settings and field help.
 
 The repository includes VS Code associations and schema hints in YAML templates
-for completion and validation. `auth configure` also adds a schema hint to
-generated YAML profiles: version-pinned for stable packages, local for source
-checkouts. Associate another YAML file with a released schema
+for completion and validation. Explicit catalog saves and `auth configure` add
+a root `$schema` property to JSON and YAML files when missing, preserving any
+existing value. Loading, inspection, and dry runs never rewrite files.
+Associations are version-pinned for stable installed packages and local for
+source checkouts, whose definitions may not yet be released. YAML profiles also
+include a matching editor comment. Associate another YAML file with a released schema
 using this editor comment (replace VERSION):
 
 ```yaml
@@ -284,8 +294,10 @@ profile: fileroute-catalog
 ```
 
 For a profile file use `fileroute-auth-profiles.schema.json` instead. Keep
-`profile` as catalog document data; `$schema` is only in the editor comment.
-For JSON, use editor settings instead of adding `$schema` to the configuration.
+`profile` as the catalog metadata identifier; `$schema` is an independent editor
+association, not a runtime validator selector. Fileroute never fetches its URL.
+Existing associations are not upgraded automatically; update them explicitly
+when you want editor validation against a different release.
 See [JSON Schemas and editor assistance](docs/schemas.md) for JSON/YAML starters,
 versioned/latest URLs, and field suggestions.
 Schema validation covers structural constraints. Runtime checks still validate

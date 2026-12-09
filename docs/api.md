@@ -258,7 +258,7 @@ Auto-generated from source signatures and docstrings.
   - Plan remote sources to local paths, offline.
 - `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
-- `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None) -> tuple[PullReceipt, ...]`
+- `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, write: bool = False) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
 - `def push(files: tuple[PushEntry, ...], *, profile: str | None = None, run_dir: Path | None = None) -> tuple[PushReceipt, ...]`
   - Publish a plan using location profiles ahead of the run's default.
@@ -275,6 +275,9 @@ Auto-generated from source signatures and docstrings.
   - `root: Path | None`
   - `resource: str | None`
   - `conversion: DocumentConversion | None`
+  - `origin_descriptor: Path | None`
+  - `source_pointer: str | None`
+  - `reference_chain: tuple[Path, ...]`
 
 #### `PullReceipt`
 - Observed input and output of one pull; absent metadata stays unknown.
@@ -295,6 +298,9 @@ Auto-generated from source signatures and docstrings.
   - `unsupported: tuple[str, ...]`
   - `source_path: str | None`
   - `source_scope: dict[str, str]`
+  - `completed_at: str | None`
+  - `metadata_written: bool`
+  - `metadata_error: str | None`
 
 #### `PushEntry`
 - Fields:
@@ -452,6 +458,7 @@ Auto-generated from source signatures and docstrings.
 #### `Catalog`
 - Keyed resources and catalogs with parent-relative artifact paths.
 - Fields:
+  - `schema_uri: str | None`
   - `resource_path_template: str | None`
   - `profile: str`
   - `resources: dict[str, Resource]`
@@ -485,6 +492,7 @@ Auto-generated from source signatures and docstrings.
   - `root_id: str | None`
   - `bucket: str | None`
   - `discovery: _DiscoveryMetadata | None`
+  - `last_pull_date_time: AwareDatetime | None`
 - Methods:
   - `def source_locator(self) -> tuple[LocatorField, str]`
     - Return the sole authoritative locator, without provider I/O.
@@ -791,7 +799,7 @@ Auto-generated from source signatures and docstrings.
 - `def load_profiles(*, config_path: Path | None = None) -> ProfileConfig`
   - Read named profiles; a missing config is an empty validated configuration.
 - `def save_profile(name: str, profile: AuthProfile, *, config_path: Path | None = None, replace: bool = False) -> ProfileReceipt`
-  - Save a profile privately, refusing accidental replacement and concurrent lost updates.
+  - Save privately with a preserved or default editor ``$schema`` association.
 - `def get_profile(name: str, *, config_path: Path | None = None) -> AuthProfile`
   - Find one profile without resolving credentials or creating a client.
 - `def remove_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
@@ -830,6 +838,7 @@ Auto-generated from source signatures and docstrings.
 #### `ProfileConfig`
 - Validated contents of a profiles YAML file; parsing performs no auth I/O.
 - Fields:
+  - `schema_uri: str | None`
   - `profiles: dict[ProfileName, AuthProfile]`
 
 #### `ProfileError`

@@ -204,6 +204,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--run-dir",
             help="Retain acquired originals and transfer receipts here.",
         ),
+        write: bool = typer.Option(
+            False,
+            "--write",
+            help="Save observed source metadata and successful pull times to origin descriptors.",
+        ),
         format: OutputFormat = typer.Option(
             OutputFormat.TEXT, "--format", help="Print progress or JSON receipts."
         ),
@@ -225,6 +230,8 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     options["profile"] = profile
                 if run_dir is not None:
                     options["run_dir"] = run_dir
+                if write:
+                    options["write"] = True
                 receipts = pull(entries, **options)
                 if format == OutputFormat.JSON:
                     echo_json(
@@ -234,6 +241,15 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             )
                         )
                     )
+                metadata_errors = {
+                    row.metadata_error
+                    for row in receipts or ()
+                    if row.metadata_error is not None
+                }
+                for error in sorted(metadata_errors):
+                    typer.echo(error, err=True)
+                if metadata_errors:
+                    raise typer.Exit(code=1)
         except (
             OSError,
             ValueError,

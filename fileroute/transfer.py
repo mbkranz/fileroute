@@ -7,7 +7,9 @@ remote permissions and directory contents are checked during execution.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import mimetypes
@@ -28,11 +30,18 @@ from fileroute.descriptor import (
     load,
     walk,
     resolve,
+    save,
     local_path,
     _local_artifact_path,
 )
 from fileroute.item import ServiceItem
-from fileroute.resolution import lookup_item, parse_location, source_address
+from fileroute.resolution import (
+    ResolvedLocation,
+    lookup_item,
+    parse_location,
+    refresh_source,
+    source_address,
+)
 from fileroute.conversion import (
     ConversionResult,
     DocxToMarkdownRequest,
@@ -102,6 +111,9 @@ class PullReceipt:
 
     ``raw_source`` is an original retained download. Receipts describe local execution, not a provider acceptance decision.
     A failed operation saves its receipt before propagating its exception.
+    ``completed_at`` is UTC acquisition completion, after conversion and hashing.
+    ``metadata_error`` reports descriptor persistence separately: a complete
+    acquisition stays complete even if its metadata could not be saved.
     """
 
     resource: str | None
@@ -120,6 +132,9 @@ class PullReceipt:
     unsupported: tuple[str, ...] = ()
     source_path: str | None = None
     source_scope: dict[str, str] = field(default_factory=dict)
+    completed_at: str | None = None
+    metadata_written: bool = False
+    metadata_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +223,9 @@ class PullEntry:
     root: Path | None = None
     resource: str | None = None
     conversion: DocumentConversion | None = None
+    origin_descriptor: Path | None = None
+    source_pointer: str | None = None
+    reference_chain: tuple[Path, ...] = ()
 
 
 def plan_pull(
@@ -257,7 +275,7 @@ def plan_pull(
             raise ValueError(
                 f"{row.name_path or 'root'}: set path for the local artifact before pulling"
             )
-        (source,) = entity.sources.values()
+        ((source_name, source),) = entity.sources.items()
         field, locator = source.source_locator()
         address = source_address(source)
         if address is None or address.service_type is None:
@@ -301,6 +319,9 @@ def plan_pull(
                     if not directory
                     else None
                 ),
+                origin_descriptor=row.origin_descriptor,
+                source_pointer=f"{row.origin_pointer}/sources/{source_name}",
+                reference_chain=row.reference_chain,
             )
         )
     if not entries:
@@ -421,11 +442,48 @@ def _source_version(item: Any) -> str | None:
     return str(version) if version is not None else None
 
 
+def _write_pull_source(
+    entry: PullEntry, observed: ResolvedLocation | None, completed_at: str
+) -> None:
+    """Refresh one physical source from acquisition, never from another lookup."""
+    if entry.origin_descriptor is None or entry.source_pointer is None:
+        raise ValueError("Pull --write requires an origin from plan_pull")
+    if entry.location is None or observed is None:
+        raise ValueError("Provider returned no source observations to save")
+    document = load(entry.origin_descriptor)
+    parent_pointer, _, name = entry.source_pointer.rpartition("/sources/")
+    parent = find(document, parent_pointer or "$")
+    if not isinstance(parent, (Catalog, Resource)) or name not in parent.sources:
+        raise ValueError(f"Pulled source no longer exists: {entry.source_pointer}")
+    source = parent.sources[name]
+    expected = source_address(entry.location)
+    current = source_address(source)
+    # Companion observations may change; the authored binding and auth must not.
+    if (
+        source.source_locator() != entry.location.source_locator()
+        or source.auth_profile != entry.location.auth_profile
+        or current is None
+        or expected is None
+        or current.model_dump(exclude={"entity_type"})
+        != expected.model_dump(exclude={"entity_type"})
+    ):
+        raise ValueError(
+            f"Pulled source binding changed during acquisition: {entry.source_pointer}"
+        )
+    updated = refresh_source(source, observed)
+    updated.last_pull_date_time = datetime.fromisoformat(
+        completed_at.replace("Z", "+00:00")
+    )
+    parent.sources[name] = updated
+    save(document, entry.origin_descriptor)
+
+
 def pull(
     entries: tuple[PullEntry, ...],
     *,
     profile: str | None = None,
     run_dir: Path | None = None,
+    write: bool = False,
 ) -> tuple[PullReceipt, ...]:
     """Download planned files after resolving paths and selected credentials.
 
@@ -435,13 +493,39 @@ def pull(
     A DOCX source and Markdown local path select the built-in review conversion.
     Provider export metadata can resolve source formats hidden by opaque URLs.
     An explicit ``run_dir`` also retains raw downloads and receipts.
+    ``write`` persists observed source metadata and ``lastPullDateTime`` to the
+    origins recorded by ``plan_pull``. It never switches the source's locator.
+    Each source is saved only after all its files succeed; earlier successful
+    sources stay saved if a later acquisition fails. Empty directories count as
+    successful acquisitions. Persistence failures are returned in complete
+    receipts' ``metadata_error`` fields without stopping other downloads.
     """
     if not entries:
         return ()
+    if write and any(
+        entry.origin_descriptor is None or entry.source_pointer is None
+        for entry in entries
+    ):
+        raise ValueError("Pull --write requires entries created by plan_pull")
+    descriptors = {
+        path
+        for entry in entries
+        for path in (
+            *entry.reference_chain,
+            *((entry.origin_descriptor,) if entry.origin_descriptor else ()),
+        )
+    }
+    if write and any(
+        entry.local == path or (entry.directory and path.is_relative_to(entry.local))
+        for entry in entries
+        for path in descriptors
+    ):
+        raise ValueError("Pull --write output overlaps a descriptor")
     execution = _run_directory(run_dir, "pull")
     receipts = []
     with _transfer_clients(entries, profile=profile) as clients, ExitStack() as staging:
         files = []
+        observations: dict[PullEntry, ResolvedLocation | None] = {}
         destinations = set()
         for entry in entries:
             selected = (
@@ -454,6 +538,13 @@ def pull(
                     f"Source has the wrong file/directory type: {entry.remote}"
                 )
             if entry.directory:
+                if write:
+                    observations[entry] = (
+                        item.source_metadata(entry.location)
+                        if isinstance(item, ServiceItem)
+                        else None
+                    )
+                start = len(files)
                 for child in item.iter_files():
                     # Provider paths include the remote root; strip exactly that prefix.
                     relative = Path(child.path).relative_to(Path(item.path))
@@ -461,6 +552,8 @@ def pull(
                         str(relative), entry.local, reject_symlinks=True
                     )
                     files.append((child, target, entry, None))
+                if len(files) == start:
+                    files.append((item, entry.local, entry, None))
             else:
                 files.append((
                     item,
@@ -471,9 +564,13 @@ def pull(
                     _pull_conversion(item, entry.local, entry),
                 ))
         for item, target, entry, conversion in files:
-            if target in destinations or (target.exists() and not target.is_file()):
+            if target in destinations or (
+                target.exists() and target.is_dir() != item.is_directory
+            ):
                 raise ValueError(f"Conflicting pull destination: {target}")
             destinations.add(target)
+            if write and target in descriptors:
+                raise ValueError(f"Pull output would overwrite a descriptor: {target}")
         for target in destinations:
             if any(parent in destinations for parent in target.parents):
                 raise ValueError(f"File and directory destinations overlap: {target}")
@@ -487,12 +584,16 @@ def pull(
                     raise ValueError(
                         f"Pull destination overlaps retained review assets: {bundle}"
                     )
+        remaining = Counter(entry for _, _, entry, _ in files)
+        receipt_indices: dict[PullEntry, list[int]] = {}
         for index, (item, target, entry, conversion) in enumerate(files):
             directory = execution / f"{index:04d}" if execution is not None else None
             source = entry.location if not entry.directory else None
             observed = (
                 item.source_metadata(source) if isinstance(item, ServiceItem) else None
             )
+            if not entry.directory:
+                observations[entry] = observed
             uri = (
                 observed.uri
                 if observed is not None
@@ -519,7 +620,9 @@ def pull(
                 source_scope=observed.context if observed is not None else {},
             )
             try:
-                if (
+                if entry.directory and item.is_directory:
+                    target.mkdir(parents=True, exist_ok=True)
+                elif (
                     directory is None
                     and conversion is None
                     and receipt.source_version is None
@@ -581,12 +684,36 @@ def pull(
                     outcome="complete",
                     stage="complete",
                     output_sha256=_digest(target) if target.is_file() else None,
+                    completed_at=datetime
+                    .now(timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
                 )
             except Exception as exc:
                 _report(replace(receipt, error=str(exc)))
                 raise
-            _report(receipt)
             receipts.append(receipt)
+            receipt_indices.setdefault(entry, []).append(len(receipts) - 1)
+            remaining[entry] -= 1
+            if write and remaining[entry] == 0:
+                assert receipt.completed_at is not None
+                error = None
+                try:
+                    _write_pull_source(entry, observations[entry], receipt.completed_at)
+                except (OSError, ValueError) as exc:
+                    error = (
+                        f"Downloaded {entry.local}, but could not save source metadata "
+                        f"to {entry.origin_descriptor}: {exc}"
+                    )
+                for receipt_index in receipt_indices[entry]:
+                    receipts[receipt_index] = replace(
+                        receipts[receipt_index],
+                        metadata_written=error is None,
+                        metadata_error=error,
+                    )
+                    _report(receipts[receipt_index])
+            else:
+                _report(receipt)
     return tuple(receipts)
 
 

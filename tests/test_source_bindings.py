@@ -158,6 +158,27 @@ def test_path_bound_pull_emits_refreshed_metadata_in_both_json_receipts(
 
 @pytest.mark.parametrize(
     "fields,expected_id",
+    [({"locateBy": "path"}, "file-b"), ({"path": None, "drive": None}, "file-a")],
+)
+def test_pull_write_preserves_path_and_id_bindings(
+    tmp_path, drive, fields, expected_id
+):
+    descriptor = tmp_path / "catalog.json"
+    descriptor.write_text(json.dumps(catalog(source(serviceId="file-a", **fields))))
+    (receipt,) = pull(plan_pull(descriptor, root=tmp_path), write=True)
+    assert receipt.metadata_written, receipt.metadata_error
+    restored = load(descriptor).resources["report"].sources["source"]
+    assert restored.service_id == expected_id
+    assert restored.source_locator() == (
+        ("path", "Review/current.txt")
+        if fields.get("locateBy") == "path"
+        else ("serviceId", "file-a")
+    )
+    assert restored.last_pull_date_time is not None
+
+
+@pytest.mark.parametrize(
+    "fields,expected_id",
     [
         ({"uri": "https://drive.google.com/file/d/file-a/view"}, "file-a"),
         (

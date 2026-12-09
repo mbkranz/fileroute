@@ -196,6 +196,7 @@ def test_directory_child_never_borrows_parent_source_identity(tmp_path, monkeypa
     child = SimpleNamespace(
         name="child.docx",
         path="root/child.docx",
+        is_directory=False,
         download=lambda target: target.write_bytes(b"child bytes"),
     )
     item = SimpleNamespace(

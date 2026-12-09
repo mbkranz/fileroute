@@ -11,7 +11,6 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from io import StringIO
-from importlib.metadata import PackageNotFoundError, version
 import hashlib
 import json
 import os
@@ -42,6 +41,7 @@ from fileroute.auth.microsoft import (
 from fileroute.auth.token_store import atomic_private_write, private_file_lock
 from fileroute.clients.base import BaseClient
 from fileroute.models import ServiceType
+from fileroute.schemas import schema_url
 
 PROFILE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 ProfileName = Annotated[
@@ -167,10 +167,7 @@ def _auth_profile_schema(schema: dict[str, Any]) -> None:
             "title": f"{provider.value} authentication profile",
             "type": "object",
             "required": ["provider"],
-            "properties": {
-                "provider": provider_field,
-                "mode": mode_schema,
-            },
+            "properties": {"provider": provider_field, "mode": mode_schema},
             "allOf": [],
             "examples": [],
         }
@@ -429,9 +426,16 @@ class ProfileConfig(BaseModel):
     model_config = ConfigDict(
         title="Fileroute authentication profiles",
         extra="forbid",
+        populate_by_name=True,
         frozen=True,
         hide_input_in_errors=True,
         revalidate_instances="always",
+    )
+    schema_uri: str | None = Field(
+        default=None,
+        alias="$schema",
+        strict=True,
+        description="Editor JSON Schema association. Preserved on save; runtime validation uses local models and never fetches this URI.",
     )
     profiles: dict[ProfileName, AuthProfile] = Field(
         default_factory=dict,
@@ -503,42 +507,28 @@ def _receipt(
     )
 
 
-def _write_config(path: Path, profiles: dict[str, AuthProfile]) -> None:
-    config = ProfileConfig(profiles=profiles)
-    payload = config.model_dump(mode="json", exclude_none=True)
+def _write_config(path: Path, config: ProfileConfig) -> None:
+    payload = config.model_dump(mode="json", by_alias=True, exclude_none=True)
+    payload["$schema"] = (
+        config.schema_uri
+        if "schema_uri" in config.model_fields_set
+        else schema_url("auth-profiles")
+    )
     if path.suffix.lower() == ".json":
-        # JSON editor schemas are associated through editor settings; adding
-        # YAML comments or an instance $schema field would change its format.
         atomic_private_write(path, json.dumps(payload, indent=2) + "\n")
         return
     stream = StringIO()
     yaml = YAML(typ="safe")
     yaml.default_flow_style = False
     yaml.dump(payload, stream)
-    source_root = Path(__file__).resolve().parents[2]
-    local_schema = source_root / "schemas/fileroute-auth-profiles.schema.json"
-    if local_schema.is_file() and (source_root / "pyproject.toml").is_file():
-        # Source users can edit private configs before the next stable release,
-        # without fetching a schema that has not been published yet.
-        schema_url = local_schema.as_uri()
-    else:
-        try:
-            installed_version = version("fileroute")
-        except PackageNotFoundError:
-            installed_version = ""
-        # Only stable releases publish GitHub assets. Prerelease or unpackaged
-        # installs use the latest stable schema until supplied a local schema.
-        release = (
-            f"download/v{installed_version}"
-            if re.fullmatch(r"\d+\.\d+\.\d+", installed_version)
-            else "latest/download"
-        )
-        schema_url = (
-            f"https://github.com/mbkranz/fileroute/releases/{release}/"
-            "fileroute-auth-profiles.schema.json"
-        )
     atomic_private_write(
-        path, f"# yaml-language-server: $schema={schema_url}\n" + stream.getvalue()
+        path,
+        (
+            f"# yaml-language-server: $schema={payload['$schema']}\n"
+            if payload["$schema"]
+            else ""
+        )
+        + stream.getvalue(),
     )
 
 
@@ -602,12 +592,17 @@ def save_profile(
     config_path: Path | None = None,
     replace: bool = False,
 ) -> ProfileReceipt:
-    """Save a profile privately, refusing accidental replacement and concurrent lost updates."""
+    """Save privately with a preserved or default editor ``$schema`` association.
+
+    Refuse accidental replacement and concurrent lost updates. Loading and
+    validation never add associations to the file.
+    """
     _validate_name(name)
     profile = AuthProfile.model_validate(profile.model_dump())
     path = _config_path(config_path)
     with private_file_lock(path):
-        profiles = dict(load_profiles(config_path=path).profiles)
+        config = load_profiles(config_path=path)
+        profiles = dict(config.profiles)
         if name in profiles and not replace:
             raise ProfileError(
                 f"Auth profile {name!r} already exists; use replace explicitly."
@@ -616,7 +611,7 @@ def save_profile(
         profiles[name] = profile
         if replacing:
             _clear_tokens(path, name)
-        _write_config(path, profiles)
+        _write_config(path, config.model_copy(update={"profiles": profiles}))
     return _receipt(name, profile, "saved", path)
 
 
@@ -636,12 +631,13 @@ def remove_profile(name: str, *, config_path: Path | None = None) -> ProfileRece
     _validate_name(name)
     path = _config_path(config_path)
     with private_file_lock(path):
-        profiles = dict(load_profiles(config_path=path).profiles)
+        config = load_profiles(config_path=path)
+        profiles = dict(config.profiles)
         if name not in profiles:
             raise ProfileError(f"Auth profile {name!r} does not exist.")
         profile = profiles.pop(name)
         _clear_tokens(path, name)
-        _write_config(path, profiles)
+        _write_config(path, config.model_copy(update={"profiles": profiles}))
     return _receipt(name, profile, "removed", path)
 
 

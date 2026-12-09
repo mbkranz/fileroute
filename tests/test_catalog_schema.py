@@ -30,6 +30,7 @@ from fileroute.commands.config import resolve_descriptor_path, set_active_descri
         {"pathTemplate": "{id}.csv"},
         {"basePath": "build", "catalogs": {"nested": {"basePath": "data"}}},
         {"path": "build", "basePath": "build"},
+        {"$schema": "https://example.org/catalog.schema.json"},
     ],
 )
 def test_valid_schema(value):
@@ -40,7 +41,7 @@ def test_valid_schema(value):
 @pytest.mark.parametrize(
     "value",
     [
-        {"$schema": "fileroute-catalog"},
+        {"$schema": 42},
         {"name": "legacy"},
         {"resources": []},
         {"catalogs": {"bad": {"descriptor": "x.yaml", "path": "out"}}},

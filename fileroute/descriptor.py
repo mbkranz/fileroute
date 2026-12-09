@@ -32,6 +32,7 @@ from fileroute.models import (
     validate_name,
 )
 from fileroute.clients.base import BaseClient
+from fileroute.schemas import schema_url
 from fileroute.resolution import (
     lookup_item,
     parse_location,
@@ -191,6 +192,8 @@ def save(catalog: Catalog, path: Path | str) -> None:
 
     Existing YAML is edited in place where practical, preserving authored
     comments, styles and ordering. Unexpanded descriptor links remain links.
+    Missing root ``$schema`` associations are added for editor validation;
+    existing associations are preserved. Loading never writes them.
     """
     if catalog._expanded:
         raise ValueError("Cannot save an expanded view; edit its origin descriptor")
@@ -217,19 +220,17 @@ def save(catalog: Catalog, path: Path | str) -> None:
                     location.model_fields_set.add("meta")
                 if location.discovery is not None and location.discovery.meta:
                     location.discovery.model_fields_set.add("meta")
-    Catalog.model_validate(catalog.model_dump(by_alias=True, exclude_unset=True))
     data = catalog.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    authored = _read_document(path) if path.exists() else CommentedMap()
+    if "$schema" in authored:
+        data["$schema"] = authored["$schema"]
+    else:
+        data.setdefault("$schema", schema_url("catalog"))
+    Catalog.model_validate(data)
     if path.suffix.lower() == ".json":
         content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     else:
         parser = _yaml()
-        authored = (
-            parser.load(path.read_text(encoding="utf-8"))
-            if path.exists()
-            else CommentedMap()
-        )
-        if not isinstance(authored, dict):
-            raise ValueError(f"Invalid descriptor '{path}': expected a YAML mapping")
         output = StringIO()
         parser.dump(_synchronize(authored, data), output)
         content = output.getvalue()

@@ -85,7 +85,9 @@ def test_catalog_example_profile_references_match_template_and_survive_roundtrip
     destination = tmp_path / "catalog.yaml"
     save(catalog, destination)
     assert (
-        load(destination).model_dump(mode="json", by_alias=True, exclude_unset=True)
+        load(destination).model_dump(
+            mode="json", by_alias=True, exclude_unset=True, exclude={"schema_uri"}
+        )
         == before
     )
 

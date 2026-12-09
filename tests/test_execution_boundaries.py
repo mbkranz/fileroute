@@ -69,7 +69,9 @@ def test_unrelated_extensions_and_literal_arguments_roundtrip(tmp_path):
     descriptor = tmp_path / "catalog.yaml"
     save(catalog, descriptor)
     restored = load(descriptor)
-    assert restored.model_dump() == catalog.model_dump()
+    assert restored.model_dump(exclude={"schema_uri"}) == catalog.model_dump(
+        exclude={"schema_uri"}
+    )
     assert restored.resources["raw"].targets == {}
     assert restored.resources["derived"].targets is None
 
