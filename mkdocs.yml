@@ -7,12 +7,16 @@ site_url: https://mbkranz.github.io/fileroute/
 theme:
   name: material
 
+draft_docs: |
+  /ideas/fileroute-source-locators.md
+
 nav:
   - Home: index.md
   - Workflows:
       - Use cases: use-cases.md
       - Descriptors: descriptors.md
       - Transfers: transfers.md
+      - DOCX and Markdown reviews: processing.md
       - Diagrams: diagram.md
   - Authentication:
       - Provider setup: authentication.md
@@ -23,6 +27,7 @@ nav:
       - Python API: api.md
   - Development:
       - Contributing and releases: contributing.md
+      - Release notes: release-notes.md
 
 plugins:
   - search

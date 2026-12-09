@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import shlex
@@ -306,6 +306,20 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
             remove_profile(name, config_path=config)
         typer.echo(f"Removed profile '{name}'.")
 
+    @auth_app.command("logout")
+    def auth_logout(
+        profile: str = typer.Option(..., "--profile", help="Saved profile to log out."),
+        config: Optional[Path] = typer.Option(
+            None, "--config", help="Profile configuration file."
+        ),
+    ) -> None:
+        """Clear a profile's local token cache and keep its saved settings."""
+        from fileroute.auth.profiles import logout_profile
+
+        with _profile_errors():
+            logout_profile(profile, config_path=config)
+        typer.echo(f"Cleared the local session for profile '{profile}'.")
+
     @auth_app.command("check")
     def auth_check(
         profile: str = typer.Option(..., "--profile", help="Saved profile to check."),
@@ -339,19 +353,24 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
                     raise typer.BadParameter(
                         "The --url provider does not match the selected profile."
                     )
-                client = build_profile_client(
-                    profile, selected.provider, config_path=config, interactive=False
-                )
-                try:
-                    # Provider resolution verifies directories too; an S3
-                    # directory locator alone does not contact the service.
-                    client.resolve_location(location)
-                except Exception:
-                    typer.echo(
-                        "Could not read location metadata. Check the URL and this account's read permissions.",
-                        err=True,
+                with closing(
+                    build_profile_client(
+                        profile,
+                        selected.provider,
+                        config_path=config,
+                        interactive=False,
                     )
-                    raise typer.Exit(code=1) from None
+                ) as client:
+                    try:
+                        # Resolve directories too; an S3 directory locator
+                        # alone does not contact the service.
+                        client.resolve_location(location)
+                    except Exception:
+                        typer.echo(
+                            "Could not read location metadata. Check the URL and this account's read permissions.",
+                            err=True,
+                        )
+                        raise typer.Exit(code=1) from None
         if url is None:
             typer.echo(
                 f"Credentials are available for profile '{profile}'. Location access and write permission were not checked."

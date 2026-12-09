@@ -1,21 +1,29 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import StrEnum
 import re
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
-    field_validator,
+    JsonValue,
     PrivateAttr,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    ValidationInfo,
+    WrapSerializer,
+    field_validator,
     model_validator,
 )
 
 CATALOG_PROFILE = "fileroute-catalog"
+_MIGRATION_HINT = "run fileroute migrate INPUT OUTPUT_DIR"
 _ARTIFACT_LEGACY_FIELDS = (
     "name",
     "$ref",
@@ -89,35 +97,84 @@ EntityTypeValue = Annotated[str, BeforeValidator(normalize_entity_type)]
 
 
 class _Metadata(BaseModel):
-    """Owned metadata boundary; unknown fields survive load/save."""
+    """Structured descriptor fields with one namespace for custom metadata."""
 
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", populate_by_name=True, allow_inf_nan=False
+    )
+    meta: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Custom JSON metadata. Fileroute does not use it for operations.",
+    )
+
+
+LocatorField = Literal["path", "uri", "serviceId"]
+_LOCATOR_FIELDS: tuple[LocatorField, ...] = ("path", "uri", "serviceId")
+_URI_PATTERN = r"^[A-Za-z][A-Za-z0-9+.-]*://"
+_SOURCE_URI_PATTERN = _URI_PATTERN + r"[^/?#\s]+"
+
+
+class _DiscoveryMetadata(_Metadata):
+    """Recorded provider observations used to reconcile discovery scans."""
+
+    scope: str | None = None
+    relative_path: str | None = Field(default=None, alias="relativePath")
+    name: str | None = None
+    root_id: str | None = Field(default=None, alias="rootId")
+    source_url: str | None = Field(default=None, alias="sourceUrl")
+    mime_type: str | None = Field(default=None, alias="mimeType")
+    parents: list[str] | None = None
+    app_properties: dict[str, str] | None = Field(default=None, alias="appProperties")
+    version: str | int | None = None
+    modified_time: str | None = Field(default=None, alias="modifiedTime")
+    md5_checksum: str | None = Field(default=None, alias="md5Checksum")
+    sha256_checksum: str | None = Field(default=None, alias="sha256Checksum")
 
 
 class Location(_Metadata):
     """Upstream input or downstream destination, with optional provider metadata.
 
-    ``path`` may be a local provenance file or remote URL. ``serviceType`` uses
-    OpenMetadata's drive service vocabulary; it is resolved only for transfers.
+    Sources distinguish paths from provider URIs. Targets retain their historic
+    ``path`` and ``remotePath`` fields. Catalog validation enforces these roles.
     """
 
-    model_config = ConfigDict(
-        title="Source or target location",
-        json_schema_extra={
-            "not": {"anyOf": [{"required": [key]} for key in ("descriptor", "$ref")]}
-        },
-    )
+    model_config = ConfigDict(title="Source or target location")
 
-    path: str = Field(
+    path: str | None = Field(
+        default=None,
         min_length=1,
-        description="Authored remote URL or provider-scoped path. A source may also be a local provenance path; pull requires a supported remote source.",
-        examples=["s3://example-reports/monthly/report.csv", "docs/report.qmd"],
+        description="Provider-scoped source path or local provenance. For targets this is required and may also be a remote URL.",
+        examples=["monthly/report.csv", "docs/report.qmd"],
+    )
+    uri: str | None = Field(
+        default=None,
+        pattern=_SOURCE_URI_PATTERN,
+        description="Provider locator or external provenance link. Use only on sources.",
+        examples=["s3://example-reports/monthly/report.csv"],
+    )
+    format: str | None = Field(
+        default=None,
+        description="Optional file format hint, such as docx or md, when a remote URL has no filename. Pull/push infer the built-in DOCX/Markdown conversion from endpoint formats; folder targets use this as the desired child file format.",
+        examples=["docx", "md"],
     )
     service_type: ServiceTypeField | None = Field(
         default=None,
         alias="serviceType",
         description="Remote provider. Supported URLs infer this during offline resolution; provider-scoped paths require an explicit serviceType.",
         examples=["GoogleDrive", "SharePoint", "S3"],
+    )
+    resource_path_template: str | None = Field(
+        default=None,
+        alias="resourcePathTemplate",
+        pattern=r"\S",
+        description="Full-match parse template relative to this source's remote directory or prefix. Use on a Catalog source with discover.",
+        examples=["{environment}/{survey_id}/definition_v{revision:d}.json"],
+    )
+    match_path_segments: bool = Field(
+        default=False,
+        alias="matchPathSegments",
+        strict=True,
+        description="Require remote paths to have the same number of segments as the source template.",
     )
     auth_profile: str | None = Field(
         default=None,
@@ -132,8 +189,14 @@ class Location(_Metadata):
     service_id: str | None = Field(
         default=None,
         alias="serviceId",
-        description="Provider item identifier, preferred over path lookup when present. Online resolution can populate it; S3 uses bucket:key.",
+        description="Provider item identifier; S3 uses bucket:key. Authoritative on a source when it is the sole locator or locateBy selects it.",
         examples=["example-reports:monthly/report.csv"],
+    )
+    locate_by: LocatorField | None = Field(
+        default=None,
+        alias="locateBy",
+        description="Select the authoritative source locator. Required when multiple locator fields are present.",
+        examples=["path", "uri", "serviceId"],
     )
     entity_type: EntityTypeValue | None = Field(
         default=None,
@@ -144,7 +207,7 @@ class Location(_Metadata):
     remote_path: str | None = Field(
         default=None,
         alias="remotePath",
-        description="Supplemental path within the remote namespace. Resolution may derive it without changing the authored path; parent traversal is not allowed.",
+        description="Target-only resolved path within the remote namespace.",
         examples=["monthly/report.csv"],
     )
     site: str | None = Field(
@@ -167,29 +230,196 @@ class Location(_Metadata):
         alias="driveId",
         description="Resolved SharePoint or Google shared-drive identifier, used to scope item lookup.",
     )
+    root_id: str | None = Field(
+        default=None,
+        alias="rootId",
+        pattern=r"\S",
+        description="Google Drive folder ID. A source located by path uses this folder as its root.",
+        examples=["FOLDER_ID"],
+    )
     bucket: str | None = Field(
         default=None,
         description="S3 bucket namespace, required for S3 paths that are not full URLs.",
         examples=["example-reports"],
     )
+    discovery: _DiscoveryMetadata | None = Field(
+        default=None,
+        description="Provider observations written by discovery for reconciliation.",
+    )
 
     @model_validator(mode="before")
     @classmethod
     def _reject_links(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "binding" in value:
+            raise ValueError(f"Use locateBy instead of binding; {_MIGRATION_HINT}")
         if isinstance(value, dict) and {"descriptor", "$ref"} & value.keys():
             raise ValueError(
                 "Locations cannot contain descriptor links; use a location path"
             )
+        if isinstance(value, dict):
+            if {"afterPull", "after_pull", "beforePush", "before_push"} & value.keys():
+                raise ValueError(
+                    "Descriptor processing hooks are not supported; use explicit Python "
+                    "operations for custom processing; DOCX/Markdown conversion is inferred by pull/push"
+                )
         return value
+
+    def source_locator(self) -> tuple[LocatorField, str]:
+        """Return the sole authoritative locator, without provider I/O."""
+        if self.service_id is not None and not self.service_id.strip():
+            raise ValueError("Source serviceId must not be blank")
+        values = {"path": self.path, "uri": self.uri, "serviceId": self.service_id}
+        fields = [key for key in _LOCATOR_FIELDS if values[key] is not None]
+        if self.locate_by is not None:
+            field = self.locate_by
+        elif len(fields) == 1:
+            field = fields[0]
+        elif not fields:
+            raise ValueError("A source needs path, uri, or serviceId")
+        else:
+            raise ValueError(
+                "A source with multiple locators needs locateBy; run fileroute migrate for legacy sources"
+            )
+        value = values[field]
+        if value is None:
+            raise ValueError(f"Source locateBy: {field} requires a value for {field}")
+        return field, value
+
+    def target_path(self) -> str:
+        """Return the required target address."""
+        if self.path is None:
+            raise ValueError("A target requires path")
+        return self.path
+
+
+def _validate_source(location: Location) -> Location:
+    if "remote_path" in location.model_fields_set:
+        raise ValueError(
+            "Source remotePath is no longer supported; run fileroute migrate"
+        )
+    if location.path is not None and re.match(_URI_PATTERN, location.path):
+        raise ValueError(
+            "Use uri for a source URL; run fileroute migrate for legacy sources"
+        )
+    field, _ = location.source_locator()
+    if field == "serviceId" and location.service_type is None:
+        raise ValueError("A serviceId source requires serviceType")
+    if location.root_id is not None and location.service_type not in (
+        None,
+        ServiceType.GOOGLE_DRIVE,
+    ):
+        raise ValueError("Source rootId is supported only for Google Drive")
+    return location
+
+
+def _validate_target(location: Location) -> Location:
+    location.target_path()
+    if location.locate_by is not None:
+        raise ValueError("locateBy is supported only on sources")
+    if location.uri is not None or location.root_id is not None:
+        raise ValueError("uri and rootId are supported only on sources")
+    return location
+
+
+def _populated(field: str) -> dict[str, Any]:
+    return {"required": [field], "properties": {field: {"type": "string"}}}
+
+
+def _serialize_source(
+    location: Location, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+) -> Any:
+    data = handler(location)
+    if "remote_path" not in location.model_fields_set:
+        data.pop("remotePath" if info.by_alias else "remote_path", None)
+    return data
+
+
+_SourceLocation = Annotated[
+    Location,
+    AfterValidator(_validate_source),
+    WrapSerializer(_serialize_source),
+    Field(
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "properties": {"locateBy": {"type": "null"}},
+                    "oneOf": [_populated(field) for field in _LOCATOR_FIELDS],
+                    "if": _populated("serviceId"),
+                    "then": _populated("serviceType"),
+                },
+                {
+                    "required": ["locateBy"],
+                    "oneOf": [
+                        {
+                            "required": [field, "serviceType"]
+                            if field == "serviceId"
+                            else [field],
+                            "properties": {
+                                field: {"type": "string"},
+                                "locateBy": {"const": field},
+                                **(
+                                    {"serviceType": {"type": "string"}}
+                                    if field == "serviceId"
+                                    else {}
+                                ),
+                            },
+                        }
+                        for field in _LOCATOR_FIELDS
+                    ],
+                },
+            ],
+            "not": {
+                "anyOf": [{"required": [key]} for key in ("remotePath", "remote_path")]
+            },
+            "properties": {
+                "path": {"not": {"pattern": _URI_PATTERN, "type": "string"}},
+                "serviceId": {
+                    "anyOf": [{"type": "string", "pattern": r"\S"}, {"type": "null"}]
+                },
+            },
+            "if": _populated("rootId"),
+            "then": {"properties": {"serviceType": {"enum": ["GoogleDrive", None]}}},
+        }
+    ),
+]
+_TargetLocation = Annotated[
+    Location,
+    AfterValidator(_validate_target),
+    Field(
+        json_schema_extra={
+            "required": ["path"],
+            "properties": {
+                "path": {"type": "string"},
+                **{field: {"type": "null"} for field in ("locateBy", "uri", "rootId")},
+            },
+        }
+    ),
+]
+
+
+NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_-]*"
+_REGISTERED_KEYS = {"propertyNames": {"pattern": "^" + NAME_PATTERN + r"(?![\s\S])"}}
+
+
+def validate_name(name: str) -> str:
+    """Registered names are stable map keys; titles hold display text."""
+    if not isinstance(name, str) or re.fullmatch(NAME_PATTERN, name) is None:
+        raise ValueError(
+            f"Invalid registered name {name!r}; use {NAME_PATTERN}; put display text in title"
+        )
+    return name
+
+
+def _validate_registered_keys(keys: Iterable[str]) -> None:
+    seen: set[str] = set()
+    for key in keys:
+        folded = validate_name(key).casefold()
+        if folded in seen:
+            raise ValueError(f"Duplicate registered name: {key}")
+        seen.add(folded)
 
 
 class _Artifact(_Metadata):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "not": {"anyOf": [{"required": [key]} for key in _ARTIFACT_LEGACY_FIELDS]}
-        }
-    )
-
     title: str | None = Field(
         default=None,
         description="Human-readable display title. Stable selectors use the resource/catalog map key.",
@@ -207,31 +437,32 @@ class _Artifact(_Metadata):
         description="Local artifact or directory path relative to the transfer root (current working directory by default). A catalog path anchors inherited target paths.",
         examples=["artifacts"],
     )
-    sources: list[Location] = Field(
-        default_factory=list,
-        description="Upstream inputs or provenance. Pull requires exactly one remote source per selected artifact; sources never select publication destinations.",
+    sources: dict[str, _SourceLocation] = Field(
+        default_factory=dict,
+        description="Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
         examples=[
-            [
-                {
-                    "path": "s3://example-reports/monthly/report.csv",
+            {
+                "archived_report": {
+                    "uri": "s3://example-reports/monthly/report.csv",
                     "authProfile": "archive-reader",
                 }
-            ]
+            }
         ],
+        json_schema_extra=_REGISTERED_KEYS,
     )
-    # None inherits catalog targets; [] explicitly disables publication.
-    targets: list[Location] | None = Field(
+    targets: dict[str, _TargetLocation] | None = Field(
         default=None,
-        description="Publication destinations. Omitted or null inherits the nearest catalog's targets; an empty list opts out. Explicit child targets replace inherited targets.",
+        description="Publication destinations keyed by registered names. Omitted or null inherits the nearest catalog's targets; an empty mapping opts out. Explicit child targets replace inherited targets.",
         examples=[
-            [],
-            [
-                {
+            {},
+            {
+                "partner_dropoff": {
                     "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER",
                     "authProfile": "partner-writer",
                 }
-            ],
+            },
         ],
+        json_schema_extra=_REGISTERED_KEYS,
     )
     entity_type: EntityTypeValue | None = Field(
         default=None,
@@ -244,12 +475,30 @@ class _Artifact(_Metadata):
     @classmethod
     def _reject_legacy_fields(cls, value: Any) -> Any:
         if isinstance(value, dict):
+            if "basepath" in value or "basePath" in value:
+                raise ValueError(
+                    "Use 'path' for the catalog directory instead of 'basepath' or 'basePath'"
+                )
             legacy = set(_ARTIFACT_LEGACY_FIELDS) & value.keys()
             if legacy:
                 raise ValueError(
                     f"Unsupported fields {sorted(legacy)}; use keyed resources/catalogs and descriptor links; run fileroute migrate for old descriptors"
                 )
         return value
+
+    @field_validator(
+        "sources", "targets", "resources", "catalogs", mode="before", check_fields=False
+    )
+    @classmethod
+    def _require_mapping(cls, children: Any, info: ValidationInfo) -> Any:
+        if info.field_name == "targets" and children is None:
+            return children
+        if not isinstance(children, dict):
+            raise ValueError(
+                f"{info.field_name} must be a keyed mapping; {_MIGRATION_HINT}"
+            )
+        _validate_registered_keys(children)
+        return children
 
 
 class Resource(_Artifact):
@@ -264,21 +513,21 @@ class Resource(_Artifact):
     )
     format: str | None = Field(
         default=None,
-        description="Optional file format metadata; this does not convert or transform the artifact.",
+        description="Optional file format metadata. DOCX/Markdown transfers infer conversion from file paths and location format hints; other formats are transferred unchanged.",
         examples=["csv", "parquet", "pdf"],
     )
     path_properties: dict[str, Any] = Field(
         default_factory=dict,
         alias="pathProperties",
-        description="Named values extracted from the nearest catalog resourcePathTemplate during resolution.",
+        description="Named values captured during source discovery or extracted from the nearest catalog resourcePathTemplate during local resolution.",
         examples=[{"surveyid": "example", "year": 2026}],
     )
 
 
-class CatalogLink(BaseModel):
+class CatalogLink(_Metadata):
     """Link to a local catalog document, relative to its containing file."""
 
-    model_config = ConfigDict(title="Local catalog link", extra="forbid")
+    model_config = ConfigDict(title="Local catalog link")
     descriptor: str = Field(
         min_length=1,
         description="Local YAML/JSON catalog document path, relative to the containing descriptor. URLs and URI fragments are not supported; links expand only when requested.",
@@ -295,25 +544,14 @@ class CatalogLink(BaseModel):
         return value
 
 
-NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_-]*"
-
-
-def validate_name(name: str) -> str:
-    """Registered names are stable map keys; titles hold display text."""
-    if not isinstance(name, str) or re.fullmatch(NAME_PATTERN, name) is None:
-        raise ValueError(
-            f"Invalid registered name {name!r}; use {NAME_PATTERN}; put display text in title"
-        )
-    return name
-
-
 def _catalog_schema(schema: dict[str, Any]) -> None:
-    """Expose the input alias without replacing generated property schemas."""
-    schema["not"] = {
-        "anyOf": [{"required": [key]} for key in (*_ARTIFACT_LEGACY_FIELDS, "$schema")]
-    }
-    schema["properties"]["pathTemplate"] = {
-        **schema["properties"]["resourcePathTemplate"],
+    """Expose the supported input alias even in a closed schema."""
+    properties = schema["properties"]
+    template = (
+        properties.get("resourcePathTemplate") or properties["resource_path_template"]
+    )
+    properties["pathTemplate"] = {
+        **template,
         "description": "Input alias for resourcePathTemplate; saved using the canonical spelling.",
     }
 
@@ -321,8 +559,7 @@ def _catalog_schema(schema: dict[str, Any]) -> None:
 class Catalog(_Artifact):
     """Keyed resources and catalogs; paths retain transfer-root semantics.
 
-    Map keys are registered names. Links are recognized before union validation
-    so an extensible inline Catalog cannot absorb a malformed descriptor link.
+    Map keys are registered names. A linked catalog has its own descriptor file.
     """
 
     model_config = ConfigDict(
@@ -345,13 +582,13 @@ class Catalog(_Artifact):
         default_factory=dict,
         description="Resources keyed by stable registered names. Names form selectors such as resources.report; put display text in each resource's title.",
         examples=[{"report": {"path": "artifacts/report.csv"}}],
-        json_schema_extra={"propertyNames": {"pattern": "^" + NAME_PATTERN + "$"}},
+        json_schema_extra=_REGISTERED_KEYS,
     )
     catalogs: dict[str, Catalog | CatalogLink] = Field(
         default_factory=dict,
         description="Nested catalogs keyed by stable registered names. Each value is an inline catalog or a local descriptor link; catalog targets can be inherited by descendants.",
         examples=[{"archive": {"descriptor": "catalogs/archive.yaml"}}],
-        json_schema_extra={"propertyNames": {"pattern": "^" + NAME_PATTERN + "$"}},
+        json_schema_extra=_REGISTERED_KEYS,
     )
     # Runtime-only origins: expanded pointer -> (source file, source pointer, chain).
     _origins: dict[str, tuple[Path, str, tuple[Path, ...]]] = PrivateAttr(
@@ -362,9 +599,14 @@ class Catalog(_Artifact):
     @model_validator(mode="before")
     @classmethod
     def _reject_schema_key(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "pipelines" in value:
+            raise ValueError(
+                "Catalog pipelines are not supported; compose explicit Python operations "
+                "using fileroute.conversion between pull and push"
+            )
         if isinstance(value, dict) and "$schema" in value:
             raise ValueError(
-                "Use 'profile' instead of '$schema' in catalog descriptors"
+                f"Use 'profile' instead of '$schema' in catalog descriptors; {_MIGRATION_HINT}"
             )
         if isinstance(value, dict) and "pathTemplate" in value:
             value = dict(value)
@@ -378,25 +620,9 @@ class Catalog(_Artifact):
             value["resourcePathTemplate"] = template
         return value
 
-    @field_validator("resources", "catalogs", mode="before")
-    @classmethod
-    def _require_mapping(cls, children: Any) -> Any:
-        if not isinstance(children, dict):
-            raise ValueError(
-                "resources/catalogs must be keyed mappings; run fileroute migrate INPUT OUTPUT_DIR"
-            )
-        for key in children:
-            validate_name(key)
-        return children
-
     @model_validator(mode="after")
     def _reject_name_collisions(self) -> Catalog:
-        seen: set[str] = set()
-        for key in [*self.resources, *self.catalogs]:
-            folded = key.casefold()
-            if folded in seen:
-                raise ValueError(f"Duplicate registered name: {key}")
-            seen.add(folded)
+        _validate_registered_keys((*self.resources, *self.catalogs))
         return self
 
 

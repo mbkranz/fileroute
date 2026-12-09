@@ -17,7 +17,7 @@ def test_metadata_and_target_origin_survive_projection():
     graph = build_graph(
         Catalog(
             title="root",
-            targets=[target],
+            targets={"target": target},
             catalogs={
                 "nested": Catalog(
                     resources={
@@ -25,17 +25,19 @@ def test_metadata_and_target_origin_survive_projection():
                             path="one.csv",
                             description="A table",
                             format="csv",
-                            owner={"team": "analytics"},
+                            meta={"owner": {"team": "analytics"}},
                         ),
-                        "disabled": Resource(path="two.csv", targets=[]),
-                        "explicit": Resource(path="three.csv", targets=[target]),
+                        "disabled": Resource(path="two.csv", targets={}),
+                        "explicit": Resource(
+                            path="three.csv", targets={"target": target}
+                        ),
                     }
                 )
             },
         )
     )
     nodes = {node.label: node for node in graph.nodes}
-    assert nodes["inherited"].metadata["owner"] == {"team": "analytics"}
+    assert nodes["inherited"].metadata["meta"]["owner"] == {"team": "analytics"}
     assert nodes["inherited"].metadata["description"] == "A table"
     assert nodes["inherited"].metadata["format"] == "csv"
     targets = [edge for edge in graph.edges if edge.kind == "target"]
@@ -77,17 +79,26 @@ def test_locations_with_different_metadata_are_not_silently_merged():
             resources={
                 "entry0": Resource(
                     path="a",
-                    sources=[
-                        Location(path="https://example.org/file", description="first"),
-                        Location(path="https://example.org/file", description="second"),
-                    ],
+                    sources={
+                        "primary": Location(
+                            uri="https://example.org/file",
+                            meta={"description": "first"},
+                        ),
+                        "secondary": Location(
+                            uri="https://example.org/file",
+                            meta={"description": "second"},
+                        ),
+                    },
                 )
             }
         )
     )
     sources = [node for node in graph.nodes if node.kind == "source"]
     assert len(sources) == 2
-    assert {node.metadata["description"] for node in sources} == {"first", "second"}
+    assert {node.metadata["meta"]["description"] for node in sources} == {
+        "first",
+        "second",
+    }
 
 
 @pytest.mark.parametrize(
@@ -100,7 +111,7 @@ def test_detail_controls_export_not_just_visibility(tmp_path, render, extension)
                 "entry0": Resource(
                     path="data.csv",
                     description="A table",
-                    internal_note="PRIVATE-MARKER",
+                    meta={"internal_note": "PRIVATE-MARKER"},
                 )
             }
         )
@@ -122,7 +133,9 @@ def test_html_escapes_metadata_and_rejects_executable_links(tmp_path):
                     title="<img src=x onerror=alert(1)>",
                     path="javascript:alert(1)",
                     description="</script><script>alert(2)</script>",
-                    sources=[Location(path="https://example.org/file?a=1&b=2")],
+                    sources={
+                        "source": Location(uri="https://example.org/file?a=1&b=2")
+                    },
                 )
             }
         )

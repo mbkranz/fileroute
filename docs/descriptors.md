@@ -1,9 +1,9 @@
 # Descriptors
 
-A descriptor is a local YAML or JSON `Catalog`. Its `catalogs` and `resources`
-are **keyed maps**: each key is the registered name, with no repeated `name`
-field. `CatalogLink` composes another catalog file through `descriptor`.
-`Location` records upstream provenance or a publication destination.
+A descriptor is a local YAML or JSON `Catalog`. Its `catalogs`, `resources`,
+`sources`, and `targets` are keyed by registered names. The registered name
+appears once as the map key. `CatalogLink` composes another catalog file through
+`descriptor`. `Location` records upstream provenance or a publication destination.
 
 ```yaml
 profile: fileroute-catalog
@@ -11,16 +11,18 @@ catalogs:
   documentation:
     path: docs/_output
     targets:
-      - path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
+      published_guides:
+        path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
         serviceType: SharePoint
     resources:
       guide:
         path: docs/_output/guide.docx
         sources:
-          - path: docs/guide.qmd
+          quarto_draft:
+            path: docs/guide.qmd
       internal:
         path: docs/_output/internal.docx
-        targets: []
+        targets: {}
   research:
     descriptor: catalogs/research.yaml
 ```
@@ -38,22 +40,44 @@ name. Root descriptors may have a `title` for display.
 | `catalogs`, `resources` | Maps of registered names to catalogs/links or resources |
 | `descriptor` | Link to another **local catalog document**, relative to the containing file |
 | Catalog/resource `path` | Local artifact or directory, relative to the transfer working root |
-| `sources`, `targets` | Ordered location lists; missing/null targets inherit, `[]` opts out |
-| Location `path` | Local provenance, remote path, or clickable URL |
+| `sources`, `targets` | Maps of registered location identifiers. Omitted or null targets inherit, while `{}` opts out. |
+| `meta` | Optional custom metadata object with string keys and nested JSON values |
+| Source `path` | Local provenance or a human-readable path within the provider namespace |
+| Source `uri` | Absolute provider URI or external provenance link |
+| Target `path` | Required target address, still a URL or scoped remote path |
 | `serviceType` | Location provider: `GoogleDrive`, `SharePoint`, or `S3` |
 | `authProfile` | Optional named authentication profile for this location; overrides the invocation's `--profile` |
 | `serviceId`, `entityType` | Provider-native item ID and file/directory/container type |
+| `locateBy` | Selects `path`, `uri`, or `serviceId` when a source has multiple locators |
 | `site`, `siteId`, `drive`, `driveId`, `bucket` | Provider namespace metadata |
-| `remotePath` | Path within the provider namespace, filled by offline resolution |
+| `rootId` | Google Drive folder ID for a folder-relative source path |
+| `remotePath` | Resolved path within the provider namespace, **targets only** |
+
+Descriptors record artifacts and locations without a general processing language.
+A resource's `format` describes its bytes. The built-in DOCX/Markdown review
+conversion is inferred from a DOCX source/target and a Markdown local `path`.
+A location's optional `format` supplies the file format for an opaque URL, or the
+desired child format for a folder target. For other transformations, use ordinary
+Python operations and catalog the resulting artifacts when useful; see
+[DOCX and Markdown reviews](processing.md).
+
+Catalogs, resources, locations, and descriptor links reject unknown fields.
+Use `path` for the catalog directory. A top-level `basepath` is invalid.
+Put custom properties such as `steps`, `params`, `type`, or `kwargs` inside
+`meta`. Custom values are preserved on save and have no effect on discovery,
+provider resolution, or transfers. Discovery's recorded provider observations
+use the defined `discovery` object on locations.
 
 Names match `[A-Za-z_][A-Za-z0-9_-]*`. Use `title` for spaces and punctuation.
 Names are case-insensitive for lookup and cannot collide within one parent,
 including across its resource and catalog maps. Names reused under different
 parents are addressed by a qualified name such as `documentation.guide`.
 A bare name works when unique. Links cannot mix `descriptor` with inline fields.
+Source and target identifiers are unique within their respective maps,
+case-insensitively. Use the authored spelling in structural selectors. Location
+identifiers have no effect on the provider, locator, or transfer order.
 
-Unknown extension metadata survives round trips. YAML comments, styles, and
-mapping order are preserved where practical; exact whitespace is not guaranteed.
+YAML comments, styles, and mapping order are preserved where practical.
 Custom tags such as `!include` are rejected. `profile` is a label, not a
 network-fetched schema. Use `fileroute migrate` to convert older descriptors
 with `$schema` to `profile`. The format uses Data Package and
@@ -74,6 +98,10 @@ fileroute update --select documentation.guide --title "Guide"
 fileroute add appendix --parent documentation --path docs/_output/appendix.docx
 ```
 
+The `add --source` and `--target` shortcuts register the location as `source`
+or `target`, respectively. Supply a keyed JSON object with `--sources` or
+`--targets` to choose your own identifiers.
+
 The positional argument of `list` and `resolve` is always a descriptor **file**;
 `--select` chooses an entry within it. `list` shows exact names, qualified names,
 structural selectors, and origin files. JSON retains the `entities`, `selectors`,
@@ -87,18 +115,40 @@ Exact JSONPath and JSON Pointer addresses remain available:
 
 ```bash
 fileroute list --select 'catalogs.documentation.resources.guide'
-fileroute update --select '$.catalogs.documentation.resources.guide.targets[0]' --drive-id 'b!ABC'
+fileroute update --select '$.catalogs.documentation.targets.published_guides' --drive-id 'b!ABC'
 fileroute list --select '/catalogs/documentation/resources/guide'
 ```
 
-The target-edit example requires an authored target on `guide`; inherited targets
-must be edited on their owner. The leading `$` is optional. Quoted keys such as
-`$['resources']['monthly-report']` work. `sources` and `targets` use numeric
-indices and must be the final step. Wildcards, filters, projections, and arbitrary
-extension-field selection are not supported. Use `fileroute list` to copy exact
-addresses. Names remain stable when map order changes; location indices do not.
+Edit inherited targets on their declaring catalog. The leading `$` is optional.
+Quoted keys such as `$['resources']['monthly-report']` work. CLI selectors
+address whole locations by key. For example,
+`$.catalogs.documentation.resources.guide.sources.quarto_draft` selects the
+source whose `path` is `docs/guide.qmd`. Use `fileroute list` to copy exact
+addresses.
 Registered names take precedence over rootless structural syntax. Use the explicit
 `$`/Pointer address shown by `list` to request a structural address unambiguously.
+
+## Remote source templates
+
+Give each discovery catalog a local `path` and exactly one source. Its
+authoritative source locator identifies a remote folder or S3 prefix, and its
+`resourcePathTemplate` matches the entire case-sensitive path below that root.
+Named fields become `pathProperties`. For example,
+`{survey_id}/definition_v{revision:d}.json` captures an integer revision.
+
+Discovery catalogs are input-only. Set `targets: {}` to clear inherited targets.
+Use `--select` to scope discovery to a catalog and its descendants. Each
+selected root with a template must yield a match. Duplicate local paths or
+catalog names stop discovery before it saves a catalog.
+
+Supported source URIs infer the provider. Scoped paths require `serviceType` and its
+namespace, such as an S3 `bucket`. Use a trailing slash for a directory-style S3
+prefix.
+
+The Catalog's own `resourcePathTemplate` describes local artifact paths.
+Source templates belong to Catalog sources and accept relative patterns. The
+generated catalog records each matched file and its captures. See the
+[discovery walkthrough](use-cases.md#discover-files-and-pull-a-concrete-catalog).
 
 ## Linked files and write boundaries
 
@@ -117,14 +167,15 @@ file explicitly to edit inside it.
 `resolve FILE --write` edits only FILE and preserves child links.
 `resolve FILE --select NAME --write` edits only the selected entry's **origin
 file**, identified in the JSON response. A selected catalog writes its authored
-subtree while preserving deeper links. Inherited targets are reported as
-`effectiveTargets` but are never copied onto a child by write-back.
+subtree while preserving deeper links. `effectiveTargets` reports the effective
+mapping with its location identifiers. Write-back leaves inherited targets on
+their declaring catalog.
 
 ## Location resolution
 
 `resolve` previews normalized JSON offline. It parses supported `s3://`, Google
-Drive/Docs, and SharePoint URLs while preserving the authored path/URL. A scoped
-remote path needs a provider and namespace:
+Drive/Docs, and SharePoint locators while preserving the authoritative address.
+A scoped remote path needs a provider and namespace:
 
 ```yaml
 path: Reports/a.docx
@@ -133,10 +184,12 @@ site: PPSC
 drive: Shared Documents
 ```
 
-For Google Drive use `drive` or `driveId`; for S3 use `bucket`. Offline resolution
-fills `remotePath` and rejects conflicting metadata. Local provenance and ordinary
-web citations may be provider-less sources. Unrecognized remote targets require
-explicit provider information; resolution never searches all sites/drives to guess.
+For Google Drive use `drive`, `driveId`, or a source-specific `rootId`; for S3
+use `bucket`. Offline resolution can infer observations from the address, but
+does not verify that a remote item exists. Targets still derive `remotePath`.
+Local file provenance and ordinary web citations may be provider-less sources;
+they cannot be pulled. Resolution never searches all sites or drives to guess
+which location you meant.
 
 Locations may select different identities, including two accounts of the same
 provider, by setting `authProfile`. Inherited targets retain their profile.
@@ -149,10 +202,12 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
         authProfile: work-reader
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
+      partner_dropoff:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
         authProfile: partner-writer
 ```
 
@@ -173,10 +228,62 @@ content. Offline resolution and `list` do not authenticate. Selected output sepa
 IDs remain optional; transfer planning resolves relevant locations in memory.
 An S3 directory prefix should end in `/` to distinguish it from an object key.
 
+<a id="google-drive-source-bindings"></a>
+<a id="source-locators-and-bindings"></a>
+
+### Source locators
+
+For a file or directory source, one locator is enough. If you include more than
+one, set `locateBy` to the name of one of the populated fields. A failed lookup
+fails the operation even when another locator is available. The selected
+locator and the scope required to interpret it stay fixed during resolution.
+
+| `locateBy` | Lookup |
+| --- | --- |
+| `serviceId` | Follow the provider's item ID even after a rename or move, where the provider's ID permits it. The displayed `path` and `uri` may change. |
+| `path` | Look up the current item at this path within the declared scope. A replacement changes the observed `serviceId` and possibly the `uri`. |
+| `uri` | Follow the address encoded by the URI, such as a Google Drive file ID or a SharePoint library path. The authored URI is preserved exactly. |
+
+- **Google Drive:** `serviceId` requires `serviceType: GoogleDrive` but no
+  parent or drive. A `path` needs `drive` (including `My Drive`), `driveId`, or a
+  folder `rootId`. When `rootId` is set, the path is relative to that folder.
+  Any ambiguous path segment fails lookup. If a folder can no longer be
+  inspected, an ID lookup can still succeed without a verified path.
+- **SharePoint:** `serviceId` and `path` require `serviceType: SharePoint` and
+  either `driveId` or `site`/`siteId` with `drive`. Item IDs are unique only
+  within a drive. A URI identifies its tenant, site, library, and path.
+- **S3:** `path` is the exact key in `bucket`; it isn't normalized as a
+  filesystem path. `serviceId` has the form `bucket:key`. Both require
+  `serviceType: S3`. Use a bucket root or a prefix ending in `/` for a directory.
+  If a file key ends in `/`, specify `entityType: File`. Percent-encode URI key
+  delimiters (`?`, `#`, `%`, `+`, `:`); the URI path is decoded once.
+
+```yaml
+resources:
+  report:
+    path: artifacts/report.docx
+    sources:
+      monthly_report:
+        serviceType: GoogleDrive
+        locateBy: serviceId
+        serviceId: FILE_ID
+        rootId: FOLDER_ID
+        path: monthly/report.docx
+        uri: https://drive.google.com/file/d/FILE_ID/view
+```
+
+Here `rootId` and `path` record where the file was observed. With `locateBy: path`,
+they control lookup, and a replacement yields a new observed ID.
+`resolve --online --write` refreshes observations or removes an unverified path.
+`pull` reports the item it read without editing the descriptor. Use
+`fileroute update --select /resources/report/sources/monthly_report --locate-by path` to
+switch the example source to path lookup.
+
 ## Migrate the old format
 
-This is a breaking descriptor-format change. Normal loading accepts keyed maps
-and `descriptor` links. For the previous named lists and `$ref` syntax:
+Use explicit migration for source and target lists, custom properties outside
+`meta`, and earlier formats with URLs in source `path`, source `remotePath`,
+implicit lookup order, the retired `binding.by` selector, or `$ref` links.
 
 ```bash
 fileroute migrate config/fileroute.yaml migrated/ --dry-run
@@ -185,12 +292,37 @@ fileroute list migrated/fileroute.yaml
 ```
 
 The command converts the whole linked file graph, preserves separate child files,
-and reports every source/output path, registered name, and link. Output must be
+and reports every source/output path, registered catalog or resource name, and link. Output must be
 a new directory. Conversion stages and validates all files before publishing the
 directory atomically; inputs remain untouched. Shared children are written once.
-Missing, invalid, or colliding names produce a file/entry error; edit those names
-explicitly and rerun. URI fragments are not silently translated. Root `name`
-metadata becomes `title` when no title was supplied.
+For a location list item, migration uses an explicit `name` if present. Otherwise
+it uses the known provider (`sharepoint`, `googledrive`, or `s3`) or `local`
+for a local provenance path. Add distinct `name` fields to colliding items,
+or give an unrecognized location an explicit name. For example:
+
+```yaml
+targets:
+  - name: monthly
+    path: https://drive.google.com/drive/folders/MONTHLY
+  - name: archive
+    path: https://drive.google.com/drive/folders/ARCHIVE
+```
+
+These targets become `targets.monthly` and `targets.archive`. An empty legacy
+target list becomes `targets: {}`. Missing and null targets still inherit.
+Previously accepted custom properties move into `meta`. If the same key exists
+there, reconcile the two values and rerun. Fix likely operational misspellings
+before migrating. For example, replace a catalog's `basepath` with `path`.
+If a flagged property is intentional custom metadata, move it into `meta`
+yourself.
+
+Migration moves source URLs to `uri`, keeps usable paths,
+and writes the selected field as `locateBy`, for example converting
+`binding: {by: [path]}` to `locateBy: path`. It may re-encode a legacy S3 URL to
+preserve the exact key that was read. Ambiguous source addresses (for example a
+conflicting S3 key/ID or an unscoped SharePoint ID) report the physical file and
+source selector. Correct them before rerunning. Root `name` becomes `title`
+when no title was supplied and moves into `meta` otherwise.
 
 Artifact paths are **not rebased** into the migration directory. Run transfers
 from the original project working root or supply `root` through the Python API.
@@ -206,20 +338,25 @@ from fileroute.descriptor import save, load, find, resolve_selection
 catalog = Catalog(resources={
     "guide": Resource(
         path="docs/guide.docx",
-        sources=[Location(path="docs/guide.qmd")],
-        targets=[Location(
+        sources={"quarto_draft": Location(path="docs/guide.qmd")},
+        targets={"mirrored_guide_on_spo": Location(
             path="https://contoso.sharepoint.com/sites/dev/Docs/guide.docx",
             serviceType="SharePoint",
-        )],
+        )},
     ),
 })
 save(catalog, "config/fileroute.yaml")
 assert find(load("config/fileroute.yaml"), "guide").path == "docs/guide.docx"
+assert catalog.resources["guide"].sources["quarto_draft"].path == "docs/guide.qmd"
 selection = resolve_selection("config/fileroute.yaml", "guide")
 print(selection.as_dict())
 ```
 
 Python attributes use snake_case; descriptor location fields use camelCase.
+For a source URL, change `Location(path=...)` to `Location(uri=...)`. Keep
+`path` for local provenance, scoped remote paths, and all targets. Replace source
+`remote_path` with `path`. Set `locate_by="path"` on `Location` to select
+the scoped path when retaining multiple locators.
 `location.service_type` is the authoritative enum after resolution. See the
 generated [API reference](api.md), [CLI reference](cli.md), [Transfers](transfers.md),
 and [Diagrams](diagram.md).
@@ -238,15 +375,14 @@ paths and URI templates match the whole resource path. The nearest template
 applies to descendant resources, with child templates replacing inherited ones.
 
 ```yaml
-pathTemplate: "drive://test/{var1}/{var2}/test.csv"
+pathTemplate: "drive://test/{var1}/{var2}/file1.csv"
 resources:
   file1:
     path: "drive://test/xx/yy/file1.csv"
 ```
 
 Resolving this catalog yields `pathProperties: {var1: xx, var2: yy}` for `file1`.
-A literal filename is informational when extracting directory fields; a filename
-with capture fields requires a complete match. `{filename}` captures a varying
+Templates require a complete path match, including any literal filename. `{filename}` captures a varying
 filename. Matching is case-sensitive and supports typed named captures such as
 `{revision:d}`. Anonymous captures do not become properties.
 
@@ -268,3 +404,21 @@ The repository templates include local schema hints, and VS Code settings
 associate known catalog filenames with the checked-in schema. See
 [JSON Schemas and editor assistance](schemas.md) for field completion, JSON
 associations, version pinning, and the authentication-profile schema.
+
+For a resource observed through source discovery, the source template determines
+`pathProperties`. A move or an ancestor rename updates the captures even if the
+local artifact path is pinned and the immediate parent ID is unchanged.
+Set `matchPathSegments: true` on the source to require one path component per
+template segment. For example, `{stage}/{filename}` then matches `Ready/form`
+and excludes `Ready/archive/form`. The filename may be extensionless.
+
+Discovery binds generated sources by scoped ID and records the observed path and
+URI when available. Reconciliation follows the selected locator. A rename or
+move can refresh a source located by ID, while a replacement refreshes the ID
+for a source located by path. Registered names and local artifact paths are preserved.
+
+Recurring callers can pass the last complete `DiscoveryInventory` to
+`discover_report`. A partial scan includes its positive observations and yields
+no replacement inventory. Inventory is metadata only. Supply a verified content
+receipt to `plan_incremental_pull` when the corresponding bytes or durable
+artifact reference have been verified at the consumer.

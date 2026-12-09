@@ -6,22 +6,41 @@ performs I/O; online location verification is explicit.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+
 import json
 import re
 import tempfile
 from io import StringIO
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Literal
 
+from pydantic import ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
-from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
+from fileroute.models import (
+    Catalog,
+    CatalogLink,
+    Location,
+    Resource,
+    ServiceType,
+    _MIGRATION_HINT,
+    validate_name,
+)
 from fileroute.clients.base import BaseClient
-from fileroute.resolution import parse_location, resolve_online, resolve_path_properties
+from fileroute.resolution import (
+    lookup_item,
+    parse_location,
+    preview_source,
+    refresh_source,
+    resolve_online,
+    resolve_path_properties,
+    source_address,
+)
 
 
 def _yaml() -> YAML:
@@ -126,8 +145,13 @@ def load(path: Path | str, *, resolve_references: bool = False) -> Catalog:
             )
         try:
             catalog = Catalog.model_validate(_read_document(target))
-        except ValueError as exc:
-            raise ValueError(f"Invalid descriptor '{target}': {exc}") from exc
+        except ValidationError as exc:
+            hint = (
+                f"\nFor legacy custom fields, {_MIGRATION_HINT} to move them into meta."
+                if any(error["type"] == "extra_forbidden" for error in exc.errors())
+                else ""
+            )
+            raise ValueError(f"Invalid descriptor '{target}': {exc}{hint}") from exc
         chain = (*stack, target)
 
         def visit(current: Catalog, pointer: str, source_pointer: str):
@@ -172,13 +196,29 @@ def save(catalog: Catalog, path: Path | str) -> None:
         raise ValueError("Cannot save an expanded view; edit its origin descriptor")
     path = Path(path)
     catalog = catalog.model_copy(deep=True)
-    # Appending to a default list does not update Pydantic's fields_set.
+    # In-place edits to default mappings do not update Pydantic's fields_set.
     for row in walk(catalog, include_self=True):
-        for field in ("sources", "targets", "resources", "catalogs", "path_properties"):
+        for field in (
+            "meta",
+            "sources",
+            "targets",
+            "resources",
+            "catalogs",
+            "path_properties",
+        ):
             if getattr(row.model, field, None):
                 row.model.model_fields_set.add(field)
+        for locations in (
+            getattr(row.model, "sources", {}),
+            getattr(row.model, "targets", None) or {},
+        ):
+            for location in locations.values():
+                if location.meta:
+                    location.model_fields_set.add("meta")
+                if location.discovery is not None and location.discovery.meta:
+                    location.discovery.model_fields_set.add("meta")
+    Catalog.model_validate(catalog.model_dump(by_alias=True, exclude_unset=True))
     data = catalog.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    Catalog.model_validate(data)
     if path.suffix.lower() == ".json":
         content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     else:
@@ -265,7 +305,7 @@ def find(
     """Find one registered name, JSON Pointer, or exact JSONPath (optional $).
 
     Use fileroute list for names and addresses. Only catalog/resource map keys
-    and final sources/targets list indices are addressable, never projections.
+    and final source/target map keys are addressable.
     """
     is_path = (
         name.startswith(("$", ".", "["))
@@ -290,8 +330,8 @@ def find(
             if isinstance(row.model, CatalogLink):
                 continue
             for field in ("sources", "targets"):
-                for index, location in enumerate(getattr(row.model, field) or []):
-                    if f"{row.json_pointer}/{field}/{index}" == pointer and (
+                for key, location in (getattr(row.model, field) or {}).items():
+                    if f"{row.json_pointer}/{field}/{key}" == pointer and (
                         kind is None or isinstance(location, kind)
                     ):
                         matches.append(location)
@@ -312,9 +352,9 @@ def find(
     return matches[0]
 
 
-# Tokenize only exact keys and indices; validate the entity grammar separately.
+# Tokenize only exact keys; validate the entity grammar separately.
 _TOKEN = re.compile(
-    r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]|\[('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")\]"
+    r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")\]"
 )
 
 
@@ -329,16 +369,10 @@ def _json_path_pointer(path: str) -> str:
         token = _TOKEN.match(path, cursor)
         if token is None:
             raise ValueError(
-                f"Unsupported JSONPath {original!r}; use exact keys and indices (no wildcards or filters)"
+                f"Unsupported JSONPath {original!r}; use exact registered keys (no indices, wildcards or filters)"
             )
-        key, index, quoted = token.groups()
-        tokens.append(
-            int(index)
-            if index is not None
-            else ast.literal_eval(quoted)
-            if quoted
-            else key
-        )
+        key, quoted = token.groups()
+        tokens.append(ast.literal_eval(quoted) if quoted else key)
         cursor = token.end()
     if len(tokens) % 2:
         raise ValueError(
@@ -346,11 +380,8 @@ def _json_path_pointer(path: str) -> str:
         )
     for index in range(0, len(tokens), 2):
         field, key = tokens[index : index + 2]
+        validate_name(key)
         if field in {"catalogs", "resources"}:
-            if not isinstance(key, str):
-                raise ValueError(
-                    "Catalog/resource selectors need registered map keys, not array indices"
-                )
             if (
                 field == "resources"
                 and index + 2 < len(tokens)
@@ -360,8 +391,6 @@ def _json_path_pointer(path: str) -> str:
         elif field in {"sources", "targets"}:
             if index + 2 != len(tokens):
                 raise ValueError("Location must be the final step in JSONPath")
-            if not isinstance(key, int):
-                raise ValueError("Location selector needs a numeric index")
         else:
             raise ValueError(
                 "JSONPath must use catalogs/resources and final sources/targets"
@@ -381,10 +410,8 @@ def _pointer_json_path(pointer: str) -> str:
         else []
     )
     result = "$"
-    for index, key in enumerate(parts):
-        if index % 2 and parts[index - 1] in {"sources", "targets"}:
-            result += f"[{key}]"
-        elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+    for key in parts:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             result += "." + key
         else:
             result += "[" + json.dumps(key) + "]"
@@ -430,31 +457,47 @@ def resolve(
     resolve_path_properties(result)
     clients: dict[tuple[ServiceType, str | None], BaseClient] = {}
 
-    def enrich(location: Location, *, required: bool) -> None:
-        parse_location(location, required=required)
-        if online and location.service_type is not None:
+    with ExitStack() as stack:
+
+        def client_for(service: ServiceType, location: Location) -> BaseClient:
             selected = location.auth_profile or profile
-            key = (location.service_type, selected)
+            key = (service, selected)
             if key not in clients:
                 if selected is None:
                     from fileroute.clients import get_provider
 
-                    clients[key] = get_provider(location.service_type).build_default()
+                    clients[key] = get_provider(service).build_default()
                 else:
                     from fileroute.auth.profiles import build_profile_client
 
-                    clients[key] = build_profile_client(selected, location.service_type)
-            resolve_online(location, clients[key])
+                    clients[key] = build_profile_client(selected, service)
+                stack.callback(clients[key].close)
+            return clients[key]
 
-    for row in walk(result, include_self=True):
-        if isinstance(row.model, CatalogLink):
-            continue
-        if direction != "push":
-            for location in row.model.sources:
-                enrich(location, required=False)
-        if direction != "pull":
-            for location in row.model.targets or []:
-                enrich(location, required=True)
+        for row in walk(result, include_self=True):
+            if isinstance(row.model, CatalogLink):
+                continue
+            if direction != "push":
+                for key, location in row.model.sources.items():
+                    address = source_address(location)
+                    if address is None:
+                        continue
+                    if not online:
+                        row.model.sources[key] = preview_source(location, address)
+                        continue
+                    service = address.service_type
+                    assert service is not None
+                    item = lookup_item(client_for(service, location), location)
+                    row.model.sources[key] = refresh_source(
+                        location, item.source_metadata(location)
+                    )
+            if direction != "pull":
+                for location in (row.model.targets or {}).values():
+                    parse_location(location, required=True)
+                    if online:
+                        service = location.service_type
+                        assert service is not None
+                        resolve_online(location, client_for(service, location))
     return result
 
 
@@ -465,7 +508,7 @@ class Selection:
     model: Catalog | Resource | CatalogLink | Location
     entry: EntityPath
     origin_pointer: str
-    effective_targets: tuple[Location, ...] = ()
+    effective_targets: dict[str, Location] = dataclass_field(default_factory=dict)
     requested_selector: str = "$"
 
     def as_dict(self) -> dict:
@@ -491,10 +534,10 @@ class Selection:
                 else getattr(entity, "descriptor", None)
             ),
             "entity": entity.model_dump(mode="json", by_alias=True, exclude_unset=True),
-            "effectiveTargets": [
-                item.model_dump(mode="json", by_alias=True, exclude_unset=True)
-                for item in self.effective_targets
-            ],
+            "effectiveTargets": {
+                key: item.model_dump(mode="json", by_alias=True, exclude_unset=True)
+                for key, item in self.effective_targets.items()
+            },
         }
 
 
@@ -510,9 +553,9 @@ def select(catalog: Catalog, selector: str) -> Selection:
             continue
         found = False
         for field in ("sources", "targets"):
-            for index, location in enumerate(getattr(row.model, field) or []):
+            for key, location in (getattr(row.model, field) or {}).items():
                 if location is selected:
-                    pointer += f"/{field}/{index}"
+                    pointer += f"/{field}/{key}"
                     found = True
                     break
             if found:
@@ -521,7 +564,7 @@ def select(catalog: Catalog, selector: str) -> Selection:
             break
     else:
         raise ValueError(f"No origin for {selector}")
-    targets = []
+    targets = {}
     for ancestor in rows:
         if ancestor.json_pointer == row.json_pointer or row.json_pointer.startswith(
             ancestor.json_pointer + "/"
@@ -535,7 +578,7 @@ def select(catalog: Catalog, selector: str) -> Selection:
         selected,
         row,
         pointer,
-        () if isinstance(selected, Location) else tuple(targets),
+        {} if isinstance(selected, Location) else dict(targets),
         selector,
     )
 
@@ -578,7 +621,7 @@ def resolve_selection(
                 inherited.resource_path_template if inherited is not None else None
             ),
             targets=(
-                list(selection.effective_targets)
+                selection.effective_targets
                 if isinstance(model, (Catalog, Resource)) and model.targets is None
                 else None
             ),
@@ -592,18 +635,36 @@ def resolve_selection(
             resolved_wrapper = resolve(wrapper, online=online, profile=profile)
             resolved = resolved_wrapper.resources["selected"]
         elif isinstance(model, Location):
-            field = "targets" if "/targets/" in selection.origin_pointer else "sources"
-            resolved = getattr(
-                resolve(Catalog(**{field: [model]}), online=online, profile=profile),
-                field,
-            )[0]
-            return resolved, []
+            field, key = selection.origin_pointer.rsplit("/", 2)[-2:]
+            owner = selection.entry.model
+            if field == "sources" and isinstance(owner, Resource):
+                # Keep the source attached to a resource during validation.
+                source_catalog = Catalog(
+                    resources={
+                        "selected": Resource(path=owner.path, sources={key: model})
+                    }
+                )
+                resolved = (
+                    resolve(
+                        source_catalog, direction="pull", online=online, profile=profile
+                    )
+                    .resources["selected"]
+                    .sources[key]
+                )
+            else:
+                resolved = getattr(
+                    resolve(
+                        Catalog(**{field: {key: model}}), online=online, profile=profile
+                    ),
+                    field,
+                )[key]
+            return resolved, {}
         else:
-            return model, []
+            return model, {}
         effective = (
             resolved.targets
             if resolved.targets is not None
-            else resolved_wrapper.targets or []
+            else resolved_wrapper.targets or {}
         )
         return resolved, effective
 
@@ -639,9 +700,9 @@ def resolve_selection(
                 parent = getattr(parent, field)[key]
             field, key = parts[-2:]
             collection = getattr(parent, field)
-            collection[int(key) if isinstance(collection, list) else key] = updated
+            collection[key] = updated
         save(document, source)
-    return replace(selection, model=resolved, effective_targets=tuple(effective))
+    return replace(selection, model=resolved, effective_targets=dict(effective))
 
 
 __all__ = [

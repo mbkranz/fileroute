@@ -24,20 +24,113 @@ def test_resolution_preserves_clickable_urls_and_local_provenance():
         resources={
             "entry0": Resource(
                 path="out.docx",
-                sources=[Location(path="guide.qmd")],
-                targets=[Location(path=url)],
+                sources={"source": Location(path="guide.qmd")},
+                targets={"target": Location(path=url)},
             )
         }
     )
     result = resolve(original)
-    assert list(original.resources.values())[0].targets[0].service_type is None
+    assert list(original.resources.values())[0].targets["target"].service_type is None
     assert (
-        list(result.resources.values())[0].targets[0].service_type
+        list(result.resources.values())[0].targets["target"].service_type
         is ServiceType.SHAREPOINT
     )
-    assert list(result.resources.values())[0].targets[0].path == url
-    assert list(result.resources.values())[0].sources[0].service_type is None
+    assert list(result.resources.values())[0].targets["target"].path == url
+    assert list(result.resources.values())[0].sources["source"].service_type is None
     assert resolve(result) == result
+
+
+@pytest.mark.parametrize("office_type", ["w", "x", "p"])
+def test_sharepoint_office_links_resolve_sources_and_targets(office_type):
+    from fileroute.resolution import source_address
+
+    url = (
+        f"https://tenant.sharepoint.com/:{office_type}:/r/sites/dev/"
+        "Shared%20Documents/Notes/Storyboarding%20%26%20Planning.docx"
+        "?d=wexample&csf=1&web=1&e=example#section"
+    )
+    source = Location(
+        uri=url,
+        meta={"webUrl": url},
+        path="Notes/Storyboarding & Planning.docx",
+        serviceType="SharePoint",
+        locateBy="uri",
+        site="dev",
+        drive="Shared Documents",
+    )
+    original = Catalog(
+        sources={"source": source}, targets={"target": Location(path=url)}
+    )
+    result = resolve(original)
+    address = source_address(result.sources["source"])
+    assert address is not None
+    for location in (address, result.targets["target"]):
+        assert (location.site, location.drive, location.remote_path) == (
+            "dev",
+            "Shared Documents",
+            "Notes/Storyboarding & Planning.docx",
+        )
+        assert location.path == url
+    assert (
+        result.sources["source"].uri == result.sources["source"].meta["webUrl"] == url
+    )
+    assert result.sources["source"].path == source.path
+    assert resolve(result) == result
+    assert original.targets["target"].service_type is None
+
+
+@pytest.mark.parametrize(
+    "path", ["/:w:/s/dev/opaque", "/:w:/r/unparsed", "/:w:/r/sites"]
+)
+def test_sharepoint_opaque_or_incomplete_office_links_remain_unsupported(path):
+    with pytest.raises(ValueError, match="Cannot parse SharePoint site"):
+        resolve(
+            Catalog(
+                sources={"source": Location(uri="https://tenant.sharepoint.com" + path)}
+            )
+        )
+
+
+def test_sharepoint_office_source_lookup_uses_decoded_path(monkeypatch):
+    from fileroute.clients.sharepoint import SharepointClient
+
+    url = (
+        "https://tenant.sharepoint.com/:w:/r/sites/dev/"
+        "Shared%20Documents/Notes/Storyboarding%20%26%20Planning.docx?web=1"
+    )
+    client = SharepointClient(access_token="fake", host_url="other.sharepoint.com")
+    calls = []
+
+    def site_id(site):
+        calls.append((client.host_url, site))
+        return "site-id"
+
+    def drive_id(site, *, drive_name):
+        calls.append((site, drive_name))
+        return "drive-id"
+
+    def metadata(drive, *, item_path):
+        calls.append((drive, item_path))
+        return {
+            "id": "item-id",
+            "name": "Storyboarding & Planning.docx",
+            "file": {},
+            "parentReference": {"driveId": drive},
+        }
+
+    monkeypatch.setattr(client, "get_site_id", site_id)
+    monkeypatch.setattr(client, "get_drive_id", drive_id)
+    monkeypatch.setattr(client, "get_item_metadata", metadata)
+    item = client.get_from_location(
+        Location(uri=url, path="local.docx", locateBy="uri", serviceType="SharePoint")
+    )
+    assert item.id == "item-id"
+    assert calls == [
+        ("tenant.sharepoint.com", "dev"),
+        ("site-id", "Shared Documents"),
+        ("drive-id", "Notes/Storyboarding & Planning.docx"),
+    ]
+    assert client.host_url == "other.sharepoint.com"
 
 
 @pytest.mark.parametrize(
@@ -52,19 +145,25 @@ def test_resolution_preserves_clickable_urls_and_local_provenance():
 )
 def test_unknown_targets_require_explicit_provider(url):
     with pytest.raises(ValueError, match="Cannot resolve target"):
-        resolve(Catalog(targets=[Location(path=url)]))
+        resolve(Catalog(targets={"target": Location(path=url)}))
 
 
 def test_unknown_source_can_be_provenance():
-    result = resolve(Catalog(sources=[Location(path="https://example.org/article")]))
-    assert result.sources[0].service_type is None
+    result = resolve(
+        Catalog(sources={"source": Location(uri="https://example.org/article")})
+    )
+    assert result.sources["source"].service_type is None
 
 
 def test_conflicting_provider_fails():
     with pytest.raises(ValueError, match="conflicts"):
         resolve(
             Catalog(
-                targets=[Location(path="s3://bucket/file", service_type="SharePoint")]
+                targets={
+                    "target": Location(
+                        path="s3://bucket/file", service_type="SharePoint"
+                    )
+                }
             )
         )
 
@@ -72,12 +171,14 @@ def test_conflicting_provider_fails():
 def test_explicit_provider_allows_nonstandard_remote_locator():
     result = resolve(
         Catalog(
-            targets=[
-                Location(path="https://example.org/file", service_type="SharePoint")
-            ]
+            targets={
+                "target": Location(
+                    path="https://example.org/file", service_type="SharePoint"
+                )
+            }
         )
     )
-    assert result.targets[0].service_type is ServiceType.SHAREPOINT
+    assert result.targets["target"].service_type is ServiceType.SHAREPOINT
 
 
 def test_resolve_cli_preview_write_and_idempotence(tmp_path, monkeypatch):
@@ -93,8 +194,8 @@ def test_resolve_cli_preview_write_and_idempotence(tmp_path, monkeypatch):
             "resources": {
                 "guide": {
                     "path": "out.docx",
-                    "sources": [{"path": "guide.qmd"}],
-                    "targets": [{"path": url}],
+                    "sources": {"source": {"path": "guide.qmd"}},
+                    "targets": {"target": {"path": url}},
                 }
             }
         })
@@ -106,7 +207,7 @@ def test_resolve_cli_preview_write_and_idempotence(tmp_path, monkeypatch):
     runner = CliRunner()
     preview = runner.invoke(app, ["resolve", str(path)])
     assert preview.exit_code == 0, preview.output
-    target = json.loads(preview.output)["resources"]["guide"]["targets"][0]
+    target = json.loads(preview.output)["resources"]["guide"]["targets"]["target"]
     assert target == {
         "path": url,
         "serviceType": "SharePoint",
@@ -120,9 +221,9 @@ def test_resolve_cli_preview_write_and_idempotence(tmp_path, monkeypatch):
     first = path.read_bytes()
     assert runner.invoke(app, ["resolve", str(path), "--write"]).exit_code == 0
     assert path.read_bytes() == first
-    assert yaml.safe_load(first)["resources"]["guide"]["sources"] == [
-        {"path": "guide.qmd"}
-    ]
+    assert yaml.safe_load(first)["resources"]["guide"]["sources"] == {
+        "source": {"path": "guide.qmd"}
+    }
 
 
 def test_resolve_preserves_references_and_does_not_edit_referenced_files(tmp_path):
@@ -133,7 +234,7 @@ def test_resolve_preserves_references_and_does_not_edit_referenced_files(tmp_pat
 
     child = tmp_path / "child.yaml"
     child.write_text(
-        "resources:\n  entry0:\n    path: file\n    sources:\n    - path: s3://bucket/file\n"
+        "resources:\n  entry0:\n    path: file\n    sources:\n      source:\n        uri: s3://bucket/file\n"
     )
     before = child.read_bytes()
     parent = tmp_path / "parent.yaml"
@@ -149,7 +250,9 @@ def test_failed_resolve_write_leaves_descriptor_unchanged(tmp_path):
     from fileroute.cli import app
 
     path = tmp_path / "catalog.yaml"
-    path.write_text("targets:\n - path: s3://bucket/file\n   serviceType: SharePoint\n")
+    path.write_text(
+        "targets:\n target:\n   path: s3://bucket/file\n   serviceType: SharePoint\n"
+    )
     before = path.read_bytes()
     result = CliRunner().invoke(app, ["resolve", str(path), "--write"])
     assert result.exit_code == 1
@@ -160,25 +263,29 @@ def test_failed_resolve_write_leaves_descriptor_unchanged(tmp_path):
 def test_offline_provider_paths_and_url_ids():
     doc = resolve(
         Catalog(
-            targets=[
-                Location(
+            targets={
+                "primary": Location(
                     path="Reports/a.docx",
                     serviceType="SharePoint",
                     site="PPSC",
                     drive="Shared Documents",
                 ),
-                Location(
+                "secondary": Location(
                     path="Reports/a.docx",
                     serviceType="GoogleDrive",
                     drive="PPSC Shared Drive",
                 ),
-                Location(path="reports/a.csv", serviceType="S3", bucket="data-bucket"),
-                Location(path="https://drive.google.com/file/d/abc_DEF-123/view"),
-                Location(path="s3://data-bucket/reports/a.csv"),
-            ]
+                "archive": Location(
+                    path="reports/a.csv", serviceType="S3", bucket="data-bucket"
+                ),
+                "additional": Location(
+                    path="https://drive.google.com/file/d/abc_DEF-123/view"
+                ),
+                "alternate": Location(path="s3://data-bucket/reports/a.csv"),
+            }
         )
     )
-    sp, google, s3, google_url, s3_url = doc.targets
+    sp, google, s3, google_url, s3_url = doc.targets.values()
     assert (sp.site, sp.drive, sp.remote_path) == (
         "PPSC",
         "Shared Documents",
@@ -228,7 +335,7 @@ def test_provider_neutral_resolved_location_round_trip():
 )
 def test_under_scoped_or_conflicting_metadata(location, match):
     with pytest.raises(ValueError, match=match):
-        resolve(Catalog(targets=[location]))
+        resolve(Catalog(targets={"target": location}))
 
 
 def test_online_sharepoint_populates_site_drive_item_ids(monkeypatch):
@@ -258,7 +365,9 @@ def test_online_sharepoint_populates_site_drive_item_ids(monkeypatch):
     location = Location(
         path="Reports/a.docx", serviceType="SharePoint", site="PPSC", drive="Docs"
     )
-    result = resolve(Catalog(targets=[location]), online=True).targets[0]
+    result = resolve(Catalog(targets={"target": location}), online=True).targets[
+        "target"
+    ]
     assert (result.site_id, result.drive_id, result.service_id, result.entity_type) == (
         "site-id",
         "drive-id",
@@ -285,8 +394,12 @@ def test_sharepoint_site_url_uses_default_drive_online(monkeypatch):
         },
     )
     result = resolve(
-        Catalog(targets=[Location(path="https://tenant.sharepoint.com/sites/PPSC")])
-    ).targets[0]
+        Catalog(
+            targets={
+                "target": Location(path="https://tenant.sharepoint.com/sites/PPSC")
+            }
+        )
+    ).targets["target"]
     assert (result.site, result.drive) == ("PPSC", None)
     online = client.resolve_location(result)
     assert (
@@ -294,6 +407,81 @@ def test_sharepoint_site_url_uses_default_drive_online(monkeypatch):
         online.context["drive_id"],
         online.service_id,
     ) == ("site-id", "default-drive", "root")
+
+
+def test_sharepoint_source_observations_keep_drive_and_uri_scopes_separate(monkeypatch):
+    from fileroute.clients.sharepoint import SharepointClient
+
+    client = SharepointClient(access_token="token", host_url="home.sharepoint.com")
+    hosts, requests = [], []
+    uri = "https://other.sharepoint.com/sites/data/Docs/old.csv"
+
+    def site_id(site):
+        hosts.append((client.host_url, site))
+        return (
+            "other-site" if client.host_url == "other.sharepoint.com" else "home-site"
+        )
+
+    def drive_id(site, *, drive_name):
+        assert drive_name == "Docs"
+        return site + "-drive"
+
+    def metadata(drive, *, item_path=None, item_id=None):
+        requests.append((drive, item_path, item_id))
+        return {
+            "id": "same-item-id",
+            "name": "current.csv",
+            "parentReference": {
+                "driveId": drive,
+                "path": f"/drives/{drive}/root:/New%20place",
+            },
+        }
+
+    monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
+    monkeypatch.setattr(client, "get_site_id", site_id)
+    monkeypatch.setattr(client, "get_drive_id", drive_id)
+    monkeypatch.setattr(client, "get_item_metadata", metadata)
+    catalog = Catalog(
+        sources={
+            "primary": Location(uri=uri, site="stale", driveId="stale-drive"),
+            "secondary": Location(
+                path="reports/current.csv",
+                serviceType="SharePoint",
+                site="data",
+                drive="Docs",
+            ),
+            "archive": Location(
+                serviceId="same-item-id",
+                serviceType="SharePoint",
+                driveId="second-drive",
+            ),
+            "additional": Location(
+                serviceId="same-item-id",
+                serviceType="SharePoint",
+                siteId="home-site",
+                drive="Docs",
+            ),
+        }
+    )
+    url_bound, path_bound, by_drive, by_site = resolve(
+        catalog, online=True
+    ).sources.values()
+    assert hosts == [("other.sharepoint.com", "data"), ("home.sharepoint.com", "data")]
+    assert requests == [
+        ("other-site-drive", "old.csv", None),
+        ("home-site-drive", "reports/current.csv", None),
+        ("second-drive", None, "same-item-id"),
+        ("home-site-drive", None, "same-item-id"),
+    ]
+    assert url_bound.source_locator() == ("uri", uri)
+    assert (
+        url_bound.path == "New place/current.csv"
+        and url_bound.drive_id == "other-site-drive"
+    )
+    assert url_bound.site is None
+    assert path_bound.path == "reports/current.csv" and path_bound.drive_id is None
+    assert by_drive.path == by_site.path == "New place/current.csv"
+    assert by_drive.drive_id == "second-drive" and by_site.site_id == "home-site"
 
 
 def test_online_google_named_drive_and_id_url(monkeypatch):
@@ -320,19 +508,23 @@ def test_online_google_named_drive_and_id_url(monkeypatch):
         client,
         resolve(
             Catalog(
-                targets=[
-                    Location(
+                targets={
+                    "target": Location(
                         path="Reports/a.docx", serviceType="GoogleDrive", drive="PPSC"
                     )
-                ]
+                }
             )
-        ).targets[0],
+        ).targets["target"],
     )
     assert result.context["drive_id"] == "drive-id"
     assert result.service_id == "file-id"
     url = resolve(
-        Catalog(targets=[Location(path="https://drive.google.com/file/d/abc/view")])
-    ).targets[0]
+        Catalog(
+            targets={
+                "target": Location(path="https://drive.google.com/file/d/abc/view")
+            }
+        )
+    ).targets["target"]
     GoogleDriveClient.resolve_location(client, url)
     assert calls == [("PPSC", "Reports/a.docx", None), (None, None, "abc")]
 
@@ -353,7 +545,9 @@ def test_online_s3_verifies_prefix_and_bucket():
     )()
     client = S3Client(client=api)
     for path in ("s3://bucket/root/", "s3://bucket"):
-        loc = resolve(Catalog(targets=[Location(path=path)])).targets[0]
+        loc = resolve(Catalog(targets={"target": Location(path=path)})).targets[
+            "target"
+        ]
         result = client.resolve_location(loc)
         assert result.entity_type == "Directory"
         assert result.service_id.startswith("bucket:")
@@ -368,7 +562,7 @@ def test_online_cli_write_preserves_url_and_enriches_ids(tmp_path, monkeypatch):
 
     path = tmp_path / "catalog.yaml"
     url = "https://tenant.sharepoint.com/sites/PPSC/Docs/Reports/a.docx"
-    path.write_text(f"targets:\n  - path: {url}\n")
+    path.write_text(f"targets:\n  target:\n    path: {url}\n")
     client = SharepointClient(access_token="fake")
     monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
     monkeypatch.setattr(client, "get_site_id", lambda _: "site-id")
@@ -386,7 +580,7 @@ def test_online_cli_write_preserves_url_and_enriches_ids(tmp_path, monkeypatch):
     runner = CliRunner()
     result = runner.invoke(app, ["resolve", str(path), "--online", "--write"])
     assert result.exit_code == 0, result.output
-    target = yaml.safe_load(path.read_text())["targets"][0]
+    target = yaml.safe_load(path.read_text())["targets"]["target"]
     assert target["path"] == url
     assert (
         target["siteId"],

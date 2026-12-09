@@ -5,9 +5,8 @@ destinations in one versioned YAML or JSON descriptor. Fileroute can inspect
 that descriptor offline, draw a workflow diagram, pull remote inputs, and push
 to supported targets.
 
-**Today:** pull from SharePoint, Google Drive, or S3; push to SharePoint or
-Google Drive. S3 targets can be described and diagrammed, but `push` rejects
-an upload plan containing one.
+Pull from SharePoint, Google Drive, or S3. Push to SharePoint, Google Drive,
+or [explicit S3 object keys](transfers.md#s3-publication).
 Fileroute does not render source documents or stream between providers.
 
 ## Start with a descriptor
@@ -21,7 +20,8 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - path: s3://my-bucket/exports/report.csv
+      archived_report:
+        uri: s3://my-bucket/exports/report.csv
 ```
 
 Save this as `config/fileroute.yaml` and preview the transfer:
@@ -43,6 +43,11 @@ execution rules. The [README](https://github.com/mbkranz/fileroute#readme)
 also gives a quick start for GitHub visitors.
 
 ## Go further
+
+Find remote files and build a catalog with `fileroute discover`; it does not
+download file contents. The
+[discovery walkthrough](use-cases.md#discover-files-and-pull-a-concrete-catalog)
+shows how to save the matching resources as a catalog and download them with `pull`.
 
 - [Descriptor diagrams](diagram.md): SVG, Mermaid, HTML, Markdown, and graph API.
 - [Authentication](authentication.md): SharePoint, Google Drive, and S3 setup.

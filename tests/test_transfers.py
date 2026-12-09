@@ -26,17 +26,19 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
     path = descriptor(
         tmp_path,
         path="out",
-        targets=[Location(path=REMOTE)],
+        targets={"target": Location(path=REMOTE)},
         resources={
             "entry0": Resource(
-                title="one", path="out/one.docx", sources=[Location(path="one.qmd")]
+                title="one",
+                path="out/one.docx",
+                sources={"source": Location(path="one.qmd")},
             ),
             "entry1": Resource(
                 title="renamed",
                 path="out/three.docx",
-                targets=[Location(path=REMOTE + "/renamed.docx")],
+                targets={"target": Location(path=REMOTE + "/renamed.docx")},
             ),
-            "entry2": Resource(title="private", path="out/private.docx", targets=[]),
+            "entry2": Resource(title="private", path="out/private.docx", targets={}),
         },
         catalogs={
             "nested": Catalog(
@@ -52,6 +54,57 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
     ]
 
 
+def test_nearest_target_mapping_replaces_ancestors_and_meta_is_inert(tmp_path):
+    for filename in ("default.csv", "nearest.csv", "hidden.csv", "override.csv"):
+        (tmp_path / filename).write_text("data")
+    path = descriptor(
+        tmp_path,
+        targets={"publish": Location(path=REMOTE + "/parent")},
+        resources={"default": Resource(path="default.csv", targets=None)},
+        catalogs={
+            "nearest": Catalog(
+                targets={"children": Location(path=REMOTE + "/child")},
+                resources={"file": Resource(path="nearest.csv", meta={"targets": {}})},
+            ),
+            "disabled": Catalog(
+                targets={},
+                resources={
+                    "hidden": Resource(path="hidden.csv", targets=None),
+                    "override": Resource(
+                        path="override.csv",
+                        targets={"explicit": Location(path=REMOTE + "/other.csv")},
+                    ),
+                },
+            ),
+        },
+    )
+    entries = plan_push(path, root=tmp_path)
+    assert {entry.local.name: entry.destination for entry in entries} == {
+        "default.csv": REMOTE + "/parent/default.csv",
+        "nearest.csv": REMOTE + "/child/nearest.csv",
+        "override.csv": REMOTE + "/other.csv",
+    }
+
+
+def test_pull_uses_the_location_address_and_requires_one_source(tmp_path):
+    # Identifier and custom properties do not determine the provider or location.
+    sources = {
+        "sharepoint": Location(
+            uri="s3://bucket/report",
+            meta={"uri": "s3://other/pretend", "serviceType": "SharePoint"},
+        )
+    }
+    resource = Resource(path="report", sources=sources)
+    path = descriptor(tmp_path, resources={"report": resource})
+    (entry,) = plan_pull(path, root=tmp_path, selector="report")
+    assert entry.remote == "s3://bucket/report"
+    assert entry.service_type == "S3"
+    resource.sources["draft"] = Location(path="draft.qmd")
+    path = descriptor(tmp_path, resources={"report": resource})
+    with pytest.raises(ValueError, match="requires exactly one source"):
+        plan_pull(path, root=tmp_path, selector="report")
+
+
 def test_multiple_targets_and_folder_target(tmp_path):
     (tmp_path / "guide.docx").write_text("artifact")
     path = descriptor(
@@ -59,10 +112,10 @@ def test_multiple_targets_and_folder_target(tmp_path):
         resources={
             "entry0": Resource(
                 path="guide.docx",
-                targets=[
-                    Location(path=REMOTE, entityType="Directory"),
-                    Location(path=REMOTE + "/copy.docx"),
-                ],
+                targets={
+                    "primary": Location(path=REMOTE, entityType="Directory"),
+                    "secondary": Location(path=REMOTE + "/copy.docx"),
+                },
             )
         },
     )
@@ -76,7 +129,9 @@ def test_push_never_uses_provenance_as_destination(tmp_path):
     path = descriptor(
         tmp_path,
         resources={
-            "entry0": Resource(path="file", sources=[Location(path=REMOTE + "/source")])
+            "entry0": Resource(
+                path="file", sources={"source": Location(uri=REMOTE + "/source")}
+            )
         },
     )
     with pytest.raises(ValueError, match="targets"):
@@ -90,7 +145,9 @@ def test_push_never_uses_provenance_as_destination(tmp_path):
 def test_push_preflight_rejects_bad_plan(tmp_path, kind, monkeypatch):
     (tmp_path / "file").write_text("one")
     (tmp_path / "other").write_text("two")
-    resource = Resource(path="file", targets=[Location(path=REMOTE + "/file")])
+    resource = Resource(
+        path="file", targets={"target": Location(path=REMOTE + "/file")}
+    )
     resources = {"file": resource}
     if kind == "escape":
         resource.path = "../outside"
@@ -99,12 +156,14 @@ def test_push_preflight_rejects_bad_plan(tmp_path, kind, monkeypatch):
         resource.path = "link/file"
     elif kind == "collision":
         resources["other"] = Resource(
-            path="other", targets=[Location(path=REMOTE + "/file")]
+            path="other", targets={"target": Location(path=REMOTE + "/file")}
         )
     elif kind == "unsupported":
-        resource.targets = [Location(path="s3://bucket/file")]
+        resource.targets = {
+            "target": Location(path="s3://bucket/prefix/", entityType="Directory")
+        }
     elif kind == "query":
-        resource.targets = [Location(path=REMOTE + "/file?download=1")]
+        resource.targets = {"target": Location(path=REMOTE + "/file?download=1")}
     else:
         with (tmp_path / "file").open("wb") as stream:
             stream.truncate(250000001)
@@ -124,7 +183,7 @@ def test_push_dry_run_and_reference_targets(tmp_path, monkeypatch):
     save(
         Catalog(
             path="out",
-            targets=[Location(path=REMOTE)],
+            targets={"target": Location(path=REMOTE)},
             resources={"entry0": Resource(path="out/guide #1.docx")},
         ),
         child,
@@ -147,8 +206,8 @@ def test_pull_sources_not_targets_and_dispatch(tmp_path, monkeypatch):
         resources={
             "entry0": Resource(
                 path="download/file.csv",
-                sources=[Location(path="s3://bucket/source.csv")],
-                targets=[Location(path=REMOTE + "/file")],
+                sources={"source": Location(uri="s3://bucket/source.csv")},
+                targets={"target": Location(path=REMOTE + "/file")},
             )
         },
     )
@@ -156,7 +215,10 @@ def test_pull_sources_not_targets_and_dispatch(tmp_path, monkeypatch):
     item = SimpleNamespace(
         is_directory=False, download=lambda target: calls.append(target)
     )
-    client = SimpleNamespace(get_from_weburl=lambda url: calls.append(url) or item)
+    client = SimpleNamespace(
+        get_from_location=lambda location: calls.append(location.path) or item,
+        close=lambda: None,
+    )
     monkeypatch.setattr("fileroute.clients.s3.S3Client.build_default", lambda: client)
     entries = plan_pull(path, root=tmp_path)
     pull(entries)
@@ -169,10 +231,10 @@ def test_pull_refuses_multiple_sources(tmp_path):
         resources={
             "entry0": Resource(
                 path="output",
-                sources=[
-                    Location(path="s3://bucket/one"),
-                    Location(path="s3://bucket/two"),
-                ],
+                sources={
+                    "primary": Location(uri="s3://bucket/one"),
+                    "secondary": Location(uri="s3://bucket/two"),
+                },
             )
         },
     )
@@ -184,7 +246,9 @@ def test_pull_dry_run_no_auth(tmp_path, monkeypatch):
     path = descriptor(
         tmp_path,
         resources={
-            "entry0": Resource(path="file", sources=[Location(path="s3://bucket/file")])
+            "entry0": Resource(
+                path="file", sources={"source": Location(uri="s3://bucket/file")}
+            )
         },
     )
     monkeypatch.chdir(tmp_path)
@@ -203,10 +267,11 @@ def test_selected_pull_skips_invalid_sibling_and_dispatches_only_selection(
         tmp_path,
         resources={
             "good": Resource(
-                path="good.csv", sources=[Location(path="s3://bucket/good.csv")]
+                path="good.csv",
+                sources={"source": Location(uri="s3://bucket/good.csv")},
             ),
             "bad": Resource(
-                path="bad.csv", sources=[Location(path="not-a-remote-source")]
+                path="bad.csv", sources={"source": Location(path="not-a-remote-source")}
             ),
         },
     )
@@ -225,7 +290,10 @@ def test_selected_pull_skips_invalid_sibling_and_dispatches_only_selection(
     )
     monkeypatch.setattr(
         "fileroute.clients.s3.S3Client.build_default",
-        lambda: SimpleNamespace(get_from_weburl=lambda url: calls.append(url) or item),
+        lambda: SimpleNamespace(
+            get_from_location=lambda location: calls.append(location.path) or item,
+            close=lambda: None,
+        ),
     )
     result = CliRunner().invoke(app, ["pull", str(path), "--select", "good"])
     assert result.exit_code == 0, result.output
@@ -241,13 +309,18 @@ def test_selected_push_inherits_targets_and_skips_unsupported_sibling(
     path = descriptor(
         tmp_path,
         path="out",
-        targets=[Location(path=REMOTE)],
+        targets={"target": Location(path=REMOTE)},
         catalogs={
             "batch": Catalog(resources={"good": Resource(path="out/sub/good.csv")}),
             "other": Catalog(
                 resources={
                     "bad": Resource(
-                        path="bad.csv", targets=[Location(path="s3://bucket/bad.csv")]
+                        path="bad.csv",
+                        targets={
+                            "target": Location(
+                                path="s3://bucket/prefix/", entityType="Directory"
+                            )
+                        },
                     )
                 }
             ),
@@ -268,7 +341,7 @@ def test_selected_push_inherits_targets_and_skips_unsupported_sibling(
     result = CliRunner().invoke(app, ["push", str(path), "--select", "batch"])
     assert result.exit_code == 0, result.output
     assert calls == list(selected)
-    with pytest.raises(ValueError, match="Upload is not implemented"):
+    with pytest.raises(ValueError, match="S3 push requires explicit file targets"):
         plan_push(path, root=tmp_path, selector="other")
 
 
@@ -280,8 +353,8 @@ def test_selected_linked_catalog_and_selector_errors(tmp_path):
             resources={
                 "file": Resource(
                     path="file.csv",
-                    sources=[Location(path="s3://bucket/file.csv")],
-                    targets=[Location(path=REMOTE + "/file.csv")],
+                    sources={"source": Location(uri="s3://bucket/file.csv")},
+                    targets={"target": Location(path=REMOTE + "/file.csv")},
                 )
             }
         ),
@@ -300,11 +373,15 @@ def test_selected_linked_catalog_and_selector_errors(tmp_path):
         plan_pull(path, root=tmp_path, selector="unknown")
     with pytest.raises(ValueError, match="owning resource or catalog"):
         plan_pull(
-            path, root=tmp_path, selector="/catalogs/linked/resources/file/sources/0"
+            path,
+            root=tmp_path,
+            selector="/catalogs/linked/resources/file/sources/source",
         )
     with pytest.raises(ValueError, match="owning resource or catalog"):
         plan_push(
-            path, root=tmp_path, selector="/catalogs/linked/resources/file/targets/0"
+            path,
+            root=tmp_path,
+            selector="/catalogs/linked/resources/file/targets/target",
         )
 
 
@@ -327,7 +404,7 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
         tmp_path,
         catalogs={
             "entry0": Catalog(
-                path="downloads", sources=[Location(path="s3://bucket/root/")]
+                path="downloads", sources={"source": Location(uri="s3://bucket/root/")}
             )
         },
     )
@@ -345,7 +422,9 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
     )
     monkeypatch.setattr(
         "fileroute.clients.s3.S3Client.build_default",
-        lambda: SimpleNamespace(get_from_weburl=lambda url: item),
+        lambda: SimpleNamespace(
+            get_from_location=lambda location: item, close=lambda: None
+        ),
     )
     with pytest.raises(ValueError, match="outside"):
         pull(plan_pull(path, root=tmp_path))
@@ -359,8 +438,8 @@ def test_directional_planning_ignores_opposite_location_errors(tmp_path):
         resources={
             "entry0": Resource(
                 path="file",
-                sources=[Location(path="s3://bucket/file")],
-                targets=[Location(path="not-a-remote-target")],
+                sources={"source": Location(uri="s3://bucket/file")},
+                targets={"target": Location(path="not-a-remote-target")},
             )
         },
     )
@@ -370,8 +449,12 @@ def test_directional_planning_ignores_opposite_location_errors(tmp_path):
         resources={
             "entry0": Resource(
                 path="file",
-                sources=[Location(path="s3://bucket/file", service_type="SharePoint")],
-                targets=[Location(path=REMOTE + "/file")],
+                sources={
+                    "source": Location(
+                        uri="s3://bucket/file", service_type="SharePoint"
+                    )
+                },
+                targets={"target": Location(path=REMOTE + "/file")},
             )
         },
     )
@@ -383,13 +466,13 @@ def test_planning_before_and_after_resolve_write_is_identical(tmp_path):
 
     (tmp_path / "out").mkdir()
     (tmp_path / "out/guide.docx").write_text("doc")
-    path = descriptor(tmp_path, path="out", targets=[Location(path=REMOTE)])
+    path = descriptor(tmp_path, path="out", targets={"target": Location(path=REMOTE)})
     before = plan_push(path, root=tmp_path)
     save(resolve(load(path)), path)
     assert plan_push(path, root=tmp_path) == before
 
 
-def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
+def test_pull_uses_selected_s3_id_with_a_stale_uri(tmp_path, monkeypatch):
     from fileroute.clients.s3 import S3Client
 
     path = descriptor(
@@ -397,9 +480,14 @@ def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
         resources={
             "entry0": Resource(
                 path="download.csv",
-                sources=[
-                    Location(path="s3://bucket/file.csv", serviceId="bucket:file.csv")
-                ],
+                sources={
+                    "source": Location(
+                        uri="s3://bucket/other.csv",
+                        serviceId="bucket:file.csv",
+                        serviceType="S3",
+                        locateBy="serviceId",
+                    )
+                },
             )
         },
     )
@@ -409,7 +497,9 @@ def test_pull_prefers_saved_id_to_url(tmp_path, monkeypatch):
     )
     client = S3Client(client=object())
     monkeypatch.setattr(
-        client, "get_from_id", lambda item_id: calls.append(item_id) or item
+        client,
+        "get_from_id",
+        lambda item_id, *, entity_type: calls.append(item_id) or item,
     )
     monkeypatch.setattr(
         client, "get_from_weburl", lambda url: pytest.fail("URL lookup")
@@ -428,8 +518,8 @@ def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
         resources={
             "entry0": Resource(
                 path="file.csv",
-                targets=[
-                    Location(
+                targets={
+                    "target": Location(
                         path=REMOTE,
                         site="dev",
                         drive="Docs",
@@ -438,7 +528,7 @@ def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
                         serviceId="folder-id",
                         entityType="Directory",
                     )
-                ],
+                },
             )
         },
     )
@@ -471,7 +561,7 @@ def _descriptor(root: Path) -> Path:
     descriptor = root / "config" / "fileroute.yaml"
     descriptor.parent.mkdir()
     descriptor.write_text(
-        "profile: fileroute-catalog\ncatalogs:\n  documentation:\n    path: docs/_output\n    targets:\n    - path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs\n      serviceType: SharePoint\n"
+        "profile: fileroute-catalog\ncatalogs:\n  documentation:\n    path: docs/_output\n    targets:\n      target:\n        path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs\n        serviceType: SharePoint\n"
     )
     return descriptor
 
@@ -529,11 +619,18 @@ def test_file_resource_uses_root_and_remote_filename(tmp_path, monkeypatch):
     (tmp_path / "local.docx").write_bytes(b"document")
     descriptor = tmp_path / "fileroute.yaml"
     descriptor.write_text(
-        "profile: fileroute-catalog\nresources:\n  guide:\n    path: local.docx\n    targets:\n    - path: \n        https://example.sharepoint.com/sites/dev/Shared%20Documents/Docs/published.docx\n"
+        "profile: fileroute-catalog\nresources:\n  guide:\n    path: local.docx\n    targets:\n      target:\n        path: \n          https://example.sharepoint.com/sites/dev/Shared%20Documents/Docs/published.docx\n"
     )
     files = plan_push(descriptor, root=tmp_path)
     calls = []
-    client = SimpleNamespace(upload_to_folder=lambda *args: calls.append(args))
+    client = SimpleNamespace(
+        upload_to_folder=lambda folder, name, local: calls.append((
+            folder,
+            name,
+            local.read_bytes(),
+        )),
+        close=lambda: None,
+    )
     monkeypatch.setattr(
         "fileroute.clients.sharepoint.SharepointClient.build_default", lambda: client
     )
@@ -542,7 +639,7 @@ def test_file_resource_uses_root_and_remote_filename(tmp_path, monkeypatch):
         (
             "https://example.sharepoint.com/sites/dev/Shared%20Documents/Docs",
             Path("published.docx"),
-            tmp_path / "local.docx",
+            b"document",
         )
     ]
 
@@ -555,14 +652,25 @@ def test_google_drive_folder_and_exact_file_targets(tmp_path, monkeypatch):
         tmp_path,
         resources={
             "entry0": Resource(
-                path="report.pdf", targets=[Location(path=folder), Location(path=file)]
+                path="report.pdf",
+                targets={
+                    "primary": Location(path=folder),
+                    "secondary": Location(path=file),
+                },
             )
         },
     )
     calls = []
     client = SimpleNamespace(
-        upload_to_location=lambda *args: calls.append(("folder", args)),
-        upload_to_file=lambda *args: calls.append(("file", args)),
+        close=lambda: None,
+        upload_to_location=lambda location, name, local: calls.append((
+            "folder",
+            (location, name, local.read_bytes()),
+        )),
+        upload_to_file=lambda location, local: calls.append((
+            "file",
+            (location, local.read_bytes()),
+        )),
     )
     monkeypatch.setattr(
         "fileroute.clients.googledrive.GoogleDriveClient.build_default", lambda: client
@@ -574,10 +682,10 @@ def test_google_drive_folder_and_exact_file_targets(tmp_path, monkeypatch):
     push(planned)
     assert calls[0][0] == "folder"
     assert calls[0][1][0].service_id == "folder-id"
-    assert calls[0][1][1:] == (Path("report.pdf"), tmp_path / "report.pdf")
+    assert calls[0][1][1:] == (Path("report.pdf"), b"pdf")
     assert calls[1][0] == "file"
     assert calls[1][1][0].service_id == "file-id"
-    assert calls[1][1][1] == tmp_path / "report.pdf"
+    assert calls[1][1][1] == b"pdf"
 
 
 def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monkeypatch):
@@ -586,15 +694,15 @@ def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monke
     path = descriptor(
         tmp_path,
         path="out",
-        targets=[
-            Location(
+        targets={
+            "primary": Location(
                 path="reports",
                 serviceType="GoogleDrive",
                 drive="My Drive",
                 entityType="Directory",
             ),
-            Location(path=REMOTE),
-        ],
+            "secondary": Location(path=REMOTE),
+        },
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -620,11 +728,15 @@ def test_google_drive_exact_file_collision_and_unresolved_path(tmp_path):
         resources={
             "entry0": Resource(
                 path="one.csv",
-                targets=[Location(path="https://drive.google.com/file/d/same/view")],
+                targets={
+                    "target": Location(path="https://drive.google.com/file/d/same/view")
+                },
             ),
             "entry1": Resource(
                 path="two.csv",
-                targets=[Location(path="https://drive.google.com/open?id=same")],
+                targets={
+                    "target": Location(path="https://drive.google.com/open?id=same")
+                },
             ),
         },
     )
@@ -635,13 +747,13 @@ def test_google_drive_exact_file_collision_and_unresolved_path(tmp_path):
         resources={
             "entry0": Resource(
                 path="one.csv",
-                targets=[
-                    Location(
+                targets={
+                    "target": Location(
                         path="reports/one.csv",
                         serviceType="GoogleDrive",
                         drive="My Drive",
                     )
-                ],
+                },
             )
         },
     )

@@ -1,21 +1,19 @@
-"""Provider-neutral location resolution and read-only item lookup.
-
-The descriptor retains the authored ``path``. ``remotePath`` and provider
-namespace fields are supplemental, so an offline pass remains reproducible.
-"""
+"""Provider-neutral locator resolution and read-only item lookup."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from string import Formatter
-from typing import Any
 import re
 
 from parse import Parser, compile as compile_template
 
-from fileroute.models import Catalog, Location, ServiceType
+from fileroute.models import Catalog, Location, ServiceType, _URI_PATTERN
 from fileroute.clients.base import BaseClient
 from fileroute.item import ServiceItem
+
+
+_SOURCE_SCOPE_FIELDS = ("site", "site_id", "drive", "drive_id", "root_id", "bucket")
 
 
 def _compile_template(template: str) -> Parser:
@@ -64,52 +62,27 @@ def resolve_path_properties(catalog: Catalog) -> None:
 
     The nearest declared template applies to descendants, relative to the path
     of the catalog that declares it. Absolute templates match the whole path.
-    Named parse captures retain their standard types. A literal basename is a
-    naming example: if the full pattern misses, its directory pattern can still
-    supply captures. Basenames containing any capture require a full match.
-    Matching replaces pathProperties, a miss clears it, and absent templates
-    preserve authored properties. Templates never generate transfer paths.
+    Discovery captures describe the remote file and take precedence. Local
+    templates match the complete path and never generate transfer paths.
     """
 
     def descend(
-        current: Catalog,
-        inherited: tuple[str, str | None, Parser, Parser | None] | None = None,
+        current: Catalog, inherited: tuple[str, str | None, Parser] | None = None
     ) -> None:
         context = inherited
         if current.resource_path_template is not None:
             template = _normalized_path(current.resource_path_template)
-            parser = _compile_template(template)
-            directory, separator, basename = template.rpartition("/")
-            directory_parser = None
-            if (
-                separator
-                and basename
-                and not any(
-                    name is not None for _, name, _, _ in Formatter().parse(basename)
-                )
-            ):
-                directory_parser = _compile_template(directory)
-            context = (template, current.path, parser, directory_parser)
+            context = (template, current.path, _compile_template(template))
         if context is not None:
-            template, base, parser, directory_parser = context
+            template, base, parser = context
             for resource in current.resources.values():
+                if any(
+                    source.discovery is not None for source in resource.sources.values()
+                ):
+                    continue
                 candidate = _template_path(resource.path, template, base)
-                captures: dict[str, Any] = {}
-                if candidate is not None:
-                    try:
-                        match = parser.parse(candidate)
-                        if match is None and directory_parser is not None:
-                            directory, separator, basename = candidate.rpartition("/")
-                            if separator and basename:
-                                match = directory_parser.parse(directory)
-                        if match is not None:
-                            captures = match.named
-                    except (ValueError, re.error) as exc:
-                        raise ValueError(
-                            f"Cannot parse resource path {resource.path!r} with "
-                            f"resourcePathTemplate {template!r}: {exc}"
-                        ) from exc
-                resource.path_properties = captures
+                match = parser.parse(candidate) if candidate is not None else None
+                resource.path_properties = match.named if match else {}
         for child in current.catalogs.values():
             if isinstance(child, Catalog):
                 descend(child, context)
@@ -124,6 +97,7 @@ class ResolvedLocation:
     service_id: str | None = None
     entity_type: str | None = None
     context: dict[str, str] = field(default_factory=dict)
+    uri: str | None = None
 
     @classmethod
     def from_location(cls, location: Location) -> "ResolvedLocation":
@@ -184,19 +158,24 @@ def relative_path(path: str) -> str:
     return "/".join(part for part in parts if part)
 
 
-def parse_location(location: Location, *, required: bool = False) -> Location:
-    """Parse a locator without constructing clients, authenticating, or I/O."""
-    inferred = next(
+def _infer_service(uri: str) -> ServiceType | None:
+    return next(
         (
             service
             for service in ServiceType
-            if _provider_class(service).recognizes_url(location.path)
+            if _provider_class(service).recognizes_url(uri)
         ),
         None,
     )
+
+
+def parse_location(location: Location, *, required: bool = False) -> Location:
+    """Parse a target address without constructing clients or authenticating."""
+    path = location.target_path()
+    inferred = _infer_service(path)
     if inferred is not None and location.service_type not in (None, inferred):
         raise ValueError(
-            f"serviceType {location.service_type} conflicts with URL {location.path}"
+            f"serviceType {location.service_type} conflicts with URL {path}"
         )
     if location.service_type is None:
         if inferred is None:
@@ -214,13 +193,134 @@ def parse_location(location: Location, *, required: bool = False) -> Location:
     return location
 
 
+def source_address(source: Location) -> Location | None:
+    """Prepare a provider address from the selected source locator and its scope.
+
+    The private execution copy uses the same resolved address fields as the
+    provider adapters' target calls. It is never written to a descriptor.
+    """
+    field, value = source.source_locator()
+    inferred = _infer_service(value) if field == "uri" else None
+    if inferred is not None and source.service_type not in (None, inferred):
+        raise ValueError(
+            f"serviceType {source.service_type} conflicts with URI {value}"
+        )
+    service = inferred or source.service_type
+    if source.root_id is not None and service != ServiceType.GOOGLE_DRIVE:
+        raise ValueError("Source rootId requires GoogleDrive")
+    if service is None:
+        if field == "serviceId" or (
+            field == "path"
+            and any((
+                source.bucket,
+                source.site,
+                source.site_id,
+                source.drive,
+                source.drive_id,
+            ))
+        ):
+            raise ValueError(f"Source {field} {value!r} requires serviceType")
+        return None
+    if field == "uri" and inferred is None:
+        raise ValueError(f"Unsupported {service} source URI: {value!r}")
+
+    address = Location(service_type=service, entity_type=source.entity_type)
+    if field == "path":
+        address.path = value
+        address.bucket = source.bucket
+        address.root_id = source.root_id
+    elif field == "uri":
+        address.path = value
+    else:
+        address.service_id = value
+    if field == "path" or (field == "serviceId" and service == ServiceType.SHAREPOINT):
+        address.site, address.site_id = source.site, source.site_id
+        address.drive, address.drive_id = source.drive, source.drive_id
+    _provider_class(service).parse_location(address, source=True).apply(address)
+    return address
+
+
+def _observed_source_path(path: str | None) -> str | None:
+    # An S3 key can itself look like a URL. Keep it addressable by URI or ID.
+    return path if path and not re.match(_URI_PATTERN, path) else None
+
+
+def _source_with_metadata(
+    source: Location, metadata: ResolvedLocation, *, verified: bool
+) -> Location:
+    field, _ = source.source_locator()
+    data = source.model_dump(exclude_unset=True)
+    if source.meta:
+        data["meta"] = source.meta
+    if source.discovery is not None and source.discovery.meta:
+        data["discovery"] = source.discovery
+    fields = {
+        "path": _observed_source_path(metadata.remote_path),
+        "uri": metadata.uri,
+        "service_id": metadata.service_id,
+    }
+    authored = "service_id" if field == "serviceId" else field
+    for name, value in fields.items():
+        if name == authored:
+            continue
+        if value is not None and (verified or data.get(name) is None):
+            data[name] = value
+        elif value is None and verified:
+            data.pop(name, None)
+
+    # Do not let an observed drive ID change a name-bound lookup, or a displayed
+    # path change the namespace of an ID that requires one.
+    if field != "path" and not (
+        field == "serviceId" and metadata.service_type == ServiceType.SHAREPOINT
+    ):
+        if verified:
+            for key in _SOURCE_SCOPE_FIELDS:
+                if key not in metadata.context:
+                    data.pop(key, None)
+        for key, value in metadata.context.items():
+            if verified or data.get(key) is None:
+                data[key] = value
+    data["service_type"] = metadata.service_type
+    if metadata.entity_type is not None:
+        data["entity_type"] = metadata.entity_type
+    if (
+        sum(data.get(name) is not None for name in fields) > 1
+        and source.locate_by is None
+    ):
+        data["locate_by"] = field
+    return Location.model_validate(data)
+
+
+def preview_source(source: Location, address: Location) -> Location:
+    """Report facts derivable from the authoritative address without verifying it."""
+    return _source_with_metadata(
+        source, ResolvedLocation.from_location(address), verified=False
+    )
+
+
+def refresh_source(source: Location, metadata: ResolvedLocation) -> Location:
+    """Refresh provider metadata while preserving the selected locator."""
+    return _source_with_metadata(source, metadata, verified=True)
+
+
 def lookup_item(client: BaseClient, location: Location) -> ServiceItem:
-    """Prefer an item ID, then a scoped path, then the original web URL."""
-    return client.get_from_location(location)
+    """Read the item using the selected source locator."""
+    address = source_address(location)
+    if address is None:
+        raise ValueError(f"Source cannot be pulled: {location.source_locator()[1]!r}")
+    item = client.get_from_location(address)
+    if isinstance(item, ServiceItem):
+        if item.service_type != address.service_type:
+            raise ValueError(f"Provider returned an item from {item.service_type}")
+        if address.service_id and item.id != address.service_id:
+            raise ValueError(
+                f"Provider returned a different item for {address.service_id!r}"
+            )
+    return item
 
 
 def resolve_online(location: Location, client: BaseClient) -> Location:
-    """Verify and enrich via the selected provider without transfer side effects."""
+    """Verify a target's metadata without transfer side effects."""
     parsed = parse_location(location)
     client.resolve_location(parsed).apply(parsed)
     return parsed

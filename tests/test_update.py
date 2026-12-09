@@ -3,11 +3,30 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml_support as yaml
+from click import unstyle
 from typer.testing import CliRunner
 
 from fileroute.cli import app
 
 RUNNER = CliRunner()
+
+
+def test_update_custom_metadata_requires_meta(tmp_path):
+    path = tmp_path / "catalog.yaml"
+    path.write_text("title: Report\n")
+    args = ["update", "--descriptor", str(path)]
+    rejected = RUNNER.invoke(app, [*args, "--owner", "team"])
+    assert rejected.exit_code == 2
+    assert "Unknown descriptor field --owner" in unstyle(rejected.output)
+    assert path.read_text() == "title: Report\n"
+
+    updated = RUNNER.invoke(
+        app, [*args, "--meta", '{"owner": {"teams": ["analytics"]}}']
+    )
+    assert updated.exit_code == 0, updated.output
+    assert yaml.safe_load(path.read_text())["meta"] == {
+        "owner": {"teams": ["analytics"]}
+    }
 
 
 def _write_descriptor(path: Path) -> None:
@@ -20,23 +39,23 @@ def _write_descriptor(path: Path) -> None:
                 "resources": {
                     "spec-workbook": {
                         "path": "background/specs/spec-workbook.xlsx",
-                        "sources": [
-                            {
-                                "path": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/spec.xlsx",
+                        "sources": {
+                            "source": {
+                                "uri": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/spec.xlsx",
                                 "serviceType": "SharePoint",
                                 "entityType": "File",
                             }
-                        ],
+                        },
                     },
                     "other-resource": {
                         "path": "background/specs/other-resource.xlsx",
-                        "sources": [
-                            {
-                                "path": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/other-resource.xlsx",
+                        "sources": {
+                            "source": {
+                                "uri": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/other-resource.xlsx",
                                 "serviceType": "SharePoint",
                                 "entityType": "File",
                             }
-                        ],
+                        },
                     },
                 },
                 "catalogs": {},
@@ -213,7 +232,7 @@ def test_update_resource_normalizes_service_type(tmp_path: Path) -> None:
     document = yaml.safe_load(descriptor.read_text(encoding="utf-8"))
     assert result.exit_code == 0
     assert (
-        document["resources"]["spec-workbook"]["sources"][0]["serviceType"]
+        document["resources"]["spec-workbook"]["sources"]["source"]["serviceType"]
         == "SharePoint"
     )
 
@@ -241,6 +260,67 @@ def test_update_dry_run_does_not_write(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "Would update" in result.stdout
     assert descriptor.read_text(encoding="utf-8") == before
+
+
+def test_update_replaces_source_uri_but_rejects_retired_remote_path(
+    tmp_path: Path,
+) -> None:
+    descriptor = tmp_path / "descriptor.yaml"
+    _write_descriptor(descriptor)
+    args = [
+        "update",
+        "--descriptor",
+        str(descriptor),
+        "--select",
+        "/resources/spec-workbook/sources/source",
+    ]
+    uri = "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/replacement.xlsx"
+    updated = RUNNER.invoke(app, [*args, "--uri", uri])
+    assert updated.exit_code == 0, updated.output
+    before = descriptor.read_bytes()
+    assert (
+        yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]["uri"]
+        == uri
+    )
+
+    retired = RUNNER.invoke(app, [*args, "--remote-path", "replacement.xlsx"])
+    assert retired.exit_code != 0
+    assert "Source remotePath is no longer supported" in retired.output
+    assert descriptor.read_bytes() == before
+
+
+def test_update_selects_source_locator_and_requires_its_value(tmp_path: Path) -> None:
+    descriptor = tmp_path / "descriptor.yaml"
+    _write_descriptor(descriptor)
+    args = [
+        "update",
+        "--descriptor",
+        str(descriptor),
+        "--select",
+        "/resources/spec-workbook/sources/source",
+    ]
+    updated = RUNNER.invoke(
+        app,
+        [
+            *args,
+            "--drive-id",
+            "reviewed-drive",
+            "--service-id",
+            "reviewed-item",
+            "--locate-by",
+            "serviceId",
+        ],
+    )
+    assert updated.exit_code == 0, updated.output
+    before = descriptor.read_bytes()
+    source = yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]
+    assert source["locateBy"] == "serviceId"
+    assert source["serviceId"] == "reviewed-item"
+
+    invalid = RUNNER.invoke(app, [*args, "--locate-by", "path"])
+    assert invalid.exit_code != 0
+    assert "Source locateBy: path requires a value for path" in invalid.output
+    assert descriptor.read_bytes() == before
 
 
 def test_update_requires_fields(tmp_path: Path) -> None:

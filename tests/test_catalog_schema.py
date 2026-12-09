@@ -15,8 +15,18 @@ from fileroute.commands.config import resolve_descriptor_path, set_active_descri
     "value",
     [
         {"catalogs": {"surveys": {"path": "data", "resourcePathTemplate": "{id}.csv"}}},
-        {"resources": {"guide": {"path": "guide.txt", "custom": True}}},
+        {"resources": {"guide": {"path": "guide.txt", "meta": {"custom": True}}}},
         {"catalogs": {"linked": {"descriptor": "child.yaml"}}},
+        {
+            "meta": {"custom key": [None, {"nested": [True, 2.5, "value"]}]},
+            "sources": {
+                "local-file": {"path": "input.qmd", "meta": {"path": "literal"}}
+            },
+            "targets": {},
+            "catalogs": {
+                "linked": {"descriptor": "child.yaml", "meta": {"owner": "team"}}
+            },
+        },
         {"pathTemplate": "{id}.csv"},
     ],
 )
@@ -33,10 +43,32 @@ def test_valid_schema(value):
         {"resources": []},
         {"catalogs": {"bad": {"descriptor": "x.yaml", "path": "out"}}},
         {"catalogs": {"bad": {"name": "legacy"}}},
+        {"basepath": "unintended"},
+        {"extra": "root"},
+        {"catalogs": {"child": {"extra": "inline"}}},
+        {"catalogs": {"child": {"descriptor": "child.yaml", "extra": "link"}}},
+        {"resources": {"report": {"path": "report", "extra": "resource"}}},
+        {"sources": {"local": {"path": "input", "extra": "source"}}},
+        {"targets": {"remote": {"path": "output", "extra": "target"}}},
+        {
+            "sources": {
+                "local": {"path": "input", "discovery": {"extra": "observation"}}
+            }
+        },
+        {"meta": []},
+        {"meta": None},
+        {"sources": []},
+        {"targets": []},
+        {"sources": {"bad.name": {"path": "input"}}},
+        {"sources": {"bad\n": {"path": "input"}}},
+        {"targets": {"1st": {"path": "output"}}},
         {"resources": {"bad.key": {"path": "x"}}},
         {
             "resources": {
-                "x": {"path": "x", "sources": [{"path": "x", "descriptor": "y"}]}
+                "x": {
+                    "path": "x",
+                    "sources": {"source": {"path": "x", "descriptor": "y"}},
+                }
             }
         },
         {"resourcePathTemplate": ""},
@@ -107,7 +139,8 @@ def test_template_does_not_expand_transfers(tmp_path):
     path: out
     resourcePathTemplate: "{missing}.csv"
     targets:
-      - path: https://example.sharepoint.com/sites/dev/Shared%20Documents/output
+      sharepoint:
+        path: https://example.sharepoint.com/sites/dev/Shared%20Documents/output
 """)
     entries = plan_push(descriptor, root=tmp_path, selector="output")
     assert len(entries) == 1

@@ -20,13 +20,13 @@ def _write_descriptor(path: Path) -> None:
                 "resources": {
                     "source-export": {
                         "path": "downloads/source.csv",
-                        "sources": [
-                            {
-                                "path": "s3://bucket/source.csv",
+                        "sources": {
+                            "source": {
+                                "uri": "s3://bucket/source.csv",
                                 "serviceType": "S3",
                                 "entityType": "File",
                             }
-                        ],
+                        },
                     }
                 },
                 "catalogs": {},
@@ -82,7 +82,10 @@ def test_clone_descriptor_uses_target_suffix_format(tmp_path: Path) -> None:
     payload = json.loads(target_descriptor.read_text(encoding="utf-8"))
     assert payload["profile"] == "fileroute-catalog"
     assert "source-export" in payload["resources"]
-    assert payload["resources"]["source-export"]["sources"][0]["serviceType"] == "S3"
+    assert (
+        payload["resources"]["source-export"]["sources"]["source"]["serviceType"]
+        == "S3"
+    )
 
 
 def test_clone_descriptor_dry_run_does_not_write(tmp_path: Path) -> None:

@@ -3,14 +3,32 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+import re
+from typing import TYPE_CHECKING, Any, Iterator
 
 from fileroute.exceptions import AmbiguousPathError
 from fileroute.models import Catalog, Resource, Location, ServiceType
 
+if TYPE_CHECKING:
+    from fileroute.resolution import ResolvedLocation
+
 
 def _index_path(path: str | Path) -> str:
     return str(path).replace("\\", "/").strip("/")
+
+
+def _registered_name(name: str) -> str:
+    key = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "item"
+    return key if re.match(r"[A-Za-z_]", key) else "item-" + key
+
+
+@dataclass(frozen=True)
+class FileMatch:
+    """A file, its POSIX path below the searched root, and named captures."""
+
+    item: ServiceItem
+    relative_path: str
+    path_properties: dict[str, Any]
 
 
 @dataclass
@@ -264,6 +282,18 @@ class ServiceItem(ABC):
             if not item.is_directory
         )
 
+    def iter_file_matches(self, resource_path_template: str) -> Iterator[FileMatch]:
+        """Match files below this folder or prefix using a source-relative template.
+
+        The caller owns the client. Exhaust the iterator to verify that every
+        folder listing succeeded. An empty iterator is a valid result.
+        """
+        from fileroute.discovery import _compile_source_template, _iter_file_matches
+
+        return _iter_file_matches(
+            self, _compile_source_template(resource_path_template)
+        )
+
     def download(self, target: Path | str) -> None:
         """Download this item to *target*.
 
@@ -289,17 +319,69 @@ class ServiceItem(ABC):
             "Concrete subclasses must override download()."
         )
 
-    def to_catalog(self) -> Catalog | Resource:
-        """Export local artifact paths and remote provenance as owned models.
+    def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
+        """Report known provider facts; a runtime display path is not evidence."""
+        from fileroute.resolution import ResolvedLocation
 
-        Provider ServiceItem traversal remains independent of descriptor traversal.
-        """
-        source = Location(
-            path=self.source_url,
-            serviceId=self.id,
-            serviceType=self.service_type,
-            entityType="Directory" if self.is_directory else "File",
+        return ResolvedLocation(
+            self.service_type,
+            service_id=self.id,
+            entity_type="Directory" if self.is_directory else "File",
+            uri=self.source_url or None,
         )
+
+    def _catalog_source(
+        self,
+        *,
+        auth_profile: str | None = None,
+        root: ServiceItem | None = None,
+        relative_path: str | None = None,
+    ) -> Location:
+        from fileroute.resolution import _observed_source_path, source_address
+
+        observed = self.source_metadata()
+        context = dict(observed.context)
+        path = observed.remote_path
+        if root is not None and relative_path is not None:
+            if self.service_type == ServiceType.GOOGLE_DRIVE:
+                context["root_id"] = root.id
+                path = relative_path
+            elif self.service_type == ServiceType.SHAREPOINT and path is None:
+                root_path = root.source_metadata().remote_path
+                if root_path is not None:
+                    path = f"{root_path}/{relative_path}"
+        data = {
+            key: value
+            for key, value in {
+                **context,
+                "path": _observed_source_path(path),
+                "uri": observed.uri,
+                "service_id": observed.service_id,
+                "service_type": observed.service_type,
+                "entity_type": observed.entity_type,
+                "auth_profile": auth_profile,
+            }.items()
+            if value is not None
+        }
+        locator = "serviceId"
+        if not observed.service_id or (
+            self.service_type == ServiceType.SHAREPOINT and not context.get("drive_id")
+        ):
+            locator = "uri"
+            data.pop("service_id", None)
+            if not observed.uri:
+                raise ValueError(
+                    f"No scoped ID or URI for {self.service_type} item {self.id!r}"
+                )
+        if sum(field in data for field in ("path", "uri", "service_id")) > 1:
+            data["locate_by"] = locator
+        location = Location.model_validate(data)
+        source_address(location)
+        return location
+
+    def to_catalog(self) -> Catalog | Resource:
+        """Export local artifact paths and canonical remote sources."""
+        source = self._catalog_source()
         if not self.is_directory:
             format_str = None
             if "." in self.name:
@@ -307,18 +389,14 @@ class ServiceItem(ABC):
             return Resource(
                 title=self.name,
                 path=self.path,
-                sources=[source],
+                sources={"source": source},
                 entityType="File",
                 format=format_str,
             )
         resources: dict[str, Resource] = {}
         catalogs: dict[str, Catalog] = {}
-        import re
-
         for child in self.children:
-            key = re.sub(r"[^A-Za-z0-9_-]+", "-", child.name).strip("-") or "item"
-            if not re.match(r"[A-Za-z_]", key):
-                key = "item-" + key
+            key = _registered_name(child.name)
             if key.casefold() in {name.casefold() for name in [*catalogs, *resources]}:
                 raise ValueError(
                     f"Generated registered name collision: {key}; author a descriptor explicitly"
@@ -331,11 +409,11 @@ class ServiceItem(ABC):
         return Catalog(
             title=self.name,
             path=self.path,
-            sources=[source],
+            sources={"source": source},
             entityType="Directory",
             resources=resources,
             catalogs=catalogs,
         )
 
 
-__all__ = ["ServiceItem"]
+__all__ = ["FileMatch", "ServiceItem"]

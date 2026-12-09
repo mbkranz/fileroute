@@ -7,13 +7,13 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from fileroute.descriptor import load, resolve, resolve_selection, save
-from fileroute.models import Catalog, Resource
+from fileroute.models import Catalog, Location, Resource
 
 
-def test_uri_template_extracts_directory_values_with_literal_filename_example():
+def test_uri_template_matches_the_whole_path():
     catalog = Catalog.model_validate({
         "path": "an/unrelated/local/root",
-        "pathTemplate": "drive://test/{var1}/{var2}/test.csv",
+        "pathTemplate": "drive://test/{var1}/{var2}/file1.csv",
         "resources": {"file1": {"path": "drive://test/xx/yy/file1.csv"}},
     })
     result = resolve(catalog)
@@ -21,6 +21,25 @@ def test_uri_template_extracts_directory_values_with_literal_filename_example():
     assert catalog.resources["file1"].path_properties == {}
     assert result.resources["file1"].path == "drive://test/xx/yy/file1.csv"
     assert resolve(result) == result
+
+
+def test_meta_does_not_override_path_capture(tmp_path):
+    path = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            resourcePathTemplate="{name}.csv",
+            resources={
+                "file": Resource(
+                    path="actual.csv",
+                    sources={
+                        "local": Location(path="draft.qmd", meta={"discovery": {}})
+                    },
+                )
+            },
+        ),
+        path,
+    )
+    assert resolve(load(path)).resources["file"].path_properties == {"name": "actual"}
 
 
 def test_typed_named_captures_and_json_serialization():
@@ -115,8 +134,11 @@ def test_captured_basename_must_match_completely(basename):
     assert resolve(catalog).resources["file"].path_properties == {}
 
 
-@pytest.mark.parametrize("path", ["drive://other/review/a.csv", "drive://test/review/"])
-def test_literal_filename_fallback_preserves_directory_scope_and_requires_file(path):
+@pytest.mark.parametrize(
+    "path",
+    ["drive://other/review/a.csv", "drive://test/review/", "drive://test/review/a.csv"],
+)
+def test_literal_filename_requires_a_full_match(path):
     catalog = Catalog(
         pathTemplate="drive://test/{phase}/test.csv",
         resources={"file": Resource(path=path)},

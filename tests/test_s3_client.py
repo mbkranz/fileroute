@@ -7,6 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from fileroute.clients.s3 import S3Client, S3Item
+from fileroute.models import Location
 
 
 def client_error(code: str = "404") -> ClientError:
@@ -60,6 +61,52 @@ def test_get_from_weburl_resolves_s3_object() -> None:
     assert item.path == "path/file.csv"
     assert item.source_url == "s3://example-bucket/path/file.csv"
     assert not item.is_directory
+
+
+@pytest.mark.parametrize(
+    "key", ["/group//./report?#100%+:literal%2F.csv", "group/marker/"]
+)
+def test_exported_source_round_trips_through_each_locator(tmp_path, key):
+    fake = FakeS3Client(head_objects={("example-bucket", key): {}})
+    client = S3Client(client=fake)
+    observed = (
+        S3Item(client=client, bucket="example-bucket", key=key, is_directory=False)
+        .to_catalog()
+        .sources["source"]
+    )
+    assert observed.path == key
+    if "?" in key:
+        assert (
+            observed.uri
+            == "s3://example-bucket//group//./report%3F%23100%25%2B%3Aliteral%252F.csv"
+        )
+
+    for locator in (
+        Location(uri=observed.uri, entityType="File"),
+        Location(
+            path=observed.path,
+            bucket="example-bucket",
+            serviceType="S3",
+            entityType="File",
+        ),
+        Location(serviceId=observed.service_id, serviceType="S3", entityType="File"),
+    ):
+        item = client.get_from_location(locator)
+        item.download(tmp_path / "download.csv")
+        assert item.id == f"example-bucket:{key}"
+    assert fake.head_calls == [{"Bucket": "example-bucket", "Key": key}] * 3
+    assert [call[:2] for call in fake.download_calls] == [("example-bucket", key)] * 3
+    assert not fake.list_calls
+
+
+def test_file_source_does_not_fall_back_to_a_prefix():
+    fake = FakeS3Client(lists={("example-bucket", "archive/"): {"KeyCount": 1}})
+    with pytest.raises(ClientError):
+        S3Client(client=fake).get_from_location(
+            Location(uri="s3://example-bucket/archive")
+        )
+    assert fake.head_calls == [{"Bucket": "example-bucket", "Key": "archive"}]
+    assert not fake.list_calls
 
 
 def test_s3_item_move_is_explicitly_unsupported() -> None:
@@ -258,3 +305,85 @@ def test_s3_recursive_traversal_pages_and_synthesizes_directories() -> None:
             "ContinuationToken": "page-2",
         },
     ]
+
+
+def test_s3_push_preserves_the_exact_object_key_and_profile(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from fileroute.descriptor import save
+    from fileroute.models import Catalog, Location, Resource
+    from fileroute.transfer import plan_push, push
+
+    local = tmp_path / "schema.json"
+    local.write_text("{}\n")
+    config = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            resources={
+                "schema": Resource(
+                    path=local.name,
+                    targets={
+                        "archive": Location(
+                            path="s3://bucket/schemas/v%20.json", authProfile="writer"
+                        )
+                    },
+                )
+            }
+        ),
+        config,
+    )
+    sdk = Mock()
+    factory = Mock(return_value=S3Client(client=sdk, owns_client=True))
+    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", factory)
+    plan = plan_push(config, root=tmp_path)
+    assert plan[0].destination == "s3://bucket/schemas/v%20.json"
+    factory.assert_not_called()
+
+    payloads = []
+
+    def capture(filename, bucket, key, ExtraArgs):
+        assert Path(filename) != local
+        payloads.append((Path(filename).read_bytes(), bucket, key, ExtraArgs))
+
+    sdk.upload_file.side_effect = capture
+    push(plan, profile="unused")
+    assert factory.call_args.args[0] == "writer"
+    assert payloads == [
+        (b"{}\n", "bucket", "schemas/v%20.json", {"ContentType": "application/json"})
+    ]
+    sdk.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "s3://bucket/",
+        "s3://bucket/prefix/",
+        "s3://bucket/a//b",
+        "s3://bucket/a?versionId=1",
+    ],
+)
+def test_s3_push_rejects_ambiguous_keys_before_authentication(
+    tmp_path, monkeypatch, target
+):
+    from fileroute.descriptor import save
+    from fileroute.models import Catalog, Resource
+    from fileroute.transfer import plan_push
+
+    (tmp_path / "input").write_bytes(b"input")
+    descriptor = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            resources={
+                "item": Resource(
+                    path="input", targets={"archive": Location(path=target)}
+                )
+            }
+        ),
+        descriptor,
+    )
+    monkeypatch.setattr(
+        S3Client, "build_default", lambda: pytest.fail("authenticated during planning")
+    )
+    with pytest.raises(ValueError):
+        plan_push(descriptor, root=tmp_path)

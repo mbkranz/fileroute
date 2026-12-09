@@ -6,21 +6,27 @@ files to SharePoint, Google Drive, and S3 locations. Preview transfers without
 credentials, visualize the relationships, pull remote inputs, and publish to
 supported targets through the CLI or Python API. Python 3.11+ is required.
 
-**Current transfer support:** SharePoint, Google Drive, and S3 can be pulled;
-SharePoint and Google Drive can be pushed. S3 targets can be described and
-diagrammed, but `push --dry-run` rejects them until upload support exists.
-Fileroute does not transform files or transfer directly between cloud providers.
+**Transfer support.** Pull from SharePoint, Google Drive, and S3. Push to
+SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
+Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
-## Descriptor format change
+## Descriptor format in 0.3
 
-Catalogs and resources are now keyed maps: `resources: {report: {path: report.csv}}`.
-The map key is the registered name. Cross-file catalogs use
-`catalogs: {archive: {descriptor: catalogs/archive.yaml}}`.
-Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` before
-converting existing named lists and `$ref` links. See the
-[migration guide](docs/descriptors.md#migrate-the-old-format).
+Catalogs, resources, sources, and targets use maps keyed by registered names.
+Custom properties go in `meta`, an optional object that survives round trips
+and has no effect on transfers. Unknown fields fail validation. Use `path` for
+the catalog directory. Omit targets or set them to null to inherit the nearest
+catalog's targets. Use `targets: {}` to opt out.
+
+Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to check an
+older descriptor and its links, then run it without `--dry-run` to write the
+converted files. The migration handles location lists, custom metadata, and
+older source locators. See the [migration guide](docs/descriptors.md#migrate-the-old-format).
 
 ## Get started
+
+The examples use Fileroute 0.3. Push stages each payload before the first upload.
+Use `--run-dir` to keep those exact bytes and their SHA-256 receipts.
 
 For a repeatable project workflow, add Fileroute as a dependency and commit the
 descriptor and `uv.lock`:
@@ -54,17 +60,24 @@ resources:
   monthly-report:
     path: artifacts/monthly-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
-      - path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+      retention_copy:
+        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
   annual-report:
     path: artifacts/annual-report.csv
     sources:
-      - path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
 ```
+
+`published_copy` and `retention_copy` name two different destinations on SharePoint.
 
 Save this as `config/fileroute.yaml`, replace the example URLs, and run:
 
@@ -82,24 +95,42 @@ Omit `--select` to process all eligible resources; selecting a catalog includes
 its descendants. A selected pull uses its remote source, while a selected push
 publishes to all effective targets.
 
-`resolve` parses URLs and scoped paths offline; `resolve --online --write`
-verifies remote locations and saves their IDs and entity types. `diagram` and
+`resolve` parses locators offline; `resolve --online --write` verifies remote
+locations and refreshes source metadata while preserving the selected locator.
+SharePoint path-bearing Office links such as `/:w:/r/sites/...` are parsed like
+direct `/sites/...` URLs, preserving the original link and excluding its query
+string and fragment from the remote path. Opaque sharing links such as
+`/:w:/s/...` are not supported by the offline parser.
+`pull` reports the location it read and never edits the descriptor itself. `diagram` and
 dry runs also work without provider access; `--online` and actual transfers
 require credentials. Configure a reusable authentication profile, then select it
 for a transfer or set `authProfile` on individual source/target locations:
 
 ```bash
-uv run fileroute auth configure work --provider sharepoint
+uv run fileroute auth configure work --provider sharepoint --mode delegated
 uv run fileroute auth login sharepoint --profile work
 uv run fileroute pull config/fileroute.yaml --profile work
 ```
 
-Configuration guides you through the selected provider's settings; cloud app
-registration and access grants are still required. Profiles store settings and
-credential references, with session tokens cached privately outside the project.
-Existing environment and `.env` workflows remain supported. See
-[Authentication](docs/authentication.md) for setup, selection precedence, and
-the [profile template](examples/auth/profiles.yaml).
+Configuration prompts for the Entra app and SharePoint settings. The app must
+allow interactive public-client sign-in and have the permissions needed for the
+intended sites. Later commands reuse the MSAL session silently when possible.
+Run `uv run fileroute auth logout --profile work` to clear the cached session
+and keep the profile settings.
+
+Existing environment and `.env` workflows remain supported. For delegated
+SharePoint sign-in across CLI invocations, copy the app and site settings into
+a named profile. See the [authentication guide](docs/authentication.md) and
+[profile template](examples/auth/profiles.yaml).
+
+Python callers explicitly load a private `.env` file with
+`dotenv.load_dotenv(path, override=False)` before building named-profile clients;
+profile secret references read the process environment. Use provider clients in
+a `with` block, or call `close()`, to release sessions they create. Injected
+sessions remain caller-owned. Transfers, online resolution, and profile checks
+close their internally created HTTP clients automatically. Microsoft clients
+ask MSAL for a usable token before each authenticated request; runtime renewal
+never opens a browser. See [Python client lifecycle](docs/authentication.md#python-client-lifecycle).
 
 To publish a new file to Google Drive, target an existing folder; Fileroute
 creates or replaces the file below it. An exact file URL instead replaces that
@@ -110,14 +141,29 @@ resources:
   report:
     path: artifacts/report.csv
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
-      - path: https://drive.google.com/file/d/EXISTING_FILE_ID/view
+      team_folder:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
+      existing_report:
+        path: https://drive.google.com/file/d/EXISTING_FILE_ID/view
 ```
 
 The two targets receive separate copies. See [Transfers](docs/transfers.md)
 for nested folders, shared drives, and ambiguous names.
 
 ## Documentation
+
+Use `fileroute discover` to find remote files and build a catalog when you know
+the remote folder or prefix and a path pattern. It does not download file
+contents. Use `fileroute pull` to download files to the local paths in a catalog
+you wrote or discovered.
+See [discovery and pull](docs/transfers.md#discover-and-pull) and the
+[discovery walkthrough](docs/use-cases.md#discover-files-and-pull-a-concrete-catalog).
+
+A source needs only one locator: a scoped `path`, a `uri`, or a provider
+`serviceId`. If you record more than one, `locateBy` selects the authoritative
+locator. `locateBy: serviceId` follows the item. `locateBy: path` follows the item
+currently at the declared path. Lookup uses only the selected locator.
+See [source locators](docs/descriptors.md#source-locators).
 
 - [Descriptor model, paths, references, and resolution](docs/descriptors.md)
 - [More use cases, saved YAML, and generated diagrams](docs/use-cases.md)
@@ -162,7 +208,7 @@ Python):
 
 ```yaml
 profile: fileroute-catalog
-targets: []
+targets: {}
 catalogs:
   surveys:
     path: data
@@ -172,16 +218,14 @@ catalogs:
 Absolute paths and URI templates match the whole resource path. For example:
 
 ```yaml
-pathTemplate: "drive://test/{var1}/{var2}/test.csv"
+pathTemplate: "drive://test/{var1}/{var2}/file1.csv"
 resources:
   file1:
     path: "drive://test/xx/yy/file1.csv"
 ```
 
 `fileroute resolve catalog.yaml` returns `pathProperties: {var1: xx, var2: yy}`
-for `file1`. A literal filename is a naming example: when it differs, directory
-fields are still extracted. If the filename contains a field, the complete
-template must match. Use `{filename}` to extract varying filenames. Matching is
+for `file1`. The entire path, including a literal filename, must match. Use `{filename}` to extract varying filenames. Matching is
 case-sensitive, normalizes path separators, and supports `parse` format types
 such as `{year:d}`. Named fields supply metadata; anonymous fields do not.
 
@@ -194,8 +238,19 @@ does not calculate properties; use `resolve` or `fileroute resolve --write` to
 calculate or persist them. Saves use the canonical `resourcePathTemplate` name;
 conflicting values for its two input names are rejected.
 
-Transfers do not expand placeholders, discover matching files, or replace
-explicit resource paths. Extracted properties are metadata, not authorization
+Transfers use explicit resource paths. A DOCX `sources` location with a Markdown
+resource `path` makes `pull` import a review document automatically. A DOCX
+`targets` location makes `push` restore it as DOCX. No separate conversion command
+or processing declaration is needed. Opaque URLs and folder targets can declare
+`format: docx`. The review profile retains comments in YAML, explicit comment
+ranges in the body, and the original DOCX for style definitions. Pandoc 3.1+ is
+required for conversion; known unsupported features block export.
+Applications own custom processing and publication decisions; descriptors do not
+run pipelines or endpoint hooks.
+See [DOCX and Markdown reviews](docs/processing.md), including migration from
+removed execution declarations. Poe is only the repository's development task
+runner.
+Extracted properties are metadata, not authorization
 or approval decisions. Select publication scope explicitly, for example
 `fileroute push catalog.yaml --select documentation`.
 
@@ -238,3 +293,19 @@ existing GitHub schema asset with different bytes.
 
 Fileroute's code and generated profile schemas are covered by the MIT license
 in `LICENSE`. Resources referenced by user catalogs retain their own terms.
+
+For a recurring source inventory, pass the last complete `DiscoveryInventory`
+to `fileroute.discovery.discover_report(previous=...)`. Each observed resource's
+`pathProperties` reflects its current remote path, including a renamed ancestor.
+Set `matchPathSegments: true` on the catalog source to constrain template depth.
+The report retains the provider ID and distinguishes an incomplete scan from a
+file missing within a complete scope. Persist the inventory separately from pull receipts.
+
+Use `fileroute.acquisition.plan_incremental_pull` with selected observations and
+verified content receipts. A move remains visible even when the raw bytes can
+be reused. For Google Drive, `observe_drive` and `acquire_verified` check the
+exact file, version, MIME type and optional root lineage around raw download or
+explicit native export. Only a successful check replaces the destination.
+`ensure_reserved_binary` verifies retries by reserved ID and application properties.
+`checked_move` defaults to unsupported. Enable its conditional capability only
+after testing stale precondition rejection in the intended provider environment.

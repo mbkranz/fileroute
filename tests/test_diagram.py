@@ -14,11 +14,11 @@ def test_build_graph_applies_catalog_targets_to_resources():
         Catalog(
             title="docs",
             path="docs/_output",
-            targets=[target],
+            targets={"target": target},
             resources={
                 "guide": Resource(
                     path="docs/_output/guide.docx",
-                    sources=[Location(path="docs/guide.qmd")],
+                    sources={"source": Location(path="docs/guide.qmd")},
                 )
             },
         )
@@ -50,12 +50,12 @@ def test_build_graph_applies_catalog_targets_to_resources():
 def test_load_graph_resolves_providers_and_references(tmp_path):
     child = tmp_path / "child.yaml"
     child.write_text(
-        "resources:\n  data:\n    path: data.csv\n    sources:\n    - path: s3://bucket/data.csv\n",
+        "resources:\n  data:\n    path: data.csv\n    sources:\n      source:\n        uri: s3://bucket/data.csv\n",
         encoding="utf-8",
     )
     descriptor = tmp_path / "fileroute.yaml"
     descriptor.write_text(
-        "catalogs:\n  entry0:\n    descriptor: child.yaml\ntargets:\n- path: https://tenant.sharepoint.com/sites/docs/Shared%20Documents/out\n",
+        "catalogs:\n  entry0:\n    descriptor: child.yaml\ntargets:\n  target:\n    path: https://tenant.sharepoint.com/sites/docs/Shared%20Documents/out\n",
         encoding="utf-8",
     )
     graph = load_graph(descriptor)
@@ -80,16 +80,16 @@ def test_mermaid_shows_distinct_destinations_and_local_provenance(tmp_path):
             resources={
                 "guide": Resource(
                     path="output/guide.docx",
-                    sources=[Location(path="docs/guide.qmd")],
-                    targets=[
-                        Location(
+                    sources={"source": Location(path="docs/guide.qmd")},
+                    targets={
+                        "primary": Location(
                             path="https://tenant.sharepoint.com/sites/docs/Shared%20Documents/guide.docx",
                             service_type=ServiceType.SHAREPOINT,
                         ),
-                        Location(
+                        "secondary": Location(
                             path="s3://bucket/guide.docx", service_type=ServiceType.S3
                         ),
-                    ],
+                    },
                 )
             }
         )
@@ -106,7 +106,7 @@ def test_mermaid_shows_distinct_destinations_and_local_provenance(tmp_path):
 def test_render_svg_and_cli_default_output(tmp_path, monkeypatch):
     descriptor = tmp_path / "fileroute.yaml"
     descriptor.write_text(
-        "resources:\n  guide:\n    path: guide.docx\n    sources:\n    - path: guide.qmd\n    targets:\n    - path: \n        https://tenant.sharepoint.com/sites/docs/Shared%20Documents/guide.docx\n",
+        "resources:\n  guide:\n    path: guide.docx\n    sources:\n      source:\n        path: guide.qmd\n    targets:\n      target:\n        path: \n          https://tenant.sharepoint.com/sites/docs/Shared%20Documents/guide.docx\n",
         encoding="utf-8",
     )
     direct = render_svg(load_graph(descriptor), tmp_path / "direct.svg")

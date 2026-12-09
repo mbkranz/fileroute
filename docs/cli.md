@@ -18,8 +18,9 @@ $ fileroute [OPTIONS] COMMAND [ARGS]...
 
 * `push`: Publish artifact paths to targets; create...
 * `pull`: Materialize a single remote source into...
-* `resolve`: Resolve locators offline by default;...
-* `migrate`: Convert named-list descriptors and $ref...
+* `discover`: Find remote files and build a catalog;...
+* `resolve`: Preview locators offline; --online...
+* `migrate`: Convert legacy location lists, custom...
 * `update`: Update descriptor-root or resource...
 * `activate`: Activate a descriptor for later commands.
 * `list`: List registered names, origins, exact...
@@ -47,6 +48,8 @@ $ fileroute push [OPTIONS] [DESCRIPTOR]
 * `--select TEXT`: Resource or catalog name or exact selector; use fileroute list.
 * `--dry-run`: List files without authenticating or writing.
 * `--profile TEXT`: Authentication profile default; each target's authProfile takes precedence.
+* `--run-dir PATH`: Retain publication receipts here.
+* `--format [text|json]`: Print progress or JSON receipts.  [default: text]
 * `--help`: Show this message and exit.
 
 ## `fileroute pull`
@@ -68,11 +71,37 @@ $ fileroute pull [OPTIONS] [DESCRIPTOR]
 * `--select TEXT`: Resource or catalog name or exact selector; use fileroute list.
 * `--dry-run`: Plan without authenticating or writing.
 * `--profile TEXT`: Authentication profile default; each source's authProfile takes precedence.
+* `--run-dir PATH`: Retain acquired originals and transfer receipts here.
+* `--format [text|json]`: Print progress or JSON receipts.  [default: text]
+* `--help`: Show this message and exit.
+
+## `fileroute discover`
+
+Find remote files and build a catalog; does not download file contents.
+
+**Usage**:
+
+```console
+$ fileroute discover [OPTIONS] [DESCRIPTOR]
+```
+
+**Arguments**:
+
+* `[DESCRIPTOR]`: Descriptor file path. Defaults to the saved descriptor or the first standard descriptor path.
+
+**Options**:
+
+* `--select TEXT`: Catalog name or exact selector.
+* `--profile TEXT`: Default auth profile. Source authProfile takes precedence.
+* `--format [text|json]`: Print matches or a concrete JSON catalog.  [default: text]
+* `--output PATH`: Save the concrete catalog as YAML or JSON.
+* `--dry-run`: Show the scope offline using text output.
+* `--write`: Apply a complete discovery proposal to its owning catalogs.
 * `--help`: Show this message and exit.
 
 ## `fileroute resolve`
 
-Resolve locators offline by default; --online verifies IDs and types.
+Preview locators offline; --online refreshes verified provider metadata.
 
 **Usage**:
 
@@ -94,7 +123,7 @@ $ fileroute resolve [OPTIONS] [DESCRIPTOR]
 
 ## `fileroute migrate`
 
-Convert named-list descriptors and $ref links to the keyed format.
+Convert legacy location lists, custom metadata, source locators, and links.
 
 **Usage**:
 
@@ -141,6 +170,10 @@ fileroute update --name file1 --title "Hello" --description "hello"
 
 ```bash
 fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'
+```
+
+```bash
+fileroute update --select /resources/guide/sources/source --locate-by serviceId
 ```
 
 ## `fileroute activate`
@@ -277,6 +310,7 @@ $ fileroute auth [OPTIONS] COMMAND [ARGS]...
 * `list`: List configured names, providers, and...
 * `show`: Show settings and secret references; never...
 * `remove`: Remove a profile and its Fileroute token...
+* `logout`: Clear a profile's local token cache and...
 * `check`: Check credentials and optional read access...
 * `login`: Interactive login commands.
 
@@ -363,6 +397,22 @@ $ fileroute auth remove [OPTIONS] NAME
 
 **Options**:
 
+* `--config PATH`: Profile configuration file.
+* `--help`: Show this message and exit.
+
+### `fileroute auth logout`
+
+Clear a profile's local token cache and keep its saved settings.
+
+**Usage**:
+
+```console
+$ fileroute auth logout [OPTIONS]
+```
+
+**Options**:
+
+* `--profile TEXT`: Saved profile to log out.  [required]
 * `--config PATH`: Profile configuration file.
 * `--help`: Show this message and exit.
 

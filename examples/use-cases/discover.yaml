@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/fileroute-catalog.schema.json
+profile: fileroute-catalog
+catalogs:
+  specifications:
+    path: data/specifications
+    sources:
+      specification_library:
+        uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/Specs
+        resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
+        authProfile: sharepoint-reader
+  definitions:
+    path: data/definitions
+    sources:
+      definition_prefix:
+        uri: s3://example-survey-source/definitions/
+        resourcePathTemplate: "{environment}/{survey_id}/definition_v{revision:d}.json"
+        authProfile: s3-reader
+  drive_references:
+    path: data/references
+    sources:
+      reference_folder:
+        uri: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
+        resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
+        authProfile: drive-reader

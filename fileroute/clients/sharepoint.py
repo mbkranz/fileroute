@@ -1,9 +1,10 @@
 from __future__ import annotations
 from fileroute.models import Location, ServiceType
-from fileroute.resolution import ResolvedLocation, relative_path
+from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
 import json
 import mimetypes
+import re
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -73,9 +74,16 @@ class SharepointClient(BaseClient):
         else:
             raise ValueError("SharepointClient requires either auth or access_token.")
 
+        self._auth = auth
         self.auth_header = {"Authorization": f"Bearer {self.access_token}"}
-        self.session = session or requests.Session()
+        self._owns_session = session is None
+        self.session = requests.Session() if session is None else session
         self.timeout = timeout
+
+    def close(self) -> None:
+        """Close an internally created session; leave injected sessions open."""
+        if self._owns_session:
+            self.session.close()
 
     @classmethod
     def build_default(cls) -> "SharepointClient":
@@ -105,9 +113,14 @@ class SharepointClient(BaseClient):
         config.to_auth()
 
     def _request(
-        self, method: str, url: str, *,
+        self,
+        method: str,
+        url: str,
+        *,
         error_cls: type[GraphApiError] = GraphApiDriveError,
-        authenticated: bool = True, retry: bool = False, **kwargs: Any,
+        authenticated: bool = True,
+        retry: bool = False,
+        **kwargs: Any,
     ) -> requests.Response:
         """Translate transport errors; replay only explicitly safe operations.
 
@@ -115,12 +128,16 @@ class SharepointClient(BaseClient):
         Folder-creation POSTs are never replayed on ambiguous failures.
         """
         headers = kwargs.pop("headers", {})
-        if authenticated:
-            headers = {**self.auth_header, **headers}
         for attempt in range(4):
+            request_headers = headers
+            if authenticated:
+                if self._auth is not None:
+                    self.access_token = self._auth.get_access_token()
+                    self.auth_header["Authorization"] = f"Bearer {self.access_token}"
+                request_headers = {**self.auth_header, **headers}
             try:
                 response = self.session.request(
-                    method, url, headers=headers, timeout=self.timeout, **kwargs
+                    method, url, headers=request_headers, timeout=self.timeout, **kwargs
                 )
             except requests.RequestException as exc:
                 error = error_cls(f"Request error when calling {url}: {exc}")
@@ -137,7 +154,8 @@ class SharepointClient(BaseClient):
             error = error_cls(
                 f"Microsoft Graph request failed: {url}: {response.status_code} "
                 f"{response.reason}: {response.text}",
-                status_code=response.status_code, response_text=response.text,
+                status_code=response.status_code,
+                response_text=response.text,
                 response_json=payload if isinstance(payload, dict) else None,
                 response_headers=dict(response.headers),
             )
@@ -151,13 +169,32 @@ class SharepointClient(BaseClient):
         self, endpoint: str, *, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         response_json = self._request("GET", endpoint, params=params, retry=True).json()
+        if not isinstance(response_json, dict):
+            raise GraphApiDriveError("Invalid Microsoft Graph response")
         current_json = response_json
+        seen_links = {endpoint}
         while "@odata.nextLink" in current_json:
-            current_json = self._request(
-                "GET", current_json["@odata.nextLink"], retry=True
-            ).json()
-            if "value" in response_json and "value" in current_json:
-                response_json["value"].extend(current_json["value"])
+            link = current_json["@odata.nextLink"]
+            if (
+                not isinstance(link, str)
+                or link in seen_links
+                or (
+                    urlparse(link).scheme != "https"
+                    or urlparse(link).netloc != "graph.microsoft.com"
+                )
+            ):
+                raise GraphApiDriveError(
+                    "Invalid or repeated Microsoft Graph continuation link"
+                )
+            seen_links.add(link)
+            current_json = self._request("GET", link, retry=True).json()
+            if (
+                not isinstance(current_json, dict)
+                or not isinstance(current_json.get("value"), list)
+                or not isinstance(response_json.get("value"), list)
+            ):
+                raise GraphApiDriveError("Invalid Microsoft Graph paginated response")
+            response_json["value"].extend(current_json["value"])
         response_json.pop("@odata.nextLink", None)
         return response_json
 
@@ -180,8 +217,10 @@ class SharepointClient(BaseClient):
         data = self._request_json(
             f"https://graph.microsoft.com/v1.0/sites/{site_id}/drives"
         )
-        value = data.get("value", [])
-        if not isinstance(value, list):
+        value = data.get("value")
+        if not isinstance(value, list) or any(
+            not isinstance(item, dict) for item in value
+        ):
             raise GraphApiDriveError(f"Unexpected drives response for site '{site_id}'")
         return value
 
@@ -246,6 +285,7 @@ class SharepointClient(BaseClient):
                 "folder",
                 "file",
                 "parentReference",
+                "remoteItem",
                 "webUrl",
                 "lastModifiedDateTime",
             ]
@@ -279,6 +319,7 @@ class SharepointClient(BaseClient):
                 "parentReference",
                 "webUrl",
                 "lastModifiedDateTime",
+                "remoteItem",
             ]
         select_query = ",".join(fields)
         data = self._request_json(
@@ -321,7 +362,9 @@ class SharepointClient(BaseClient):
             resolved["drive_id"], item_path=resolved["item_path"]
         )
         path = "" if resolved["item_path"] == "/" else resolved["item_path"].strip("/")
-        return SharepointItem._from_api_response(metadata, self, path=path)
+        return SharepointItem._from_api_response(
+            metadata, self, path=path, drive_id=resolved["drive_id"]
+        )
 
     @classmethod
     def recognizes_url(cls, url: str) -> bool:
@@ -332,76 +375,153 @@ class SharepointClient(BaseClient):
         )
 
     @classmethod
-    def parse_location(cls, location: Location) -> ResolvedLocation:
-        parsed = urlparse(location.path)
+    def parse_location(
+        cls, location: Location, *, source: bool = False
+    ) -> ResolvedLocation:
+        """Parse site paths, including Office /:w:/r/ links, without I/O.
+
+        Path-bearing Office links use the same site/library address as direct
+        URLs. Opaque sharing links still require a different resolution mechanism.
+        """
+        path = location.path
+        parsed = urlparse(path or "")
         context: dict[str, str] = {}
         remote_path: str | None = None
-        if cls.recognizes_url(location.path):
-            parts = [unquote(part) for part in parsed.path.split("/") if part]
+        id_only = source and path is None and location.service_id is not None
+        if id_only:
+            pass
+        elif path is None:
+            raise ValueError("SharePoint location requires path or a scoped serviceId")
+        elif cls.recognizes_url(path):
+            parts = [part for part in parsed.path.split("/") if part]
+            if (
+                len(parts) >= 2
+                and re.fullmatch(r":[A-Za-z]:", parts[0])
+                and parts[1] == "r"
+            ):
+                parts = parts[2:]
+            parts = [unquote(part) for part in parts]
             if len(parts) < 2 or parts[0].lower() != "sites":
-                raise ValueError(f"Cannot parse SharePoint site from URL: {location.path}")
+                raise ValueError(
+                    f"Cannot parse SharePoint site from URL: {location.path}"
+                )
             context["site"] = parts[1]
             if len(parts) > 2:
                 context["drive"] = parts[2]
                 remote_path = relative_path("/".join(parts[3:]))
         elif not parsed.scheme:
-            remote_path = relative_path(location.path)
+            remote_path = relative_path(path)
         elif parsed.scheme not in {"http", "https"}:
-            raise ValueError(f"SharePoint requires an HTTP URL or scoped path: {location.path}")
+            raise ValueError(
+                f"SharePoint requires an HTTP URL or scoped path: {location.path}"
+            )
         # Explicitly provided context is also accepted for a relative path.
-        context.update({key: value for key in ("site", "site_id", "drive", "drive_id")
-                        if (value := getattr(location, key)) is not None and key not in context})
-        if not parsed.scheme and not (context.get("site") or context.get("site_id")):
-            raise ValueError(f"SharePoint path requires site or siteId: {location.path}")
+        context.update({
+            key: value
+            for key in ("site", "site_id", "drive", "drive_id")
+            if (value := getattr(location, key)) is not None and key not in context
+        })
+        if not parsed.scheme and not (
+            context.get("site")
+            or context.get("site_id")
+            or (source and context.get("drive_id"))
+        ):
+            raise ValueError(
+                f"SharePoint location requires driveId or site/siteId with drive: {path or location.service_id}"
+            )
         if not parsed.scheme and not (context.get("drive") or context.get("drive_id")):
-            raise ValueError(f"SharePoint path requires drive or driveId: {location.path}")
+            raise ValueError(
+                f"SharePoint path requires drive or driveId: {location.path}"
+            )
         return ResolvedLocation(ServiceType.SHAREPOINT, remote_path, context=context)
 
-    def _location_ids(self, location: Location, *, need_site_id: bool = False) -> tuple[str | None, str]:
-        parsed = urlparse(location.path)
-        if self.recognizes_url(location.path):
-            self.host_url = parsed.hostname or self.host_url
+    def _location_ids(
+        self, location: Location, *, need_site_id: bool = False
+    ) -> tuple[str | None, str]:
         site_id = location.site_id
         if not site_id and location.site and (need_site_id or not location.drive_id):
-            site_id = self.get_site_id(location.site)
+            host_url = self.host_url
+            try:
+                if location.path and self.recognizes_url(location.path):
+                    self.host_url = urlparse(location.path).hostname or host_url
+                site_id = self.get_site_id(location.site)
+            finally:
+                self.host_url = host_url
         drive_id = location.drive_id
         if not drive_id:
             if not site_id:
-                raise ValueError(f"SharePoint location needs site/siteId: {location.path}")
+                raise ValueError(
+                    f"SharePoint location needs site/siteId: {location.path}"
+                )
             if not location.drive:
-                if not self.recognizes_url(location.path):
-                    raise ValueError(f"SharePoint location needs drive/driveId: {location.path}")
+                if not location.path or not self.recognizes_url(location.path):
+                    raise ValueError(
+                        f"SharePoint location needs drive/driveId: {location.path}"
+                    )
                 drive_id = self.get_drive_id(site_id)
             else:
                 drive_id = self.get_drive_id(site_id, drive_name=location.drive)
         return site_id, drive_id
 
-    def get_from_id(self, item_id: str, *, drive_id: str, path: str = "") -> "SharepointItem":
+    def get_from_id(
+        self, item_id: str, *, drive_id: str, path: str = ""
+    ) -> "SharepointItem":
         metadata = self.get_item_metadata(drive_id, item_id=item_id)
-        return SharepointItem._from_api_response(metadata, self, path=path)
+        return SharepointItem._from_api_response(
+            metadata, self, path=path, drive_id=drive_id
+        )
 
     def get_from_location(self, location: Location) -> "SharepointItem":
+        if (
+            location.locate_by is not None
+            or location.uri is not None
+            or (
+                location.remote_path is None
+                and not location.service_id
+                and location.path is not None
+                and (location.drive_id or location.drive)
+                and not urlparse(location.path).scheme
+            )
+        ):
+            address = source_address(location)
+            if address is None or address.service_type != ServiceType.SHAREPOINT:
+                raise ValueError("Expected a SharePoint source")
+            location = address
         if location.service_id:
             _, drive_id = self._location_ids(location)
-            return self.get_from_id(location.service_id, drive_id=drive_id,
-                                    path=location.remote_path or "")
+            return self.get_from_id(
+                location.service_id, drive_id=drive_id, path=location.remote_path or ""
+            )
         if location.drive_id or location.site or location.site_id:
             _, drive_id = self._location_ids(location)
-            metadata = self.get_item_metadata(drive_id, item_path=location.remote_path or "/")
-            return SharepointItem._from_api_response(metadata, self,
-                                                     path=location.remote_path or "")
-        return self.get_from_weburl(location.path)
+            metadata = self.get_item_metadata(
+                drive_id, item_path=location.remote_path or "/"
+            )
+            return SharepointItem._from_api_response(
+                metadata, self, path=location.remote_path or "", drive_id=drive_id
+            )
+        return self.get_from_weburl(location.target_path())
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         site_id, drive_id = self._location_ids(location, need_site_id=True)
-        item = self.get_from_location(location.model_copy(update={"drive_id": drive_id}))
-        context = {key: value for key in ("site", "drive")
-                   if (value := getattr(location, key)) is not None}
+        item = self.get_from_location(
+            location.model_copy(update={"drive_id": drive_id})
+        )
+        context = {
+            key: value
+            for key in ("site", "drive")
+            if (value := getattr(location, key)) is not None
+        }
         if site_id:
             context["site_id"] = site_id
         context["drive_id"] = drive_id
-        return ResolvedLocation(ServiceType.SHAREPOINT, location.remote_path,
-                                item.id, "Directory" if item.is_directory else "File", context)
+        return ResolvedLocation(
+            ServiceType.SHAREPOINT,
+            location.remote_path,
+            item.id,
+            "Directory" if item.is_directory else "File",
+            context,
+        )
 
     def get_from_path(
         self, *, site_name: str, item_path: str = "/", library_name: str | None = None
@@ -418,7 +538,9 @@ class SharepointClient(BaseClient):
         drive_id = self.get_drive_id(site_id, drive_name=normalized_library)
         metadata = self.get_item_metadata(drive_id, item_path=relative_path)
         path = "" if relative_path == "/" else relative_path.strip("/")
-        return SharepointItem._from_api_response(metadata, self, path=path)
+        return SharepointItem._from_api_response(
+            metadata, self, path=path, drive_id=drive_id
+        )
 
     def _resolve_weburl(self, url: str) -> dict[str, str]:
         if not self.recognizes_url(url):
@@ -446,12 +568,16 @@ class SharepointClient(BaseClient):
         """
 
         if download_url:
-            response = self._request("GET", download_url, authenticated=False, retry=True)
+            response = self._request(
+                "GET", download_url, authenticated=False, retry=True
+            )
         elif drive_id and item_id:
             url = f"https://graph.microsoft.com/v1.0/drives/{drive_id}/items/{item_id}/content"
             response = self._request("GET", url, retry=True)
         else:
-            raise GraphApiDriveError("Need drive_id and item_id if not using download_url")
+            raise GraphApiDriveError(
+                "Need drive_id and item_id if not using download_url"
+            )
         return response.content
 
     def _put_file(self, url: str, local_file_path: str | Path) -> dict[str, Any]:
@@ -463,8 +589,7 @@ class SharepointClient(BaseClient):
             try:
                 with local_path.open("rb") as stream:
                     return self._request(
-                        "PUT", url, headers={"Content-Type": content_type},
-                        data=stream,
+                        "PUT", url, headers={"Content-Type": content_type}, data=stream
                     ).json()
             except GraphApiDriveError as exc:
                 if attempt == 3 or not (
@@ -566,8 +691,10 @@ class SharepointClient(BaseClient):
 
         destination = self._resolve_weburl(folder_url)
         return self._upload_to_drive_folder(
-            destination["drive_id"], destination["item_path"].strip("/"),
-            relative, local,
+            destination["drive_id"],
+            destination["item_path"].strip("/"),
+            relative,
+            local,
         )
 
     def upload_to_location(
@@ -576,30 +703,58 @@ class SharepointClient(BaseClient):
         """Upload beneath a verified folder ID or a scoped provider path."""
         _, drive_id = self._location_ids(location)
         return self._upload_to_drive_folder(
-            drive_id, location.remote_path or "", relative_path, local_file_path,
+            drive_id,
+            location.remote_path or "",
+            relative_path,
+            local_file_path,
             folder_id=location.service_id,
         )
 
     def _upload_to_drive_folder(
-        self, drive_id: str, folder_path: str, relative: Path,
-        local: str | Path, *, folder_id: str | None = None,
+        self,
+        drive_id: str,
+        folder_path: str,
+        relative: Path,
+        local: str | Path,
+        *,
+        folder_id: str | None = None,
     ) -> "SharepointItem":
         relative = Path(relative)
         local = Path(local)
         if relative.is_absolute() or ".." in relative.parts or not relative.name:
             raise ValueError(f"Unsafe relative upload path: {relative}")
         if local.stat().st_size > 250_000_000:
-            raise ValueError(f"File exceeds Microsoft Graph's 250 MB PUT limit: {local}")
-        folder = (self.get_item_metadata(drive_id, item_id=folder_id)
-                  if folder_id else self.get_item_metadata(drive_id, item_path=folder_path or "/"))
+            raise ValueError(
+                f"File exceeds Microsoft Graph's 250 MB PUT limit: {local}"
+            )
+        folder = (
+            self.get_item_metadata(drive_id, item_id=folder_id)
+            if folder_id
+            else self.get_item_metadata(drive_id, item_path=folder_path or "/")
+        )
         if "folder" not in folder:
             raise ValueError(f"Publication destination is not a folder: {folder_path}")
+        if folder_id and folder.get("id") != folder_id:
+            raise ValueError(
+                "Verified SharePoint folder ID differs from the selected target"
+            )
 
         parent_id = folder["id"]
         for part in relative.parts[:-1]:
             folder_path = f"{folder_path}/{part}".strip("/")
+
+            def read_child() -> dict[str, Any]:
+                if folder_id:
+                    # Stable target IDs survive folder renames and moves. Do
+                    # not return to the old root-relative spelling after lookup.
+                    return self._request_json(
+                        f"https://graph.microsoft.com/v1.0/drives/{drive_id}"
+                        f"/items/{parent_id}:/{quote(part, safe='')}"
+                    )
+                return self.get_item_metadata(drive_id, item_path=folder_path)
+
             try:
-                child = self.get_item_metadata(drive_id, item_path=folder_path)
+                child = read_child()
             except GraphApiDriveError as exc:
                 if exc.status_code != 404:
                     raise
@@ -617,20 +772,34 @@ class SharepointClient(BaseClient):
                 except GraphApiDriveError as error:
                     if error.status_code != HTTPStatus.CONFLICT:
                         raise
-                    child = self.get_item_metadata(drive_id, item_path=folder_path)
+                    child = read_child()
                 else:
                     child = response.json()
             if "folder" not in child:
                 raise ValueError(f"Upload path is occupied by a file: {folder_path}")
+            if folder_id and (
+                not isinstance(child.get("id"), str)
+                or not child["id"]
+                or child.get("name") != part
+                or child.get("parentReference", {}).get("id", parent_id) != parent_id
+            ):
+                raise ValueError(f"Invalid SharePoint child folder metadata: {part!r}")
             parent_id = child["id"]
 
         remote_path = f"{folder_path}/{relative.name}".strip("/")
+        destination = (
+            f"items/{parent_id}:/{quote(relative.name, safe='')}"
+            if folder_id
+            else f"root:/{quote(remote_path, safe='/')}"
+        )
         payload = self._put_file(
             f"https://graph.microsoft.com/v1.0/drives/{drive_id}"
-            f"/root:/{quote(remote_path, safe='/')}:/content",
+            f"/{destination}:/content",
             local,
         )
-        return SharepointItem._from_api_response(payload, self, path=remote_path)
+        return SharepointItem._from_api_response(
+            payload, self, path=None if folder_id else remote_path, drive_id=drive_id
+        )
 
 
 __all__ = ["SharepointClient", "SharepointItem"]
@@ -658,7 +827,7 @@ class SharepointItem(ServiceItem):
         self._source_url = source_url
         self._parent_id = parent_id
         self._is_folder = is_folder
-        self._drive_id = self._api_payload.get("parentReference", {}).get("driveId")
+        self._drive_id = (self._api_payload.get("parentReference") or {}).get("driveId")
 
     def move(self, new_parent_id: str) -> "SharepointItem":
         raise NotImplementedError("Moving SharePoint items is not implemented")
@@ -671,9 +840,10 @@ class SharepointItem(ServiceItem):
         current_rel_path: str = "",
         *,
         path: str | None = None,
+        drive_id: str | None = None,
     ) -> "SharepointItem":
         is_folder = "folder" in api_payload
-        parent_id = api_payload.get("parentReference", {}).get("id")
+        parent_id = (api_payload.get("parentReference") or {}).get("id")
 
         if path is None:
             relative_path = str(api_payload.get("relative_path", "")).strip()
@@ -681,7 +851,7 @@ class SharepointItem(ServiceItem):
             if current_rel_path:
                 path = f"{current_rel_path}/{path}".strip("/")
 
-        return cls(
+        item = cls(
             client=client,
             api_payload=api_payload,
             id=api_payload.get("id"),
@@ -691,6 +861,12 @@ class SharepointItem(ServiceItem):
             parent_id=parent_id,
             is_folder=is_folder,
         )
+        if drive_id and item._drive_id and drive_id != item._drive_id:
+            raise GraphApiDriveError(
+                f"Conflicting SharePoint drive ID for item {item.id!r}"
+            )
+        item._drive_id = item._drive_id or drive_id
+        return item
 
     @property
     def id(self) -> str:
@@ -711,6 +887,37 @@ class SharepointItem(ServiceItem):
     @property
     def source_url(self) -> str:
         return self._source_url or ""
+
+    def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
+        parent = self._api_payload.get("parentReference") or {}
+        context = {
+            key: value
+            for key, value in (
+                ("drive_id", self._drive_id),
+                ("site_id", parent.get("siteId")),
+            )
+            if isinstance(value, str) and value
+        }
+        parent_path = parent.get("path")
+        path = None
+        if isinstance(parent_path, str) and self._drive_id and self.name:
+            match = re.fullmatch(r"/(?:drive|drives/([^/]+))/root:(/.*)?", parent_path)
+            if match and (match[1] is None or unquote(match[1]) == self._drive_id):
+                names = [unquote(part) for part in (match[2] or "").split("/") if part]
+                names.append(self.name)
+                if all(
+                    part not in {".", ".."} and "/" not in part and "\\" not in part
+                    for part in names
+                ):
+                    path = "/".join(names)
+        return ResolvedLocation(
+            self.service_type,
+            path,
+            self.id,
+            "Directory" if self.is_directory else "File",
+            context,
+            self.source_url or None,
+        )
 
     @property
     def is_directory(self) -> bool:
@@ -733,7 +940,12 @@ class SharepointItem(ServiceItem):
 
         child_items = [
             SharepointItem._from_api_response(
-                child_payload, client=self.client, current_rel_path=self.path
+                child_payload,
+                client=self.client,
+                current_rel_path=self.path,
+                drive_id=self._drive_id
+                if not child_payload.get("remoteItem")
+                else None,
             )
             for child_payload in contents
         ]

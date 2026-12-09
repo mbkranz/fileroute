@@ -65,7 +65,8 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - path: s3://example-reports/report.csv
+      archived_report:
+        uri: s3://example-reports/report.csv
         authProfile: archive-reader
 ```
 
@@ -85,6 +86,11 @@ each of the six supported provider/mode combinations. Use canonical provider
 values `SharePoint`, `GoogleDrive`, and `S3` in schema-guided authoring; the
 runtime also accepts its documented provider aliases. Defaults in a schema are
 suggestions; schema validation does not insert them into your file.
+
+Catalog validation flags unknown fields and old source or target arrays. Add
+locations under registered keys such as `sources.archived_report` and put custom properties
+in `meta`. After upgrading a descriptor, point your editor at the schema for
+the same Fileroute version. See the [migration guide](descriptors.md#migrate-the-old-format).
 
 ## JSON completion and validation
 
@@ -119,12 +125,24 @@ See [VS Code JSON schema settings](https://code.visualstudio.com/docs/languages/
 
 ## What editor validation covers
 
+Use a Fileroute release and catalog schema that support source
+`resourcePathTemplate` together. The editor describes the field on Locations.
+Discovery validates its placement on a Catalog source and the relative
+template during planning.
+
 The catalog schema checks nested shapes, required paths, registered-name
 patterns, provider spellings, and authentication-profile name syntax. The
 profile schema checks supported modes, required settings, and incompatible
 provider/mode fields. Use it to catch missing service-account file references,
 app-only secret references, and misplaced provider options before running a
 command.
+
+Descriptors do not execute processing. Catalog `pipelines` and location
+`afterPull`/`beforePush` declarations (including snake_case hook spellings) are
+rejected in both runtime validation and the generated schema. Put literal values
+such as `steps`, `params`, `type`, and `kwargs` inside `meta`. Pull/push infer the built-in DOCX/Markdown pair
+from endpoint formats; location `format` hints support opaque URLs and folder
+targets. Use ordinary Python for custom processing; see [DOCX and Markdown reviews](processing.md).
 
 Private profile names cannot be enumerated by a public static schema, and a
 credential reference in a schema does not prove the file exists or the account

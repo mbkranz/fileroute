@@ -91,7 +91,7 @@ links. Local paths and S3 URIs remain copyable text. Reports do not read or embe
 file contents, check existence/permissions, or authenticate.
 
 Relationships identify the catalog that declared inherited targets. Unmarked
-target relationships are explicitly declared. `targets: []` continues to disable
+target relationships are explicitly declared. `targets: {}` continues to disable
 publication, so no target edges are added for that artifact.
 
 ### Node identity

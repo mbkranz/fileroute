@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Optional
 
 import typer
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from fileroute.commands.toolkit import (
     DESCRIPTOR_DEFAULT_HELP,
@@ -15,7 +19,7 @@ from fileroute.commands.toolkit import (
     parse_field_args,
     prepare_descriptor_path,
 )
-from fileroute.exceptions import GoogleApiError, GraphApiError
+from fileroute.exceptions import GoogleApiError, GoogleRefreshError, GraphApiError
 from fileroute.commands.config import active_descriptor, set_active_descriptor
 from fileroute.descriptor import (
     load,
@@ -33,7 +37,22 @@ from fileroute.models import (
     Resource,
     normalize_entity_type,
     Location,
+    _URI_PATTERN,
 )
+
+
+def _check_discovery_output(catalog: Catalog, output: Path, root: Path) -> None:
+    """Keep a saved inventory separate from every intended artifact path."""
+    destination = output.resolve()
+    for row in walk(catalog):
+        if isinstance(row.model, Resource):
+            artifact = (root / row.model.path).resolve()
+            if destination.is_relative_to(artifact) or artifact.is_relative_to(
+                destination
+            ):
+                raise ValueError(
+                    f"Discovery output overlaps a pull destination: {artifact}"
+                )
 
 
 def _add_resource_to_descriptor(
@@ -45,6 +64,11 @@ def _add_resource_to_descriptor(
     parent: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    if "to" in kwargs:
+        raise ValueError(
+            "--to/to conversion is not supported; set a Markdown resource path "
+            "and a DOCX source/target for automatic pull/push conversion"
+        )
     descriptor_path = Path(descriptor)
     entity_name = name.strip()
     if not entity_name:
@@ -66,9 +90,15 @@ def _add_resource_to_descriptor(
         raise ValueError(f"Entity '{entity_name}' already exists in the descriptor")
 
     if "source" in kwargs:
-        kwargs.setdefault("sources", [{"path": kwargs.pop("source")}])
+        source = kwargs.pop("source")
+        field = (
+            "uri"
+            if isinstance(source, str) and re.match(_URI_PATTERN, source)
+            else "path"
+        )
+        kwargs.setdefault("sources", {"source": {field: source}})
     if "target" in kwargs:
-        kwargs.setdefault("targets", [{"path": kwargs.pop("target")}])
+        kwargs.setdefault("targets", {"target": {"path": kwargs.pop("target")}})
     from fileroute.models import validate_name
 
     validate_name(entity_name)
@@ -78,7 +108,6 @@ def _add_resource_to_descriptor(
     else:
         entry = Resource.model_validate(kwargs)
         parent_catalog.resources[entity_name] = entry
-
     descriptor_path.parent.mkdir(parents=True, exist_ok=True)
     save(document, descriptor_path)
     return entry.model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -105,6 +134,12 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--profile",
             help="Authentication profile default; each target's authProfile takes precedence.",
         ),
+        run_dir: Optional[Path] = typer.Option(
+            None, "--run-dir", help="Retain publication receipts here."
+        ),
+        format: OutputFormat = typer.Option(
+            OutputFormat.TEXT, "--format", help="Print progress or JSON receipts."
+        ),
     ) -> None:
         """Publish artifact paths to targets; create or replace files."""
         from fileroute.transfer import plan_push, push
@@ -113,15 +148,30 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             files = plan_push(prepare_descriptor_path(descriptor), selector=select)
             for file in files:
                 target = file.destination
+                conversion = f" ({file.conversion})" if file.conversion else ""
                 typer.echo(
-                    f"{'Would upload' if dry_run else 'Uploading'} {file.local} -> {target}"
+                    f"{'Would upload' if dry_run else 'Uploading'} {file.local} -> {target}{conversion}",
+                    err=format == OutputFormat.JSON,
                 )
             if not dry_run:
-                if profile is None:
-                    push(files)
-                else:
-                    push(files, profile=profile)
-        except (OSError, ValueError, NotImplementedError, GraphApiError) as exc:
+                options = {}
+                if profile is not None:
+                    options["profile"] = profile
+                if run_dir is not None:
+                    options["run_dir"] = run_dir
+                receipts = push(files, **options)
+                if format == OutputFormat.JSON:
+                    echo_json(
+                        json.loads(
+                            json.dumps(
+                                [asdict(row) for row in receipts or ()], default=str
+                            )
+                        )
+                    )
+        except (
+            OSError, ValueError, NotImplementedError, GraphApiError,
+            BotoCoreError, ClientError, S3UploadFailedError,
+        ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
 
@@ -141,6 +191,14 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--profile",
             help="Authentication profile default; each source's authProfile takes precedence.",
         ),
+        run_dir: Optional[Path] = typer.Option(
+            None,
+            "--run-dir",
+            help="Retain acquired originals and transfer receipts here.",
+        ),
+        format: OutputFormat = typer.Option(
+            OutputFormat.TEXT, "--format", help="Print progress or JSON receipts."
+        ),
     ) -> None:
         """Materialize a single remote source into each artifact's path."""
         from fileroute.transfer import plan_pull, pull
@@ -148,20 +206,144 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         try:
             entries = plan_pull(prepare_descriptor_path(descriptor), selector=select)
             for entry in entries:
+                conversion = f" ({entry.conversion})" if entry.conversion else ""
                 typer.echo(
-                    f"{'Would download' if dry_run else 'Downloading'} {entry.remote} -> {entry.local}"
+                    f"{'Would download' if dry_run else 'Downloading'} {entry.remote} -> {entry.local}{conversion}",
+                    err=format == OutputFormat.JSON,
                 )
             if not dry_run:
-                if profile is None:
-                    pull(entries)
-                else:
-                    pull(entries, profile=profile)
+                options = {}
+                if profile is not None:
+                    options["profile"] = profile
+                if run_dir is not None:
+                    options["run_dir"] = run_dir
+                receipts = pull(entries, **options)
+                if format == OutputFormat.JSON:
+                    echo_json(
+                        json.loads(
+                            json.dumps(
+                                [asdict(row) for row in receipts or ()], default=str
+                            )
+                        )
+                    )
         except (
             OSError,
             ValueError,
             NotImplementedError,
             GoogleApiError,
+            GoogleRefreshError,
             GraphApiError,
+            BotoCoreError,
+            ClientError,
+        ) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+
+    @app.command("discover")
+    def discover_command(
+        descriptor: Optional[Path] = typer.Argument(None, help=DESCRIPTOR_DEFAULT_HELP),
+        select: Optional[str] = typer.Option(
+            None, "--select", help="Catalog name or exact selector."
+        ),
+        profile: Optional[str] = typer.Option(
+            None,
+            "--profile",
+            help="Default auth profile. Source authProfile takes precedence.",
+        ),
+        format: OutputFormat = typer.Option(
+            OutputFormat.TEXT,
+            "--format",
+            help="Print matches or a concrete JSON catalog.",
+        ),
+        output: Optional[Path] = typer.Option(
+            None, "--output", help="Save the concrete catalog as YAML or JSON."
+        ),
+        dry_run: bool = typer.Option(
+            False, "--dry-run", help="Show the scope offline using text output."
+        ),
+        write: bool = typer.Option(
+            False,
+            "--write",
+            help="Apply a complete discovery proposal to its owning catalogs.",
+        ),
+    ) -> None:
+        """Find remote files and build a catalog; does not download file contents."""
+        from fileroute.discovery import (
+            _collect_discovery,
+            _prepare_discovery,
+            discover_report,
+        )
+
+        try:
+            if dry_run and (output is not None or write or format != OutputFormat.TEXT):
+                raise ValueError(
+                    "--dry-run requires text output and accepts no --output or --write"
+                )
+            if write and output is not None:
+                raise ValueError("Use either --write or --output")
+            root = Path.cwd()
+            descriptor_path = prepare_descriptor_path(descriptor)
+            sources = _prepare_discovery(descriptor_path, root, select, output=output)
+            if dry_run:
+                for source in sources:
+                    typer.echo(
+                        f"{source.name or 'root'}: {source.location.source_locator()[1]} "
+                        f"with {source.location.resource_path_template!r} -> {source.local}"
+                    )
+                return
+            if output is None:
+                report = discover_report(
+                    descriptor_path, root=root, selector=select, profile=profile
+                )
+                if not report.complete:
+                    if format == OutputFormat.JSON:
+                        echo_json(report.as_dict())
+                    else:
+                        for observation in report.observations:
+                            typer.echo(
+                                f"{observation.resource}: {', '.join(observation.statuses)}"
+                            )
+                    raise ValueError(
+                        "Discovery incomplete; no catalogs written: "
+                        + "; ".join(report.errors)
+                    )
+                if write:
+                    for filename, document in report.writes.items():
+                        save(document, filename)
+                if format == OutputFormat.JSON:
+                    echo_json(report.as_dict())
+                else:
+                    for observation in report.observations:
+                        typer.echo(
+                            f"{observation.resource}: {', '.join(observation.statuses)} {observation.local_path or ''}"
+                        )
+                return
+            result = _collect_discovery(sources, root, profile)
+            resources = [
+                row.model for row in walk(result) if isinstance(row.model, Resource)
+            ]
+            if output is not None:
+                _check_discovery_output(result, output, root)
+                save(result, output)
+            if format == OutputFormat.JSON:
+                echo_json(
+                    result.model_dump(mode="json", by_alias=True, exclude_unset=True)
+                )
+            else:
+                for resource in resources:
+                    captures = json.dumps(
+                        resource.path_properties, default=str, ensure_ascii=False
+                    )
+                    typer.echo(f"{resource.path} {captures}")
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            GoogleApiError,
+            GraphApiError,
+            GoogleRefreshError,
+            BotoCoreError,
+            ClientError,
         ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -188,7 +370,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             help="Authentication profile default for --online; location authProfile takes precedence.",
         ),
     ) -> None:
-        """Resolve locators offline by default; --online verifies IDs and types."""
+        """Preview locators offline; --online refreshes verified provider metadata."""
         try:
             path = prepare_descriptor_path(descriptor)
             if select is not None:
@@ -206,13 +388,21 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 echo_json(
                     catalog.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 )
-        except (OSError, ValueError, GoogleApiError, GraphApiError) as exc:
+        except (
+            OSError,
+            ValueError,
+            GoogleApiError,
+            GoogleRefreshError,
+            GraphApiError,
+            BotoCoreError,
+            ClientError,
+        ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
 
     @app.command(
         "migrate",
-        help="Convert named-list descriptors and $ref links to the keyed format.",
+        help="Convert legacy location lists, custom metadata, source locators, and links.",
     )
     def migrate_command(
         descriptor: Path = typer.Argument(..., help="Legacy descriptor to read."),
@@ -282,6 +472,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             'fileroute update --title "Hello" --description "hello"',
             'fileroute update --name file1 --title "Hello" --description "hello"',
             "fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'",
+            "fileroute update --select /resources/guide/sources/source --locate-by serviceId",
         ),
     )
     def update_command(
@@ -337,12 +528,16 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 "entityType": "entity_type",
                 "service-id": "service_id",
                 "serviceId": "service_id",
+                "locate-by": "locate_by",
+                "locateBy": "locate_by",
                 "remote-path": "remote_path",
                 "remotePath": "remote_path",
                 "site-id": "site_id",
                 "siteId": "site_id",
                 "drive-id": "drive_id",
                 "driveId": "drive_id",
+                "root-id": "root_id",
+                "rootId": "root_id",
             }.get(property_name, property_name)
             value = raw_value
             if property_path == "service_type":
@@ -360,21 +555,30 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     raise typer.BadParameter(
                         "--service-type requires exactly one source for this entity."
                     )
-                field_target = sources[0]
+                (field_target,) = sources.values()
             if property_path in {
                 "service_type",
                 "auth_profile",
                 "service_id",
+                "uri",
+                "locate_by",
                 "remote_path",
                 "site",
                 "site_id",
                 "drive",
                 "drive_id",
+                "root_id",
                 "bucket",
             } and not isinstance(field_target, Location):
                 raise typer.BadParameter(
                     f"--{property_name} requires a source or target location; "
-                    "select it with --select '$.resources.guide.sources[0]'"
+                    "select it with --select '$.resources.guide.sources.source'"
+                )
+            if property_path not in type(field_target).model_fields:
+                if property_path in {"basepath", "basePath"}:
+                    raise typer.BadParameter("Use --path for the catalog directory")
+                raise typer.BadParameter(
+                    f"Unknown descriptor field --{property_name}; use --meta with a JSON object for custom metadata"
                 )
             if getattr(field_target, property_path, None) != value:
                 setattr(field_target, property_path, value)
@@ -386,9 +590,12 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             typer.echo("No changes needed.")
             return
 
-        document = Catalog.model_validate(
-            document.model_dump(by_alias=True, exclude_unset=True, warnings=False)
-        )
+        try:
+            document = Catalog.model_validate(
+                document.model_dump(by_alias=True, exclude_unset=True, warnings=False)
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
         if dry_run:
             for change in changed_properties:
                 typer.echo(f"Would update {target_label}: {change}")
@@ -450,11 +657,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             model = load(descriptor_path, resolve_references=True)
             references = list(walk(model))
             location_rows = [
-                (f"{row.json_pointer}/{field_name}/{index}", location)
+                (f"{row.json_pointer}/{field_name}/{key}", location)
                 for row in walk(model, include_self=True)
                 if not isinstance(row.model, CatalogLink)
                 for field_name in ("sources", "targets")
-                for index, location in enumerate(getattr(row.model, field_name) or [])
+                for key, location in (getattr(row.model, field_name) or {}).items()
             ]
             if select is not None and select != "$":
                 selected = find(model, select)
@@ -522,7 +729,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             location.service_type.value
                             for field in ("sources", "targets")
                             for location in (
-                                getattr(reference.model, field, None) or []
+                                (getattr(reference.model, field, None) or {}).values()
                             )
                             if location.service_type is not None
                         }),
@@ -549,9 +756,18 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from rich.tree import Tree
 
         root = Tree(descriptor_path.name)
+
+        def display_locator(pointer: str, location: Location) -> str:
+            if pointer.rsplit("/", 2)[-2] == "sources":
+                field, value = location.source_locator()
+                return f"{field}={value}"
+            return location.target_path()
+
         if not references:
             for pointer, location in location_rows:
-                root.add(f"{location.path} [dim]{_pointer_json_path(pointer)}[/dim]")
+                root.add(
+                    f"{display_locator(pointer, location)} [dim]{_pointer_json_path(pointer)}[/dim]"
+                )
         nodes: dict[str, Any] = {}
         for reference in references:
             item = reference.model
@@ -573,15 +789,15 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             if resource_path:
                 details.append(f"path={resource_path}")
             for field in ("sources", "targets"):
-                for index, location in enumerate(getattr(item, field, None) or []):
-                    pointer = f"{reference.json_pointer}/{field}/{index}"
+                for key, location in (getattr(item, field, None) or {}).items():
+                    pointer = f"{reference.json_pointer}/{field}/{key}"
                     details.append(
-                        f"{field}={location.path} ({_pointer_json_path(pointer)})"
+                        f"{field}={display_locator(pointer, location)} ({_pointer_json_path(pointer)})"
                     )
             services = sorted({
                 location.service_type.value
                 for field in ("sources", "targets")
-                for location in (getattr(item, field, None) or [])
+                for location in (getattr(item, field, None) or {}).values()
                 if location.service_type is not None
             })
             if services:

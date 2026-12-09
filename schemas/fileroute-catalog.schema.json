@@ -2,72 +2,8 @@
   "$comment": "MIT licensed; see the fileroute LICENSE. Operational validation still requires fileroute.",
   "$defs": {
     "Catalog": {
-      "additionalProperties": true,
-      "description": "Keyed resources and catalogs; paths retain transfer-root semantics.\n\nMap keys are registered names. Links are recognized before union validation\nso an extensible inline Catalog cannot absorb a malformed descriptor link.",
-      "not": {
-        "anyOf": [
-          {
-            "required": [
-              "name"
-            ]
-          },
-          {
-            "required": [
-              "$ref"
-            ]
-          },
-          {
-            "required": [
-              "descriptor"
-            ]
-          },
-          {
-            "required": [
-              "_cache"
-            ]
-          },
-          {
-            "required": [
-              "cache"
-            ]
-          },
-          {
-            "required": [
-              "accessURL"
-            ]
-          },
-          {
-            "required": [
-              "accessUrl"
-            ]
-          },
-          {
-            "required": [
-              "packages"
-            ]
-          },
-          {
-            "required": [
-              "serviceType"
-            ]
-          },
-          {
-            "required": [
-              "serviceId"
-            ]
-          },
-          {
-            "required": [
-              "syncTarget"
-            ]
-          },
-          {
-            "required": [
-              "$schema"
-            ]
-          }
-        ]
-      },
+      "additionalProperties": false,
+      "description": "Keyed resources and catalogs; paths retain transfer-root semantics.\n\nMap keys are registered names. A linked catalog has its own descriptor file.",
       "properties": {
         "catalogs": {
           "additionalProperties": {
@@ -89,7 +25,7 @@
             }
           ],
           "propertyNames": {
-            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
           "title": "Catalogs",
           "type": "object"
@@ -127,6 +63,14 @@
             "Container"
           ],
           "title": "Entitytype"
+        },
+        "meta": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Custom JSON metadata. Fileroute does not use it for operations.",
+          "title": "Meta",
+          "type": "object"
         },
         "path": {
           "anyOf": [
@@ -200,50 +144,237 @@
             }
           ],
           "propertyNames": {
-            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
           "title": "Resources",
           "type": "object"
         },
         "sources": {
-          "description": "Upstream inputs or provenance. Pull requires exactly one remote source per selected artifact; sources never select publication destinations.",
-          "examples": [
-            [
+          "additionalProperties": {
+            "$ref": "#/$defs/Location",
+            "if": {
+              "properties": {
+                "rootId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "rootId"
+              ]
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "remotePath"
+                  ]
+                },
+                {
+                  "required": [
+                    "remote_path"
+                  ]
+                }
+              ]
+            },
+            "oneOf": [
               {
-                "authProfile": "archive-reader",
-                "path": "s3://example-reports/monthly/report.csv"
+                "if": {
+                  "properties": {
+                    "serviceId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "serviceId"
+                  ]
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "uri": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uri"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "serviceId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "serviceId"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "locateBy": {
+                    "type": "null"
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "serviceType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "serviceType"
+                  ]
+                }
+              },
+              {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "path"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "uri"
+                      },
+                      "uri": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uri"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "serviceId"
+                      },
+                      "serviceId": {
+                        "type": "string"
+                      },
+                      "serviceType": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "serviceId",
+                      "serviceType"
+                    ]
+                  }
+                ],
+                "required": [
+                  "locateBy"
+                ]
               }
-            ]
+            ],
+            "properties": {
+              "path": {
+                "not": {
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                  "type": "string"
+                }
+              },
+              "serviceId": {
+                "anyOf": [
+                  {
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "then": {
+              "properties": {
+                "serviceType": {
+                  "enum": [
+                    "GoogleDrive",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
+          "examples": [
+            {
+              "archived_report": {
+                "authProfile": "archive-reader",
+                "uri": "s3://example-reports/monthly/report.csv"
+              }
+            }
           ],
-          "items": {
-            "$ref": "#/$defs/Location"
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
           "title": "Sources",
-          "type": "array"
+          "type": "object"
         },
         "targets": {
           "anyOf": [
             {
-              "items": {
-                "$ref": "#/$defs/Location"
+              "additionalProperties": {
+                "$ref": "#/$defs/Location",
+                "properties": {
+                  "locateBy": {
+                    "type": "null"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "rootId": {
+                    "type": "null"
+                  },
+                  "uri": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
               },
-              "type": "array"
+              "type": "object"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Publication destinations. Omitted or null inherits the nearest catalog's targets; an empty list opts out. Explicit child targets replace inherited targets.",
+          "description": "Publication destinations keyed by registered names. Omitted or null inherits the nearest catalog's targets; an empty mapping opts out. Explicit child targets replace inherited targets.",
           "examples": [
-            [],
-            [
-              {
+            {},
+            {
+              "partner_dropoff": {
                 "authProfile": "partner-writer",
                 "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
               }
-            ]
+            }
           ],
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+          },
           "title": "Targets"
         },
         "title": {
@@ -278,6 +409,14 @@
           "minLength": 1,
           "title": "Descriptor",
           "type": "string"
+        },
+        "meta": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Custom JSON metadata. Fileroute does not use it for operations.",
+          "title": "Meta",
+          "type": "object"
         }
       },
       "required": [
@@ -286,23 +425,10 @@
       "title": "Local catalog link",
       "type": "object"
     },
+    "JsonValue": {},
     "Location": {
-      "additionalProperties": true,
-      "description": "Upstream input or downstream destination, with optional provider metadata.\n\n``path`` may be a local provenance file or remote URL. ``serviceType`` uses\nOpenMetadata's drive service vocabulary; it is resolved only for transfers.",
-      "not": {
-        "anyOf": [
-          {
-            "required": [
-              "descriptor"
-            ]
-          },
-          {
-            "required": [
-              "$ref"
-            ]
-          }
-        ]
-      },
+      "additionalProperties": false,
+      "description": "Upstream input or downstream destination, with optional provider metadata.\n\nSources distinguish paths from provider URIs. Targets retain their historic\n``path`` and ``remotePath`` fields. Catalog validation enforces these roles.",
       "properties": {
         "authProfile": {
           "anyOf": [
@@ -339,6 +465,18 @@
             "example-reports"
           ],
           "title": "Bucket"
+        },
+        "discovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_DiscoveryMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Provider observations written by discovery for reconciliation."
         },
         "drive": {
           "anyOf": [
@@ -388,15 +526,77 @@
           ],
           "title": "Entitytype"
         },
-        "path": {
-          "description": "Authored remote URL or provider-scoped path. A source may also be a local provenance path; pull requires a supported remote source.",
+        "format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional file format hint, such as docx or md, when a remote URL has no filename. Pull/push infer the built-in DOCX/Markdown conversion from endpoint formats; folder targets use this as the desired child file format.",
           "examples": [
-            "s3://example-reports/monthly/report.csv",
+            "docx",
+            "md"
+          ],
+          "title": "Format"
+        },
+        "locateBy": {
+          "anyOf": [
+            {
+              "enum": [
+                "path",
+                "uri",
+                "serviceId"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Select the authoritative source locator. Required when multiple locator fields are present.",
+          "examples": [
+            "path",
+            "uri",
+            "serviceId"
+          ],
+          "title": "Locateby"
+        },
+        "matchPathSegments": {
+          "default": false,
+          "description": "Require remote paths to have the same number of segments as the source template.",
+          "title": "Matchpathsegments",
+          "type": "boolean"
+        },
+        "meta": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Custom JSON metadata. Fileroute does not use it for operations.",
+          "title": "Meta",
+          "type": "object"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Provider-scoped source path or local provenance. For targets this is required and may also be a remote URL.",
+          "examples": [
+            "monthly/report.csv",
             "docs/report.qmd"
           ],
-          "minLength": 1,
-          "title": "Path",
-          "type": "string"
+          "title": "Path"
         },
         "remotePath": {
           "anyOf": [
@@ -408,11 +608,45 @@
             }
           ],
           "default": null,
-          "description": "Supplemental path within the remote namespace. Resolution may derive it without changing the authored path; parent traversal is not allowed.",
+          "description": "Target-only resolved path within the remote namespace.",
           "examples": [
             "monthly/report.csv"
           ],
           "title": "Remotepath"
+        },
+        "resourcePathTemplate": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Full-match parse template relative to this source's remote directory or prefix. Use on a Catalog source with discover.",
+          "examples": [
+            "{environment}/{survey_id}/definition_v{revision:d}.json"
+          ],
+          "title": "Resourcepathtemplate"
+        },
+        "rootId": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Google Drive folder ID. A source located by path uses this folder as its root.",
+          "examples": [
+            "FOLDER_ID"
+          ],
+          "title": "Rootid"
         },
         "serviceId": {
           "anyOf": [
@@ -424,7 +658,7 @@
             }
           ],
           "default": null,
-          "description": "Provider item identifier, preferred over path lookup when present. Online resolution can populate it; S3 uses bucket:key.",
+          "description": "Provider item identifier; S3 uses bucket:key. Authoritative on a source when it is the sole locator or locateBy selects it.",
           "examples": [
             "example-reports:monthly/report.csv"
           ],
@@ -475,76 +709,31 @@
           "default": null,
           "description": "Resolved Microsoft Graph site identifier. Avoids repeating site-name lookup.",
           "title": "Siteid"
+        },
+        "uri": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\\s]+",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Provider locator or external provenance link. Use only on sources.",
+          "examples": [
+            "s3://example-reports/monthly/report.csv"
+          ],
+          "title": "Uri"
         }
       },
-      "required": [
-        "path"
-      ],
       "title": "Source or target location",
       "type": "object"
     },
     "Resource": {
-      "additionalProperties": true,
+      "additionalProperties": false,
       "description": "A materialized artifact and its provenance/publication locations.",
-      "not": {
-        "anyOf": [
-          {
-            "required": [
-              "name"
-            ]
-          },
-          {
-            "required": [
-              "$ref"
-            ]
-          },
-          {
-            "required": [
-              "descriptor"
-            ]
-          },
-          {
-            "required": [
-              "_cache"
-            ]
-          },
-          {
-            "required": [
-              "cache"
-            ]
-          },
-          {
-            "required": [
-              "accessURL"
-            ]
-          },
-          {
-            "required": [
-              "accessUrl"
-            ]
-          },
-          {
-            "required": [
-              "packages"
-            ]
-          },
-          {
-            "required": [
-              "serviceType"
-            ]
-          },
-          {
-            "required": [
-              "serviceId"
-            ]
-          },
-          {
-            "required": [
-              "syncTarget"
-            ]
-          }
-        ]
-      },
       "properties": {
         "description": {
           "anyOf": [
@@ -590,13 +779,21 @@
             }
           ],
           "default": null,
-          "description": "Optional file format metadata; this does not convert or transform the artifact.",
+          "description": "Optional file format metadata. DOCX/Markdown transfers infer conversion from file paths and location format hints; other formats are transferred unchanged.",
           "examples": [
             "csv",
             "parquet",
             "pdf"
           ],
           "title": "Format"
+        },
+        "meta": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Custom JSON metadata. Fileroute does not use it for operations.",
+          "title": "Meta",
+          "type": "object"
         },
         "path": {
           "description": "Required local artifact file path relative to the transfer root. Pull materializes this file; push publishes this file to targets.",
@@ -609,7 +806,7 @@
         },
         "pathProperties": {
           "additionalProperties": true,
-          "description": "Named values extracted from the nearest catalog resourcePathTemplate during resolution.",
+          "description": "Named values captured during source discovery or extracted from the nearest catalog resourcePathTemplate during local resolution.",
           "examples": [
             {
               "surveyid": "example",
@@ -620,44 +817,231 @@
           "type": "object"
         },
         "sources": {
-          "description": "Upstream inputs or provenance. Pull requires exactly one remote source per selected artifact; sources never select publication destinations.",
-          "examples": [
-            [
+          "additionalProperties": {
+            "$ref": "#/$defs/Location",
+            "if": {
+              "properties": {
+                "rootId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "rootId"
+              ]
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "remotePath"
+                  ]
+                },
+                {
+                  "required": [
+                    "remote_path"
+                  ]
+                }
+              ]
+            },
+            "oneOf": [
               {
-                "authProfile": "archive-reader",
-                "path": "s3://example-reports/monthly/report.csv"
+                "if": {
+                  "properties": {
+                    "serviceId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "serviceId"
+                  ]
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "uri": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uri"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "serviceId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "serviceId"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "locateBy": {
+                    "type": "null"
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "serviceType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "serviceType"
+                  ]
+                }
+              },
+              {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "path"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "uri"
+                      },
+                      "uri": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uri"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "locateBy": {
+                        "const": "serviceId"
+                      },
+                      "serviceId": {
+                        "type": "string"
+                      },
+                      "serviceType": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "serviceId",
+                      "serviceType"
+                    ]
+                  }
+                ],
+                "required": [
+                  "locateBy"
+                ]
               }
-            ]
+            ],
+            "properties": {
+              "path": {
+                "not": {
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                  "type": "string"
+                }
+              },
+              "serviceId": {
+                "anyOf": [
+                  {
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "then": {
+              "properties": {
+                "serviceType": {
+                  "enum": [
+                    "GoogleDrive",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
+          "examples": [
+            {
+              "archived_report": {
+                "authProfile": "archive-reader",
+                "uri": "s3://example-reports/monthly/report.csv"
+              }
+            }
           ],
-          "items": {
-            "$ref": "#/$defs/Location"
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
           "title": "Sources",
-          "type": "array"
+          "type": "object"
         },
         "targets": {
           "anyOf": [
             {
-              "items": {
-                "$ref": "#/$defs/Location"
+              "additionalProperties": {
+                "$ref": "#/$defs/Location",
+                "properties": {
+                  "locateBy": {
+                    "type": "null"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "rootId": {
+                    "type": "null"
+                  },
+                  "uri": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
               },
-              "type": "array"
+              "type": "object"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Publication destinations. Omitted or null inherits the nearest catalog's targets; an empty list opts out. Explicit child targets replace inherited targets.",
+          "description": "Publication destinations keyed by registered names. Omitted or null inherits the nearest catalog's targets; an empty mapping opts out. Explicit child targets replace inherited targets.",
           "examples": [
-            [],
-            [
-              {
+            {},
+            {
+              "partner_dropoff": {
                 "authProfile": "partner-writer",
                 "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
               }
-            ]
+            }
           ],
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+          },
           "title": "Targets"
         },
         "title": {
@@ -691,9 +1075,178 @@
       ],
       "title": "ServiceType",
       "type": "string"
+    },
+    "_DiscoveryMetadata": {
+      "additionalProperties": false,
+      "description": "Recorded provider observations used to reconcile discovery scans.",
+      "properties": {
+        "appProperties": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Appproperties"
+        },
+        "md5Checksum": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Md5Checksum"
+        },
+        "meta": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Custom JSON metadata. Fileroute does not use it for operations.",
+          "title": "Meta",
+          "type": "object"
+        },
+        "mimeType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mimetype"
+        },
+        "modifiedTime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Modifiedtime"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "parents": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parents"
+        },
+        "relativePath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relativepath"
+        },
+        "rootId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rootid"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "sha256Checksum": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256Checksum"
+        },
+        "sourceUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourceurl"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "title": "_DiscoveryMetadata",
+      "type": "object"
     }
   },
-  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.2.6/fileroute-catalog.schema.json",
+  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.3.0.dev0/fileroute-catalog.schema.json",
   "$ref": "#/$defs/Catalog",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

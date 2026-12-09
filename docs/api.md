@@ -2,7 +2,255 @@
 
 Auto-generated from source signatures and docstrings.
 
+## `fileroute.conversion`
+
+### Functions
+
+- `def docx_to_markdown(request: DocxToMarkdownRequest) -> ConversionResult`
+  - Import comments, named styles, media, and source evidence into review-v1.
+- `def markdown_to_docx(request: MarkdownToDocxRequest) -> ConversionResult`
+  - Export review-v1 with native Word comments and the retained named styles.
+
+### Classes
+
+#### `DocxToMarkdownRequest`
+- Import a local DOCX into a review-profile Markdown file and retained assets.
+- Fields:
+  - `source: Path`
+  - `output: Path`
+  - `timeout_seconds: float`
+
+#### `MarkdownToDocxRequest`
+- Export a review-profile Markdown document using its pinned style reference.
+- Fields:
+  - `source: Path`
+  - `output: Path`
+  - `timeout_seconds: float`
+
+#### `ConversionResult`
+- Actual local output and integrity evidence, independent of publication.
+- Fields:
+  - `source: Path`
+  - `output: Path`
+  - `source_sha256: str`
+  - `output_sha256: str`
+  - `assets: Path | None`
+  - `unsupported: list[str]`
+
+#### `ReviewProfile`
+- The review-v1 YAML header; assets are relative to the Markdown's directory.
+- Fields:
+  - `docx_profile: Literal['fileroute-review-v1']`
+  - `schema_version: Literal[1]`
+  - `source: RetainedFile`
+  - `reference_docx: RetainedFile`
+  - `converter: str`
+  - `styles: dict[str, str]`
+  - `comments: dict[str, ReviewComment]`
+  - `assets: dict[str, str]`
+  - `unsupported: list[str]`
+  - `properties: dict[str, JsonValue]`
+- Methods:
+  - `def comment_ids(cls, value: dict[str, ReviewComment]) -> dict[str, ReviewComment]`
+  - `def asset_files(cls, value: dict[str, str]) -> dict[str, str]`
+
+#### `ReviewComment`
+- Comment Markdown and original reviewer attributes, keyed by stable body ID.
+- Fields:
+  - `text: str`
+  - `author: str`
+  - `date: str | None`
+  - `initials: str | None`
+
+#### `RetainedFile`
+- An unmodified local input, identified by a relative path and SHA-256.
+- Fields:
+  - `path: str`
+  - `sha256: str`
+- Methods:
+  - `def relative_path(cls, value: str) -> str`
+
+
+## `fileroute.acquisition`
+
+### Functions
+
+- `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
+  - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
+- `def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation`
+  - Read a positive Drive listing observation without another API call.
+- `def acquire_verified(client: GoogleDriveClient, expected: SourceObservation, destination: Path, *, export_mime: str | None = None) -> VerifiedReceipt`
+  - Stage raw media or explicit native export and promote only after a second stable observation.
+- `def plan_incremental_pull(observations: list[DiscoveryObservation], *, verified: tuple[VerifiedContent, ...] = (), export_mime: str | None = None) -> list[PullDecision]`
+  - Plan selected observations. Callers supply receipts only after verifying their raw artifact or durable pointer.
+- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
+  - Create at most one binary object, verifying ownership after a conflict or lost response.
+- `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
+  - Move only with operator-verified conditional support, then read back the exact ID.
+
+### Classes
+
+#### `SourceObservation`
+- Exact item facts. relative_path is populated only with verified root ancestry.
+- Fields:
+  - `id: str`
+  - `url: str`
+  - `mime_type: str`
+  - `name: str`
+  - `parent_ids: tuple[str, ...]`
+  - `version: str | None`
+  - `trashed: bool`
+  - `properties: dict[str, str]`
+  - `root_id: str | None`
+  - `relative_path: str | None`
+  - `checksum: str | None`
+- Methods:
+  - `def same_revision(self, other: SourceObservation) -> bool`
+    - Compare provider identity, content and location facts independent of presentation URLs.
+
+#### `VerifiedReceipt`
+- Fields:
+  - `source: SourceObservation`
+  - `raw: Path`
+  - `sha256: str`
+  - `export_mime: str | None`
+  - `observed_at: datetime`
+
+#### `VerifiedContent`
+- Identity of previously verified raw bytes in a caller-verified durable store.
+- Fields:
+  - `service_type: ServiceType`
+  - `service_id: str`
+  - `version: str`
+  - `mime_type: str`
+  - `export_mime: str | None`
+  - `raw: Path | None`
+  - `sha256: str`
+
+#### `PullDecision`
+- Fields:
+  - `observation: DiscoveryObservation`
+  - `action: Literal['acquire', 'reuse', 'unavailable']`
+
+#### `DriveEffectUnconfirmed`
+- The provider could not confirm the requested effect by exact identity.
+
+#### `MoveResult`
+- Fields:
+  - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
+
+
+## `fileroute.discovery`
+
+### Constants
+
+- `DiscoveryStatus = Literal['new', 'changed', 'renamed', 'moved', 'missing_from_scope', 'unchanged', 'unknown']`
+
+### Functions
+
+- `def discover_resources(descriptor: Path, *, root: Path | None = None, selector: str | None = None, profile: str | None = None) -> Catalog`
+  - Find remote files and build a catalog without downloading file contents.
+- `def match_source_path(location: Location, relative_path: str) -> dict[str, Any] | None`
+  - Apply the catalog source template to an exact ID's verified root-relative path.
+- `def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult`
+  - Preserve registered identity and authored resource metadata while updating observations.
+- `def discover_report(descriptor: Path, *, root: Path | None = None, selector: str | None = None, profile: str | None = None, previous: DiscoveryInventory | None = None, client: BaseClient | None = None) -> DiscoveryResult`
+  - Acquire remote metadata and propose stable-identity catalog reconciliation.
+
+### Classes
+
+#### `DiscoveryInventory`
+- Positive observations from the last complete scan, keyed by provider identity on comparison.
+- Fields:
+  - `roots: dict[str, str]`
+  - `files: list[DiscoveryObservation]`
+
+#### `DiscoveryRequest`
+- Metadata inventory request; no downloads or descriptor writes are implied.
+- Fields:
+  - `descriptor: Path`
+  - `root: Path | None`
+  - `selector: str | None`
+  - `profile: str | None`
+
+#### `DiscoveryScan`
+- One scope's observed files; incomplete inventory cannot establish absence.
+- Fields:
+  - `scope: str`
+  - `resources: dict[str, Resource]`
+  - `complete: bool`
+  - `error: str | None`
+  - `root: Location | None`
+
+#### `DiscoveryObservation`
+- Fields:
+  - `resource: str`
+  - `scope: str`
+  - `service_type: ServiceType | None`
+  - `service_id: str | None`
+  - `drive_id: str | None`
+  - `local_path: str | None`
+  - `observed: bool`
+  - `statuses: list[DiscoveryStatus]`
+  - `path_properties: dict[str, Any]`
+  - `metadata: dict[str, Any]`
+  - `error: str | None`
+
+#### `ReconcileDiscoveryRequest`
+- Reconcile an expanded catalog against previously acquired metadata.
+- Fields:
+  - `catalog: Catalog`
+  - `scans: list[DiscoveryScan]`
+  - `descriptor: Path`
+  - `root: Path`
+
+#### `DiscoveryResult`
+- Reviewable proposal; only callers explicitly requesting writes persist it.
+- Fields:
+  - `catalog: Catalog`
+  - `observations: list[DiscoveryObservation]`
+  - `complete: bool`
+  - `errors: list[str]`
+  - `writes: dict[Path, Catalog]`
+  - `inventory: DiscoveryInventory | None`
+- Methods:
+  - `def as_dict(self) -> dict[str, Any]`
+    - JSON-ready report, with proposed owner filenames and catalog metadata.
+
+
+## `fileroute.clients.base`
+
+### Classes
+
+#### `ClientCapabilities`
+- Fields:
+  - `supports_download: bool`
+  - `supports_upload: bool`
+
+#### `BaseClient`
+- Abstract base for all drive service clients.
+- Fields:
+  - `auth_methods: ClassVar[list[str]]`
+  - `capabilities: ClassVar[ClientCapabilities]`
+- Methods:
+  - `def close(self) -> None`
+    - Release owned transport resources; providers without any need no action.
+  - `def build_default(cls) -> 'BaseClient'`
+  - `def check_auth(cls) -> None`
+  - `def get_from_weburl(self, url: str) -> ServiceItem`
+  - `def recognizes_url(cls, url: str) -> bool`
+  - `def parse_location(cls, location: 'Location', *, source: bool = False) -> 'ResolvedLocation'`
+  - `def get_from_location(self, location: 'Location') -> ServiceItem`
+  - `def resolve_location(self, location: 'Location') -> 'ResolvedLocation'`
+  - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> ServiceItem`
+    - Create or replace a file relative to a remote directory URL.
+
+
 ## `fileroute.transfer`
+
+### Constants
+
+- `DocumentConversion = Literal['docx-to-md', 'md-to-docx']`
 
 ### Functions
 
@@ -10,9 +258,9 @@ Auto-generated from source signatures and docstrings.
   - Plan remote sources to local paths, offline.
 - `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
-- `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None) -> None`
+- `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
-- `def push(files: tuple[PushEntry, ...], *, profile: str | None = None) -> None`
+- `def push(files: tuple[PushEntry, ...], *, profile: str | None = None, run_dir: Path | None = None) -> tuple[PushReceipt, ...]`
   - Publish a plan using location profiles ahead of the run's default.
 
 ### Classes
@@ -24,6 +272,29 @@ Auto-generated from source signatures and docstrings.
   - `service_type: ServiceType`
   - `directory: bool`
   - `location: Location | None`
+  - `root: Path | None`
+  - `resource: str | None`
+  - `conversion: DocumentConversion | None`
+
+#### `PullReceipt`
+- Observed input and output of one pull; absent metadata stays unknown.
+- Fields:
+  - `resource: str | None`
+  - `outcome: Literal['complete', 'failed']`
+  - `stage: str`
+  - `source_url: str | None`
+  - `source_id: str | None`
+  - `source_version: str | None`
+  - `source_sha256: str | None`
+  - `raw_source: Path | None`
+  - `output: Path`
+  - `output_sha256: str | None`
+  - `error: str | None`
+  - `report: Path | None`
+  - `conversion: DocumentConversion | None`
+  - `unsupported: tuple[str, ...]`
+  - `source_path: str | None`
+  - `source_scope: dict[str, str]`
 
 #### `PushEntry`
 - Fields:
@@ -33,8 +304,26 @@ Auto-generated from source signatures and docstrings.
   - `service_type: ServiceType`
   - `direct_file: bool`
   - `location: Location | None`
+  - `root: Path | None`
+  - `resource: str | None`
+  - `conversion: DocumentConversion | None`
 - Methods:
   - `def destination(self) -> str`
+
+#### `PushReceipt`
+- One independently prepared publication and its truthful effect status.
+- Fields:
+  - `resource: str | None`
+  - `outcome: Literal['prepared', 'complete', 'failed', 'unknown']`
+  - `stage: str`
+  - `input: Path`
+  - `input_sha256: str | None`
+  - `output: Path`
+  - `output_sha256: str | None`
+  - `destination: str`
+  - `error: str | None`
+  - `report: Path | None`
+  - `conversion: DocumentConversion | None`
 
 
 ## `fileroute.descriptor`
@@ -80,7 +369,7 @@ Auto-generated from source signatures and docstrings.
   - `model: Catalog | Resource | CatalogLink | Location`
   - `entry: EntityPath`
   - `origin_pointer: str`
-  - `effective_targets: tuple[Location, ...]`
+  - `effective_targets: dict[str, Location]`
   - `requested_selector: str`
 - Methods:
   - `def as_dict(self) -> dict`
@@ -126,6 +415,7 @@ Auto-generated from source signatures and docstrings.
   - `entity_type: str | None`
   - `anchor: str`
   - `metadata: dict[str, Any]`
+  - `uri: str | None`
 
 
 ## `fileroute.diagram_reports`
@@ -174,17 +464,29 @@ Auto-generated from source signatures and docstrings.
 #### `Location`
 - Upstream input or downstream destination, with optional provider metadata.
 - Fields:
-  - `path: str`
+  - `path: str | None`
+  - `uri: str | None`
+  - `format: str | None`
   - `service_type: ServiceTypeField | None`
+  - `resource_path_template: str | None`
+  - `match_path_segments: bool`
   - `auth_profile: str | None`
   - `service_id: str | None`
+  - `locate_by: LocatorField | None`
   - `entity_type: EntityTypeValue | None`
   - `remote_path: str | None`
   - `site: str | None`
   - `site_id: str | None`
   - `drive: str | None`
   - `drive_id: str | None`
+  - `root_id: str | None`
   - `bucket: str | None`
+  - `discovery: _DiscoveryMetadata | None`
+- Methods:
+  - `def source_locator(self) -> tuple[LocatorField, str]`
+    - Return the sole authoritative locator, without provider I/O.
+  - `def target_path(self) -> str`
+    - Return the required target address.
 
 #### `CatalogLink`
 - Link to a local catalog document, relative to its containing file.
@@ -195,6 +497,13 @@ Auto-generated from source signatures and docstrings.
 ## `fileroute.item`
 
 ### Classes
+
+#### `FileMatch`
+- A file, its POSIX path below the searched root, and named captures.
+- Fields:
+  - `item: ServiceItem`
+  - `relative_path: str`
+  - `path_properties: dict[str, Any]`
 
 #### `ServiceItem`
 - Base interface for files and directories in a remote service.
@@ -219,10 +528,14 @@ Auto-generated from source signatures and docstrings.
     - Yield child files and directories in deterministic path order.
   - `def iter_files(self, *, recursive: bool = True) -> Iterator['ServiceItem']`
     - Yield file descendants, excluding directories and the starting item.
+  - `def iter_file_matches(self, resource_path_template: str) -> Iterator[FileMatch]`
+    - Match files below this folder or prefix using a source-relative template.
   - `def download(self, target: Path | str) -> None`
     - Download this item to *target*.
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
+    - Report known provider facts; a runtime display path is not evidence.
   - `def to_catalog(self) -> Catalog | Resource`
-    - Export local artifact paths and remote provenance as owned models.
+    - Export local artifact paths and canonical remote sources.
 
 
 ## `fileroute.clients.s3`
@@ -236,15 +549,19 @@ Auto-generated from source signatures and docstrings.
 
 #### `S3Client`
 - Methods:
+  - `def close(self) -> None`
   - `def build_default(cls) -> 'S3Client'`
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> 'S3Item'`
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
-  - `def get_from_id(self, item_id: str) -> 'S3Item'`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
+  - `def get_from_id(self, item_id: str, *, entity_type: str | None = None) -> 'S3Item'`
+  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> 'S3Item'`
+    - Upload bytes to an explicit S3 object key using the configured SDK client.
   - `def get_from_location(self, location: Location) -> 'S3Item'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
-  - `def get_from_path(self, *, bucket: str, key: str = '') -> 'S3Item'`
+    - Resolve target metadata using the unchanged target key rules.
+  - `def get_from_path(self, *, bucket: str, key: str = '', entity_type: str | None = None) -> 'S3Item'`
   - `def resolve_descendant(self, *, bucket: str, parent_key: str, name: str) -> 'S3Item'`
   - `def list_children(self, *, bucket: str, prefix: str) -> tuple[list[dict[str, Any]], list[str]]`
   - `def scan_descendants(self, *, bucket: str, prefix: str) -> list[dict[str, Any]]`
@@ -258,6 +575,7 @@ Auto-generated from source signatures and docstrings.
   - `def service_type(self) -> ServiceType`
   - `def source_url(self) -> str`
   - `def is_directory(self) -> bool`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def children(self) -> list['S3Item']`
   - `def refresh(self, *, include_children: bool = True) -> 'S3Item'`
   - `def download(self, target_dir: str | Path) -> None`
@@ -272,6 +590,8 @@ Auto-generated from source signatures and docstrings.
 - Fields:
   - `auth_methods: ClassVar[list[str]]`
 - Methods:
+  - `def close(self) -> None`
+    - Close an internally created session; leave injected sessions open.
   - `def refresh(self) -> None`
   - `def build_default(cls) -> 'GoogleBaseClient'`
     - Construct from environment variables / settings.
@@ -288,6 +608,11 @@ Auto-generated from source signatures and docstrings.
   - `def resolve_descendant(self, *, parent_id: str, name: str, drive_id: str | None = None) -> list[GDriveApiFile]`
   - `def list_drives(self, *, page_size: int = 100) -> list[GDriveApiDrive]`
     - List all Shared Drives the authenticated user has access to.
+  - `def reserve_file_id(self) -> str`
+    - Reserve one ID for a retryable binary file creation.
+  - `def get_file_with_etag(self, file_id: str) -> tuple[GDriveApiFile, str | None]`
+  - `def move_if_match(self, file_id: str, parent: str, destination: str, etag: str) -> None`
+    - Send one conditional move. Checked callers must verify provider support and outcome.
   - `def get_file(self, file_id: str, **kwargs) -> GDriveApiFile`
   - `def infer_export_mime_type(self, file_id: str) -> Optional[str]`
   - `def download_file(self, file_id: str, output_path: Optional[str] = None, mime_type: Optional[str] = None, acknowledge_abuse: bool = False, byte_range: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
@@ -306,7 +631,7 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_weburl(self, url: str) -> GDriveItem`
     - Resolve a Google Drive file or folder URL.
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
   - `def get_from_location(self, location: Location) -> GDriveItem`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
   - `def get_from_id(self, file_id: str) -> GDriveItem`
@@ -317,6 +642,10 @@ Auto-generated from source signatures and docstrings.
 #### `GDriveItem`
 - A Google Drive file or folder item backed by the Drive REST API.
 - Methods:
+  - `def observed_metadata(self) -> dict[str, Any]`
+    - Return optional files metadata from Drive, without downloading bytes.
+  - `def version(self) -> str | None`
+    - Last observed provider version; never a downloaded-content checksum.
   - `def client(self) -> 'GoogleDriveClient'`
   - `def parent_id(self) -> Optional[str]`
   - `def mime_type(self) -> Optional[str]`
@@ -326,6 +655,7 @@ Auto-generated from source signatures and docstrings.
   - `def name(self) -> str`
   - `def path(self) -> str`
   - `def source_url(self) -> str`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def is_directory(self) -> bool`
   - `def service_type(self) -> ServiceType`
   - `def refresh(self, *, include_children: bool = True) -> 'GDriveItem'`
@@ -371,13 +701,21 @@ Auto-generated from source signatures and docstrings.
 - Microsoft access-token holder with named constructors for each auth mode.
 - Methods:
   - `def from_app_only(cls, tenant_id: str, client_id: str, client_secret: str, scopes: Sequence[str] | str | None = None, *, cache_path: Path | None = None) -> 'MicrosoftAuth'`
-    - Build using client-credential (app-only) flow via MSAL.
+    - Build renewable app-only auth; MSAL checks its cache on acquisition.
   - `def from_delegated(cls, tenant_id: str, client_id: str, scopes: Sequence[str] | str | None = None, *, cache_path: Path | None = None, interactive: bool = True) -> 'MicrosoftAuth'`
     - Acquire silently from a persistent MSAL cache before optional consent.
   - `def from_settings(cls, config: object | None = None) -> 'MicrosoftAuth'`
     - Build from environment variables or a :class:`~fileroute.auth.settings.MicrosoftAuthConfig`.
   - `def access_token(self) -> str`
-    - The raw Bearer access token string.
+    - The most recently acquired Bearer token, without performing I/O.
+  - `def get_access_token(self) -> str`
+    - Acquire a usable token through MSAL without interactive login.
+
+#### `MicrosoftCacheError`
+- A local Microsoft cache must be cleared before authenticating again.
+
+#### `MicrosoftRefreshError`
+- A silent acquisition failure that browser login would not resolve.
 
 
 ## `fileroute.auth.token_store`
@@ -455,6 +793,8 @@ Auto-generated from source signatures and docstrings.
   - Find one profile without resolving credentials or creating a client.
 - `def remove_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
   - Remove the profile and its private token cache; external credentials are untouched.
+- `def logout_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
+  - Clear one profile's local token cache while retaining its settings.
 - `def build_profile_client(name: str, service_type: ServiceType, *, config_path: Path | None = None, interactive: bool = False) -> BaseClient`
   - Build a matching provider client; named profiles never load legacy settings.
 - `def authenticate_profile(name: str, *, config_path: Path | None = None, interactive: bool = False) -> ProfileReceipt`
@@ -498,7 +838,7 @@ Auto-generated from source signatures and docstrings.
   - `name: ProfileName`
   - `provider: ServiceType`
   - `mode: ProfileMode`
-  - `action: Literal['saved', 'removed', 'authenticated']`
+  - `action: Literal['saved', 'removed', 'authenticated', 'logged_out']`
   - `config_path: Path`
 
 
@@ -512,6 +852,8 @@ Auto-generated from source signatures and docstrings.
   - `auth_methods: ClassVar[list[str]]`
   - `capabilities: ClassVar[ClientCapabilities]`
 - Methods:
+  - `def close(self) -> None`
+    - Close an internally created session; leave injected sessions open.
   - `def build_default(cls) -> 'SharepointClient'`
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
@@ -527,7 +869,8 @@ Auto-generated from source signatures and docstrings.
   - `def resolve_descendant(self, *, drive_id: str, parent_path: str, name: str) -> dict[str, Any]`
   - `def get_from_weburl(self, url: str) -> 'SharepointItem'`
   - `def recognizes_url(cls, url: str) -> bool`
-  - `def parse_location(cls, location: Location) -> ResolvedLocation`
+  - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
+    - Parse site paths, including Office /:w:/r/ links, without I/O.
   - `def get_from_id(self, item_id: str, *, drive_id: str, path: str = '') -> 'SharepointItem'`
   - `def get_from_location(self, location: Location) -> 'SharepointItem'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
@@ -554,6 +897,7 @@ Auto-generated from source signatures and docstrings.
   - `def path(self) -> str`
   - `def service_type(self) -> ServiceType`
   - `def source_url(self) -> str`
+  - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def is_directory(self) -> bool`
   - `def children(self) -> list['SharepointItem']`
     - Direct children of this directory; empty list for files.

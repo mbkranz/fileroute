@@ -72,7 +72,10 @@ def test_catalog_example_profile_references_match_template_and_survive_roundtrip
     for row in walk(resolved, include_self=True):
         if not isinstance(row.model, (Catalog, Resource)):
             continue
-        for location in [*row.model.sources, *(row.model.targets or [])]:
+        for location in [
+            *row.model.sources.values(),
+            *(row.model.targets or {}).values(),
+        ]:
             name = location.auth_profile
             assert name is not None
             assert name in profiles, f"Unknown example authProfile: {name}"

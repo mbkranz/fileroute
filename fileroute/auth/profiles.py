@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
@@ -34,7 +33,12 @@ from pydantic import (
 from ruamel.yaml import YAML
 
 from fileroute.auth.google import DEFAULT_DRIVE_SCOPES, GoogleAuth
-from fileroute.auth.microsoft import DEFAULT_MICROSOFT_GRAPH_SCOPES, MicrosoftAuth
+from fileroute.auth.microsoft import (
+    DEFAULT_MICROSOFT_GRAPH_SCOPES,
+    MicrosoftAuth,
+    MicrosoftCacheError,
+    MicrosoftRefreshError,
+)
 from fileroute.auth.token_store import atomic_private_write, private_file_lock
 from fileroute.clients.base import BaseClient
 from fileroute.models import ServiceType
@@ -444,7 +448,7 @@ class ProfileReceipt(BaseModel):
     name: ProfileName
     provider: ServiceType
     mode: ProfileMode
-    action: Literal["saved", "removed", "authenticated"]
+    action: Literal["saved", "removed", "authenticated", "logged_out"]
     config_path: Path
 
 
@@ -487,7 +491,7 @@ def load_profiles(*, config_path: Path | None = None) -> ProfileConfig:
 def _receipt(
     name: str,
     profile: AuthProfile,
-    action: Literal["saved", "removed", "authenticated"],
+    action: Literal["saved", "removed", "authenticated", "logged_out"],
     path: Path,
 ) -> ProfileReceipt:
     return ProfileReceipt(
@@ -539,11 +543,28 @@ def _write_config(path: Path, profiles: dict[str, AuthProfile]) -> None:
 
 
 def _clear_tokens(path: Path, name: str) -> None:
+    """Clear managed token files without removing locks held by other commands."""
     directory = _profile_cache_root(path, name)
     if directory.is_symlink():
         directory.unlink()
     elif directory.exists():
-        shutil.rmtree(directory)
+        for generation in directory.iterdir():
+            if generation.is_symlink():
+                generation.unlink()
+                continue
+            if not generation.is_dir():
+                continue
+            cache_paths = set(generation.glob("*.json"))
+            cache_paths.update(
+                lock.with_name(lock.name.removeprefix(".").removesuffix(".lock"))
+                for lock in generation.glob(".*.json.lock")
+            )
+            for cache_path in sorted(cache_paths):
+                try:
+                    with private_file_lock(cache_path):
+                        cache_path.unlink(missing_ok=True)
+                except TimeoutError as exc:
+                    raise ProfileError(str(exc)) from None
 
 
 def _profile_cache_root(path: Path, name: str) -> Path:
@@ -593,9 +614,9 @@ def save_profile(
             )
         replacing = name in profiles
         profiles[name] = profile
-        _write_config(path, profiles)
         if replacing:
             _clear_tokens(path, name)
+        _write_config(path, profiles)
     return _receipt(name, profile, "saved", path)
 
 
@@ -619,9 +640,19 @@ def remove_profile(name: str, *, config_path: Path | None = None) -> ProfileRece
         if name not in profiles:
             raise ProfileError(f"Auth profile {name!r} does not exist.")
         profile = profiles.pop(name)
-        _write_config(path, profiles)
         _clear_tokens(path, name)
+        _write_config(path, profiles)
     return _receipt(name, profile, "removed", path)
+
+
+def logout_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt:
+    """Clear one profile's local token cache while retaining its settings."""
+    _validate_name(name)
+    path = _config_path(config_path)
+    with private_file_lock(path):
+        profile = get_profile(name, config_path=path)
+        _clear_tokens(path, name)
+    return _receipt(name, profile, "logged_out", path)
 
 
 def _credential_path(reference: Path, config_path: Path) -> Path:
@@ -673,7 +704,9 @@ def _build_client(
             secret = os.environ.get(profile.client_secret_env)
             if not secret:
                 raise ProfileError(
-                    f"Set environment variable {profile.client_secret_env} for this profile's client secret."
+                    f"Set environment variable {profile.client_secret_env} for this profile's client secret. "
+                    "Python callers using a .env file must explicitly load it with "
+                    "dotenv.load_dotenv(path, override=False) before building the client."
                 )
             auth = MicrosoftAuth.from_app_only(
                 profile.tenant_id,
@@ -704,7 +737,7 @@ def _build_client(
     frozen = credentials.get_frozen_credentials()
     if not frozen.access_key or not frozen.secret_key:
         raise RuntimeError("AWS credentials are incomplete for this profile.")
-    return S3Client(client=session.client("s3"))
+    return S3Client(client=session.client("s3"), owns_client=True)
 
 
 def _authentication_hint(name: str, profile: AuthProfile, path: Path) -> str:
@@ -748,6 +781,13 @@ def build_profile_client(
         return _build_client(name, profile, path, interactive)
     except ProfileError:
         raise
+    except MicrosoftCacheError as exc:
+        raise ProfileError(
+            f"{exc} Run 'fileroute auth logout --profile {shlex.quote(name)} "
+            f"--config {shlex.quote(str(path))}'."
+        ) from None
+    except MicrosoftRefreshError as exc:
+        raise ProfileError(str(exc)) from None
     except Exception:
         raise ProfileError(
             f"Could not authenticate profile {name!r}. Check its credential references and permissions; "
@@ -764,7 +804,7 @@ def authenticate_profile(
     try:
         build_profile_client(
             name, profile.provider, config_path=path, interactive=interactive
-        )
+        ).close()
         if profile.provider == ServiceType.S3:
             session = (
                 boto3.Session(profile_name=profile.aws_profile)
@@ -792,6 +832,7 @@ __all__ = [
     "save_profile",
     "get_profile",
     "remove_profile",
+    "logout_profile",
     "build_profile_client",
     "authenticate_profile",
 ]
