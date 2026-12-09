@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -475,35 +475,66 @@ def migrate(
         )
     root = source.parent
     documents = {}
+    visited = set()
 
-    def visit(target, stack):
+    def visit(target, stack, parent):
         target = target.resolve()
         if target in stack:
             raise ValueError(f"Cyclic catalog reference: {target}")
-        if target in documents:
+        if (target, parent) in visited:
             return
         data = _keyed_document(_read_document(target), label=str(target))
         try:
             model = Catalog.model_validate(data)
         except ValueError as exc:
             raise ValueError(f"Invalid migrated descriptor '{target}': {exc}") from exc
-        documents[target] = data
+        previous = documents.setdefault(target, data)
 
-        def links(current, authored):
+        def rebase(authored, base):
+            path = authored.get("path")
+            if path is None:
+                return base
+            path = path.replace("\\", "/")
+            # Absolute paths and URIs are standalone inputs to metadata templates.
+            if PureWindowsPath(path).anchor or re.match(_URI_PATTERN, path):
+                return path
+            if base:
+                try:
+                    relative = PurePosixPath(path).relative_to(base)
+                    if ".." in relative.parts:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(
+                        f"{target}: legacy path {path!r} falls outside parent catalog {base!r}; "
+                        "move the entry to a common parent before migrating"
+                    ) from None
+                authored["path"] = relative.as_posix()
+            return path
+
+        def links(current, authored, base):
+            directory = rebase(authored, base)
+            for value in authored.get("resources", {}).values():
+                rebase(value, directory)
             for name, child in current.catalogs.items():
                 if isinstance(child, CatalogLink):
                     linked = local_path(child.descriptor, target.parent)
-                    visit(linked, (*stack, target))
+                    visit(linked, (*stack, target), directory)
                     # Normalize symlink aliases to the one migrated physical file.
                     authored["catalogs"][name]["descriptor"] = os.path.relpath(
                         linked, target.parent
                     ).replace(os.sep, "/")
                 else:
-                    links(child, authored["catalogs"][name])
+                    links(child, authored["catalogs"][name], directory)
 
-        links(model, data)
+        links(model, data, parent)
+        if previous != data:
+            raise ValueError(
+                f"{target}: linked catalog needs different relative paths under different parents; "
+                "give each parent its own descriptor before migrating"
+            )
+        visited.add((target, parent))
 
-    visit(source, ())
+    visit(source, (), None)
     from fileroute.descriptor import walk
 
     report = [

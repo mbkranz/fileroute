@@ -23,7 +23,14 @@ from fileroute.models import Catalog, Resource, Location, ServiceType
 from fileroute.clients import get_provider
 from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import DEFAULT_EXPORTS
-from fileroute.descriptor import find, load, walk, resolve, local_path
+from fileroute.descriptor import (
+    find,
+    load,
+    walk,
+    resolve,
+    local_path,
+    _local_artifact_path,
+)
 from fileroute.item import ServiceItem
 from fileroute.resolution import lookup_item, parse_location, source_address
 from fileroute.conversion import (
@@ -246,7 +253,7 @@ def plan_pull(
             raise ValueError(
                 f"{row.name_path or 'root'}: pull requires exactly one source; build derived artifacts separately"
             )
-        if entity.path is None:
+        if row.effective_path is None:
             raise ValueError(
                 f"{row.name_path or 'root'}: set path for the local artifact before pulling"
             )
@@ -261,7 +268,7 @@ def plan_pull(
         provider = get_provider(service)
         if not provider.capabilities.supports_download:
             raise ValueError(f"Pull is not implemented for {service}")
-        local = local_path(entity.path, root, reject_symlinks=True)
+        local = _local_artifact_path(row.effective_path, root)
         directory = isinstance(entity, Catalog)
         for previous in entries:
             if (
@@ -630,7 +637,7 @@ def plan_push(
 ) -> tuple[PushEntry, ...]:
     """Publish path to targets, never sources; validate everything before auth.
 
-    Paths are relative to root (cwd by default). Catalog targets are folders;
+    Paths compose through containing catalogs under root (cwd by default). Catalog targets are folders;
     children inherit them using paths relative to the declaring catalog's path,
     or root when absent. Explicit child targets replace inherited ones; {} opts
     out. A catalog with children publishes only those children. A leaf catalog
@@ -753,7 +760,10 @@ def plan_push(
         entries.append(entry)
 
     def visit(
-        entity: Catalog | Resource, inherited: dict[str, Location], anchor: Path
+        entity: Catalog | Resource,
+        inherited: dict[str, Location],
+        anchor: Path,
+        parent: str | None,
     ) -> None:
         if branch is not None and id(entity) not in branch:
             return
@@ -768,11 +778,8 @@ def plan_push(
         if selected is not None and explicit:
             for target in targets.values():
                 parse_location(target, required=True)
-        local = (
-            local_path(entity.path, root, reject_symlinks=True)
-            if entity.path is not None
-            else None
-        )
+        effective = entity.effective_path(parent)
+        local = _local_artifact_path(effective, root) if effective is not None else None
         if isinstance(entity, Catalog):
             if any(target.entity_type == "File" for target in targets.values()):
                 raise ValueError("Catalog targets must be folders, not files")
@@ -781,13 +788,13 @@ def plan_push(
             children = [*entity.resources.values(), *entity.catalogs.values()]
             if children:
                 for child in children:
-                    visit(child, targets, anchor)
+                    visit(child, targets, anchor, effective)
                 return
             if not targets:
                 return
             if local is None or not local.is_dir():
                 raise ValueError(
-                    f"Upload directory missing or not a directory: {entity.path}"
+                    f"Upload directory missing or not a directory: {effective}"
                 )
             for file in sorted(local.rglob("*")):
                 safe = local_path(str(file), root, reject_symlinks=True)
@@ -796,7 +803,7 @@ def plan_push(
                         add(safe, target, safe.relative_to(anchor), None)
         elif targets:
             if local is None or not local.exists():
-                raise ValueError(f"Upload input missing: {entity.path}")
+                raise ValueError(f"Upload input missing: {effective}")
             for target in targets.values():
                 relative = (
                     (
@@ -818,7 +825,7 @@ def plan_push(
                 )
                 add(local, target, relative, resource)
 
-    visit(document, {}, root)
+    visit(document, {}, root, None)
     if not entries:
         raise ValueError(
             f"Upload needs at least one local file with targets{f' in {selector!r}' if selector else ''}"
@@ -961,7 +968,9 @@ def push(
                     file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
                     and file.direct_file
                 ):
-                    assert file.location is not None  # Checked during batch preparation.
+                    assert (
+                        file.location is not None
+                    )  # Checked during batch preparation.
                     client.upload_to_file(file.location, file.local)
                 else:
                     folder = (

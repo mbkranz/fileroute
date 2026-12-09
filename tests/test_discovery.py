@@ -49,11 +49,14 @@ def save_catalog(tmp_path, catalog):
 def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monkeypatch):
     nested = collection(authProfile="reader")
     nested.resource_path_template = "{local}.csv"
-    nested.resources["existing"] = Resource(path="data/manual.csv")
+    nested.resources["existing"] = Resource(path="manual.csv")
     child = tmp_path / "definitions.yaml"
     save(nested, child)
     descriptor = save_catalog(
-        tmp_path, Catalog(catalogs={"definitions": CatalogLink(descriptor=child.name)})
+        tmp_path,
+        Catalog(
+            path="project", catalogs={"definitions": CatalogLink(descriptor=child.name)}
+        ),
     )
     original = child.read_bytes()
     sdk = Mock()
@@ -76,6 +79,7 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
         descriptor, root=tmp_path, selector="/catalogs/definitions", profile="default"
     )
     resources = result.catalogs["definitions"].resources
+    assert resources["item-2026-11-07-v1-json"].path == "2026-11-07/v1.json"
     assert list(resources) == ["item-2026-11-07-v1-json", "item-2026-11-07-v2-json"]
     assert [entry.path_properties for entry in resources.values()] == [
         {"day": date(2026, 11, 7), "revision": 1},
@@ -89,7 +93,7 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
     ]
     assert sdk.list_objects_v2.call_args_list[1].kwargs["ContinuationToken"] == "p2"
     assert child.read_bytes() == original
-    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "project").exists()
     sdk.download_file.assert_not_called()
     sdk.head_object.assert_not_called()
     sdk.close.assert_called_once()
@@ -112,7 +116,10 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
         "definitions/2026-11-07/v1.json",
         "definitions/2026-11-07/v2.json",
     ]
-    assert all(entry.local.is_relative_to(tmp_path / "data") for entry in plan)
+    assert [entry.local for entry in plan] == [
+        tmp_path / "project/data/2026-11-07/v1.json",
+        tmp_path / "project/data/2026-11-07/v2.json",
+    ]
     download.close.assert_called_once()
 
 

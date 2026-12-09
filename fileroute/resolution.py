@@ -67,12 +67,15 @@ def resolve_path_properties(catalog: Catalog) -> None:
     """
 
     def descend(
-        current: Catalog, inherited: tuple[str, str | None, Parser] | None = None
+        current: Catalog,
+        parent: str | None = None,
+        inherited: tuple[str, str | None, Parser] | None = None,
     ) -> None:
+        directory = current.effective_path(parent)
         context = inherited
         if current.resource_path_template is not None:
             template = _normalized_path(current.resource_path_template)
-            context = (template, current.path, _compile_template(template))
+            context = (template, directory, _compile_template(template))
         if context is not None:
             template, base, parser = context
             for resource in current.resources.values():
@@ -80,12 +83,14 @@ def resolve_path_properties(catalog: Catalog) -> None:
                     source.discovery is not None for source in resource.sources.values()
                 ):
                     continue
-                candidate = _template_path(resource.path, template, base)
+                effective = resource.effective_path(directory)
+                assert effective is not None
+                candidate = _template_path(effective, template, base)
                 match = parser.parse(candidate) if candidate is not None else None
                 resource.path_properties = match.named if match else {}
         for child in current.catalogs.values():
             if isinstance(child, Catalog):
-                descend(child, context)
+                descend(child, directory, context)
 
     descend(catalog)
 

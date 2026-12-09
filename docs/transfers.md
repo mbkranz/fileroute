@@ -58,8 +58,8 @@ or validate remote access. See [Authentication](authentication.md).
 ## Push
 
 - Catalog targets identify existing remote folders. Children inherit them
-  using paths relative to the declaring catalog's `path` (or the working
-  root when the catalog has no path).
+  using paths relative to the declaring catalog's composed directory. A catalog
+  inherits its parent's directory. The outermost default is the working root.
 - An explicit child `targets` map replaces inherited targets. `targets: {}`
   disables publication for it and its descendants unless a descendant
   declares its own targets.
@@ -140,7 +140,7 @@ catalogs:
         path: https://drive.google.com/drive/folders/FOLDER_ID
     resources:
       summary:
-        path: docs/_output/reports/summary.pdf
+        path: reports/summary.pdf
 ```
 
 For a path-based target, specify the namespace explicitly, for example

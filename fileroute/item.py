@@ -402,6 +402,11 @@ class ServiceItem(ABC):
                     f"Generated registered name collision: {key}; author a descriptor explicitly"
                 )
             entry = child.to_catalog()
+            entry.path = (
+                Path(_index_path(child.path))
+                .relative_to(_index_path(self.path))
+                .as_posix()
+            )
             if isinstance(entry, Catalog):
                 catalogs[key] = entry
             elif isinstance(entry, Resource):

@@ -148,6 +148,9 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
     assert list(catalog.resources) == ["summary-csv"]
     assert list(catalog.catalogs) == ["archive"]
     assert list(catalog.catalogs["archive"].resources) == ["detail-parquet"]
+    assert (
+        catalog.catalogs["archive"].resources["detail-parquet"].path == "detail.parquet"
+    )
 
 
 def test_directory_download_writes_leaf_files_relative_to_target(

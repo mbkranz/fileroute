@@ -3,7 +3,7 @@
   "$defs": {
     "Catalog": {
       "additionalProperties": false,
-      "description": "Keyed resources and catalogs; paths retain transfer-root semantics.\n\nMap keys are registered names. A linked catalog has its own descriptor file.",
+      "description": "Keyed resources and catalogs with parent-relative artifact paths.\n\nMap keys are registered names. A linked catalog has its own descriptor file.",
       "properties": {
         "catalogs": {
           "additionalProperties": {
@@ -82,7 +82,7 @@
             }
           ],
           "default": null,
-          "description": "Local artifact or directory path relative to the transfer root (current working directory by default). A catalog path anchors inherited target paths.",
+          "description": "Directory relative to the containing catalog. Omit to inherit its directory. The root catalog is relative to the transfer working root.",
           "examples": [
             "artifacts"
           ],
@@ -796,7 +796,7 @@
           "type": "object"
         },
         "path": {
-          "description": "Required local artifact file path relative to the transfer root. Pull materializes this file; push publishes this file to targets.",
+          "description": "Required artifact file path relative to its containing catalog. Pull materializes this file and push publishes it.",
           "examples": [
             "artifacts/monthly-report.csv"
           ],
@@ -1246,7 +1246,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.3.0/fileroute-catalog.schema.json",
+  "$id": "https://github.com/mbkranz/fileroute/releases/download/v0.4.0.dev0/fileroute-catalog.schema.json",
   "$ref": "#/$defs/Catalog",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fileroute"
-version = "0.3.0"
+version = "0.4.0.dev0"
 description = "Convenient connectors to make interoperating and collaborating across multiple content management systems easier"
 readme = "README.md"
 license = "MIT"

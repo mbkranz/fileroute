@@ -33,7 +33,7 @@ def test_discovery_output_cannot_alias_acquired_artifact(
     save(document, descriptor)
     generated = document.model_copy(deep=True)
     generated.resources["term"] = Resource(
-        path="data/term.md",
+        path="term.md",
         sources={"source": Location(uri="https://drive.google.com/file/d/file/view")},
     )
     output = tmp_path / "data/term.md"
@@ -61,7 +61,7 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     )
     catalog = Catalog(path="acquired", targets={}, sources={"source": source})
     discovered = Resource(
-        path="acquired/term.docx",
+        path="term.docx",
         sources={
             "source": Location(
                 uri="https://drive.google.com/file/d/existing-file/view",

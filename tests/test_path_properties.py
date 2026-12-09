@@ -46,7 +46,7 @@ def test_typed_named_captures_and_json_serialization():
     catalog = Catalog(
         path="data",
         resourcePathTemplate="{day:%Y-%m-%d}/{round:d}/{price:F}/{filename}.csv",
-        resources={"file": Resource(path="data/2026-10-28/2/1.50/result.csv")},
+        resources={"file": Resource(path="2026-10-28/2/1.50/result.csv")},
     )
     result = resolve(catalog).resources["file"]
     assert result.path_properties == {
@@ -69,13 +69,12 @@ def test_nearest_template_inherits_declaring_base_and_can_override():
         resourcePathTemplate="{phase}/{filename}.csv",
         catalogs={
             "inherited": Catalog(
-                path="unrelated",
-                resources={"file": Resource(path="data/review/result.csv")},
+                path="review", resources={"file": Resource(path="result.csv")}
             ),
             "override": Catalog(
                 path="other",
                 resourcePathTemplate="{term:d}.yaml",
-                resources={"file": Resource(path="other/42.yaml")},
+                resources={"file": Resource(path="42.yaml")},
             ),
         },
     )
@@ -88,7 +87,7 @@ def test_nearest_template_inherits_declaring_base_and_can_override():
 
 
 @pytest.mark.parametrize(
-    "path", ["data-other/ready/a.csv", "data/../ready/a.csv", "data/Ready/a.csv"]
+    "path", ["data-other/ready/a.csv", "data/../ready/a.csv", "Ready/a.csv"]
 )
 def test_outside_or_nonmatching_paths_clear_old_values(path):
     catalog = Catalog(
@@ -103,10 +102,10 @@ def test_changed_path_recomputes_values_and_missing_template_preserves_authored(
     catalog = Catalog(
         path="data",
         resourcePathTemplate="{phase}/{filename}.csv",
-        resources={"file": Resource(path="data/review/a.csv")},
+        resources={"file": Resource(path="review/a.csv")},
     )
     first = resolve(catalog)
-    first.resources["file"].path = "data/ready/a.csv"
+    first.resources["file"].path = "ready/a.csv"
     assert resolve(first).resources["file"].path_properties["phase"] == "ready"
     authored = Catalog(
         resources={"file": Resource(path="file", pathProperties={"custom": 3})}
@@ -118,7 +117,7 @@ def test_windows_separators_and_anonymous_captures():
     catalog = Catalog(
         path=r"data\root",
         resourcePathTemplate=r"{phase}\{}.csv",
-        resources={"file": Resource(path=r"data\root\review\a.csv")},
+        resources={"file": Resource(path=r"review\a.csv")},
     )
     assert resolve(catalog).resources["file"].path_properties == {"phase": "review"}
 
@@ -197,10 +196,10 @@ def test_selection_preserves_ancestor_template_and_writes_properties(
 pathTemplate: "{phase}/{filename}.csv"
 catalogs:
   nested:
-    path: ignored
+    path: ready
     resources:
       file:
-        path: data/ready/a.csv
+        path: a.csv
 """)
     result = resolve_selection(descriptor, selector, write=True)
     resource = (
@@ -217,7 +216,7 @@ catalogs:
 
 def test_expanded_link_inherits_template_but_write_targets_only_origin(tmp_path):
     child = tmp_path / "child.yaml"
-    child.write_text("resources:\n  file:\n    path: data/ready/a.csv\n")
+    child.write_text("resources:\n  file:\n    path: ready/a.csv\n")
     parent = tmp_path / "parent.yaml"
     parent.write_text(
         'path: data\npathTemplate: "{phase}/{filename}.csv"\ncatalogs:\n  linked:\n    descriptor: child.yaml\n'

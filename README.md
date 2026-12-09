@@ -200,7 +200,14 @@ Discovery checks an explicit argument, then the activated descriptor, then a roo
 catalog, then `resources/descriptor.*`. A stale activation remains an error;
 Fileroute does not search parent directories.
 
-`Catalog.resourcePathTemplate` describes an artifact naming pattern relative to `path`.
+Each catalog and resource `path` is relative to its containing catalog. The root
+catalog starts at the transfer working root. A catalog with `path: build`, its
+child with `path: surveys`, and a resource with `path: schema.json` resolve to
+`build/surveys/schema.json`. A linked catalog inherits the same directory as an
+inline child. Use `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to
+preview conversion of working-root-relative paths from 0.3.0 and earlier.
+
+`Catalog.resourcePathTemplate` matches paths relative to the composed directory of the declaring catalog.
 `pathTemplate` is also accepted as an input alias. During `resolve`, Fileroute
 uses the [`parse`](https://pypi.org/project/parse/) library to extract named
 fields into each resource's `pathProperties` (`resource.path_properties` in
