@@ -140,7 +140,9 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         fallback: str,
         identity: str,
         target_owner: str | None,
+        parent_path: str | None,
     ) -> None:
+        directory = current.effective_path(parent_path)
         effective_targets = (
             current.targets if current.targets is not None else inherited_targets
         )
@@ -150,7 +152,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
                 key=key,
                 label=_artifact_label(current, fallback),
                 kind="catalog",
-                path=current.path,
+                path=directory,
                 entity_type=current.entity_type,
                 **node_details(current, identity, fallback if parent_key else None),
             )
@@ -171,7 +173,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
                     key=resource_key,
                     label=_artifact_label(resource, name),
                     kind="resource",
-                    path=resource.path,
+                    path=resource.effective_path(directory),
                     entity_type=resource.entity_type,
                     **node_details(resource, identity + "/resource:" + name, name),
                 )
@@ -206,6 +208,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
                 fallback=name,
                 identity=identity + "/catalog:" + name,
                 target_owner=owner,
+                parent_path=directory,
             )
 
     descend_catalog(
@@ -216,6 +219,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         fallback="Catalog",
         identity="catalog:root",
         target_owner=None,
+        parent_path=None,
     )
     return DescriptorGraph(tuple(nodes), tuple(edges))
 

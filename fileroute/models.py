@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from enum import StrEnum
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -434,7 +434,7 @@ class _Artifact(_Metadata):
     )
     path: str | None = Field(
         default=None,
-        description="Local artifact or directory path relative to the transfer root (current working directory by default). A catalog path anchors inherited target paths.",
+        description="Directory relative to the containing catalog. Omit to inherit its directory. The root catalog is relative to the transfer working root.",
         examples=["artifacts"],
     )
     sources: dict[str, _SourceLocation] = Field(
@@ -471,14 +471,30 @@ class _Artifact(_Metadata):
         examples=["File", "Directory", "Container"],
     )
 
+    def effective_path(self, parent: str | None = None) -> str | None:
+        """Compose an artifact path without I/O. Absolute metadata paths and URIs stand alone for template matching."""
+        if self.path is None:
+            return parent
+        path = self.path.replace("\\", "/")
+        if (
+            re.match(_URI_PATTERN, path)
+            or PureWindowsPath(path).drive
+            or path.startswith("/")
+        ):
+            return path
+        relative = PurePosixPath(path)
+        if not parent or parent == ".":
+            return str(relative)
+        if relative == PurePosixPath("."):
+            return parent
+        return f"{parent.rstrip('/')}/{relative}"
+
     @model_validator(mode="before")
     @classmethod
     def _reject_legacy_fields(cls, value: Any) -> Any:
         if isinstance(value, dict):
-            if "basepath" in value or "basePath" in value:
-                raise ValueError(
-                    "Use 'path' for the catalog directory instead of 'basepath' or 'basePath'"
-                )
+            if "basepath" in value:
+                raise ValueError("Use 'path' instead of 'basepath'")
             legacy = set(_ARTIFACT_LEGACY_FIELDS) & value.keys()
             if legacy:
                 raise ValueError(
@@ -508,7 +524,7 @@ class Resource(_Artifact):
 
     path: str = Field(
         min_length=1,
-        description="Required local artifact file path relative to the transfer root. Pull materializes this file; push publishes this file to targets.",
+        description="Required artifact file path relative to its containing catalog. Pull materializes this file and push publishes it.",
         examples=["artifacts/monthly-report.csv"],
     )
     format: str | None = Field(
@@ -544,9 +560,25 @@ class CatalogLink(_Metadata):
         return value
 
 
+def _catalog_path_input(data: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a catalog's basePath input without changing the authored mapping."""
+    if "basePath" not in data:
+        return data
+    result = data.copy()
+    path = result.pop("basePath")
+    if "path" in result and result["path"] != path:
+        raise ValueError("basePath and path must agree when both are provided")
+    result["path"] = path
+    return result
+
+
 def _catalog_schema(schema: dict[str, Any]) -> None:
-    """Expose the supported input alias even in a closed schema."""
+    """Expose catalog input aliases in the closed editor schema."""
     properties = schema["properties"]
+    properties["basePath"] = {
+        **properties["path"],
+        "description": "Catalog-only input alias for path. If both are supplied they must agree. Saved as path.",
+    }
     template = (
         properties.get("resourcePathTemplate") or properties["resource_path_template"]
     )
@@ -557,7 +589,7 @@ def _catalog_schema(schema: dict[str, Any]) -> None:
 
 
 class Catalog(_Artifact):
-    """Keyed resources and catalogs; paths retain transfer-root semantics.
+    """Keyed resources and catalogs with parent-relative artifact paths.
 
     Map keys are registered names. A linked catalog has its own descriptor file.
     """
@@ -599,6 +631,8 @@ class Catalog(_Artifact):
     @model_validator(mode="before")
     @classmethod
     def _reject_schema_key(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            value = _catalog_path_input(value)
         if isinstance(value, dict) and "pipelines" in value:
             raise ValueError(
                 "Catalog pipelines are not supported; compose explicit Python operations "

@@ -30,19 +30,19 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
         resources={
             "entry0": Resource(
                 title="one",
-                path="out/one.docx",
+                path="one.docx",
                 sources={"source": Location(path="one.qmd")},
             ),
             "entry1": Resource(
                 title="renamed",
-                path="out/three.docx",
+                path="three.docx",
                 targets={"target": Location(path=REMOTE + "/renamed.docx")},
             ),
-            "entry2": Resource(title="private", path="out/private.docx", targets={}),
+            "entry2": Resource(title="private", path="private.docx", targets={}),
         },
         catalogs={
             "nested": Catalog(
-                title="nested", resources={"two": Resource(path="out/sub/two.docx")}
+                title="nested", resources={"two": Resource(path="sub/two.docx")}
             )
         },
     )
@@ -184,7 +184,7 @@ def test_push_dry_run_and_reference_targets(tmp_path, monkeypatch):
         Catalog(
             path="out",
             targets={"target": Location(path=REMOTE)},
-            resources={"entry0": Resource(path="out/guide #1.docx")},
+            resources={"entry0": Resource(path="guide #1.docx")},
         ),
         child,
     )
@@ -305,13 +305,13 @@ def test_selected_push_inherits_targets_and_skips_unsupported_sibling(
 ):
     (tmp_path / "out/sub").mkdir(parents=True)
     (tmp_path / "out/sub/good.csv").write_text("good")
-    (tmp_path / "bad.csv").write_text("bad")
+    (tmp_path / "out/bad.csv").write_text("bad")
     path = descriptor(
         tmp_path,
         path="out",
         targets={"target": Location(path=REMOTE)},
         catalogs={
-            "batch": Catalog(resources={"good": Resource(path="out/sub/good.csv")}),
+            "batch": Catalog(resources={"good": Resource(path="sub/good.csv")}),
             "other": Catalog(
                 resources={
                     "bad": Resource(

@@ -16,12 +16,12 @@ catalogs:
         serviceType: SharePoint
     resources:
       guide:
-        path: docs/_output/guide.docx
+        path: guide.docx
         sources:
           quarto_draft:
             path: docs/guide.qmd
       internal:
-        path: docs/_output/internal.docx
+        path: internal.docx
         targets: {}
   research:
     descriptor: catalogs/research.yaml
@@ -39,7 +39,7 @@ name. Root descriptors may have a `title` for display.
 | `profile` | Optional catalog profile label (defaults to `fileroute-catalog`) |
 | `catalogs`, `resources` | Maps of registered names to catalogs/links or resources |
 | `descriptor` | Link to another **local catalog document**, relative to the containing file |
-| Catalog/resource `path` | Local artifact or directory, relative to the transfer working root |
+| Catalog/resource `path` | Artifact or directory relative to the containing catalog. The root catalog starts at the transfer working root. |
 | `sources`, `targets` | Maps of registered location identifiers. Omitted or null targets inherit, while `{}` opts out. |
 | `meta` | Optional custom metadata object with string keys and nested JSON values |
 | Source `path` | Local provenance or a human-readable path within the provider namespace |
@@ -62,7 +62,9 @@ Python operations and catalog the resulting artifacts when useful; see
 [DOCX and Markdown reviews](processing.md).
 
 Catalogs, resources, locations, and descriptor links reject unknown fields.
-Use `path` for the catalog directory. A top-level `basepath` is invalid.
+Use `path` for the catalog directory. Catalogs also accept the case-sensitive
+input alias `basePath`. If both fields appear, their values must agree.
+Saving writes `path`. The alias applies only to catalogs.
 Put custom properties such as `steps`, `params`, `type`, or `kwargs` inside
 `meta`. Custom values are preserved on save and have no effect on discovery,
 provider resolution, or transfers. Discovery's recorded provider observations
@@ -95,7 +97,7 @@ fileroute list --kind resource --format json
 fileroute list --select documentation.guide
 fileroute resolve --select documentation.guide
 fileroute update --select documentation.guide --title "Guide"
-fileroute add appendix --parent documentation --path docs/_output/appendix.docx
+fileroute add appendix --parent documentation --path appendix.docx
 ```
 
 The `add --source` and `--target` shortcuts register the location as `source`
@@ -154,9 +156,13 @@ generated catalog records each matched file and its captures. See the
 
 Links resolve relative to each containing file and cannot escape its directory.
 Canonical paths detect cycles, including symlink aliases. Reusing the same child
-under different registered names is allowed. Artifact paths remain relative to
-the **transfer working root** even inside linked documents. Transfers reject
-escaping paths and symlinks as before.
+under different registered names is allowed. Each linked root inherits the artifact
+directory of the catalog that includes it. Inside a catalog with `path: build`, a
+linked catalog with `path: schemas` and a resource with `path: survey.json` give
+`build/schemas/survey.json` under the transfer working root. Omit a catalog
+path to inherit its parent directory. Provider locators keep their own scope.
+Use `resolve --select` to see both the authored `artifactPath` and composed
+`effectivePath`. Transfers reject traversal, absolute paths and symlinks.
 
 Normal load/save keeps links authored. Read-only listing and planning expand
 links and retain the physical origin of every entry. Expanded views cannot be
@@ -324,7 +330,12 @@ conflicting S3 key/ID or an unscoped SharePoint ID) report the physical file and
 source selector. Correct them before rerunning. Root `name` becomes `title`
 when no title was supplied and moves into `meta` otherwise.
 
-Artifact paths are **not rebased** into the migration directory. Run transfers
+Migration converts working-root-relative paths from 0.3.0 and earlier to paths
+relative to each containing catalog, including linked documents. If a child
+artifact lies outside its catalog directory, move the entry to a common parent
+before migrating. Catalogs authored with `basePath` already use parent-relative
+paths. Migration canonicalizes that field and preserves child paths throughout
+the subtree, including across descriptor links. Run transfers
 from the original project working root or supply `root` through the Python API.
 Historical pre-`path`/`sources`/`targets` descriptor shapes are intentionally
 not carried forward as a second compatibility layer.
@@ -370,7 +381,7 @@ No parent-directory search is performed, and stale activations remain errors.
 `resourcePathTemplate` (input alias `pathTemplate`) describes a naming pattern.
 During resolution, named fields are extracted with the `parse` library into
 each Resource's `pathProperties` dictionary (`path_properties` in Python).
-Relative templates match relative to the declaring catalog's `path`; absolute
+Relative templates match within the declaring catalog's composed directory; absolute
 paths and URI templates match the whole resource path. The nearest template
 applies to descendant resources, with child templates replacing inherited ones.
 

@@ -30,6 +30,7 @@ from fileroute.descriptor import (
     resolve_selection,
     select as select_entry,
     _pointer_json_path,
+    _local_artifact_path,
 )
 from fileroute.models import (
     Catalog,
@@ -38,6 +39,7 @@ from fileroute.models import (
     normalize_entity_type,
     Location,
     _URI_PATTERN,
+    _catalog_path_input,
 )
 
 
@@ -46,7 +48,8 @@ def _check_discovery_output(catalog: Catalog, output: Path, root: Path) -> None:
     destination = output.resolve()
     for row in walk(catalog):
         if isinstance(row.model, Resource):
-            artifact = (root / row.model.path).resolve()
+            assert row.effective_path is not None
+            artifact = _local_artifact_path(row.effective_path, root)
             if destination.is_relative_to(artifact) or artifact.is_relative_to(
                 destination
             ):
@@ -169,8 +172,13 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                         )
                     )
         except (
-            OSError, ValueError, NotImplementedError, GraphApiError,
-            BotoCoreError, ClientError, S3UploadFailedError,
+            OSError,
+            ValueError,
+            NotImplementedError,
+            GraphApiError,
+            BotoCoreError,
+            ClientError,
+            S3UploadFailedError,
         ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -319,9 +327,6 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                         )
                 return
             result = _collect_discovery(sources, root, profile)
-            resources = [
-                row.model for row in walk(result) if isinstance(row.model, Resource)
-            ]
             if output is not None:
                 _check_discovery_output(result, output, root)
                 save(result, output)
@@ -330,11 +335,13 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     result.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 )
             else:
-                for resource in resources:
+                for row in walk(result):
+                    if not isinstance(row.model, Resource):
+                        continue
                     captures = json.dumps(
-                        resource.path_properties, default=str, ensure_ascii=False
+                        row.model.path_properties, default=str, ensure_ascii=False
                     )
-                    typer.echo(f"{resource.path} {captures}")
+                    typer.echo(f"{row.effective_path} {captures}")
         except (
             OSError,
             ValueError,
@@ -517,6 +524,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 raise typer.BadParameter(str(exc)) from exc
             target_label = f"{name} in {descriptor_path}"
 
+        if isinstance(target, Catalog):
+            try:
+                parsed = _catalog_path_input(parsed)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc)) from exc
         changed_properties: list[str] = []
         for property_name, raw_value in parsed.items():
             property_path = {
@@ -575,8 +587,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     "select it with --select '$.resources.guide.sources.source'"
                 )
             if property_path not in type(field_target).model_fields:
-                if property_path in {"basepath", "basePath"}:
+                if property_path == "basepath":
                     raise typer.BadParameter("Use --path for the catalog directory")
+                if property_path == "basePath":
+                    raise typer.BadParameter("--basePath applies only to catalogs")
                 raise typer.BadParameter(
                     f"Unknown descriptor field --{property_name}; use --meta with a JSON object for custom metadata"
                 )
@@ -716,6 +730,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                         ),
                         "name": reference.name,
                         "qualifiedName": reference.name_path,
+                        "effectivePath": reference.effective_path,
                         "kind": reference.entity_type,
                         "originDescriptor": str(reference.origin_descriptor),
                         "originSelector": _pointer_json_path(reference.origin_pointer),

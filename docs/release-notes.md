@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.4.0
+
+Catalog and resource paths now compose through their parents, including across
+descriptor links. A resource under `path: data` uses `path: report.csv` for
+the artifact at `data/report.csv`. Preview conversion of existing descriptors
+with `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run`.
+Catalogs accept `basePath` as an input alias and save it as `path`. Migration
+preserves the parent-relative paths already in use under `basePath`.
+
+Relative path templates match from the directory of the catalog that declares
+them. Typed captures, URI and absolute templates, discovery captures, and
+selected writes to the physical descriptor remain supported.
+[Descriptor paths and templates](descriptors.md).
+
 ## 0.3.0
 
 ### Breaking catalog contract

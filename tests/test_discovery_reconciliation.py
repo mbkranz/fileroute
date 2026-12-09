@@ -231,7 +231,8 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     assert (root_path.read_bytes(), child_path.read_bytes()) == initial
     written = report.writes[child_path]
     assert written.sources["source"].resource_path_template == "{name}.docx"
-    assert next(iter(written.resources.values())).path == "data/term.docx"
+    assert next(iter(written.resources.values())).path == "term.docx"
+    assert report.observations[0].local_path == "data/term.docx"
     assert list(written.resources) == ["term-docx"]
     assert report.as_dict()["complete"] is True
     # Applying only the reviewed owner proposal makes the next scan idempotent.

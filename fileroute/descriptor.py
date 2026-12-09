@@ -14,7 +14,7 @@ import tempfile
 from io import StringIO
 from collections.abc import Iterator
 from dataclasses import dataclass, field as dataclass_field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from pydantic import ValidationError
@@ -261,6 +261,7 @@ class EntityPath:
     origin_descriptor: Path | None = None
     origin_pointer: str = ""
     reference_chain: tuple[Path, ...] = ()
+    effective_path: str | None = None
 
     @property
     def name(self) -> str | None:
@@ -278,22 +279,31 @@ class EntityPath:
 def walk(catalog: Catalog, *, include_self: bool = False) -> Iterator[EntityPath]:
     """Walk keyed metadata without I/O, retaining origins from load()."""
 
-    def row(name, model, pointer):
+    def row(name, model, pointer, parent_path):
         origin = catalog._origins.get(pointer, (None, pointer, ()))
-        return EntityPath(name, model, pointer, *origin)
+        effective = (
+            None
+            if isinstance(model, CatalogLink)
+            else model.effective_path(parent_path)
+        )
+        return EntityPath(name, model, pointer, *origin, effective)
 
-    def descend(parent: Catalog, prefix: str = "", pointer: str = ""):
+    def descend(parent: Catalog, prefix: str, pointer: str, parent_path: str | None):
         for collection in ("resources", "catalogs"):
             for name, child in getattr(parent, collection).items():
                 name_path = ".".join(filter(None, (prefix, name)))
                 child_pointer = f"{pointer}/{collection}/{name}"
-                yield row(name_path, child, child_pointer)
+                entry = row(name_path, child, child_pointer, parent_path)
+                yield entry
                 if isinstance(child, Catalog):
-                    yield from descend(child, name_path, child_pointer)
+                    yield from descend(
+                        child, name_path, child_pointer, entry.effective_path
+                    )
 
+    root = row("", catalog, "", None)
     if include_self:
-        yield row("", catalog, "")
-    yield from descend(catalog)
+        yield root
+    yield from descend(catalog, "", "", root.effective_path)
 
 
 def find(
@@ -436,6 +446,15 @@ def local_path(path: str, root: Path, *, reject_symlinks: bool = False) -> Path:
     return resolved
 
 
+def _local_artifact_path(path: str, root: Path) -> Path:
+    """Materialize only portable, relative artifact paths beneath the working root."""
+    if PureWindowsPath(path).anchor or ".." in path.split("/") or "://" in path:
+        raise ValueError(
+            f"Expected a relative local artifact path without traversal outside its catalog: {path!r}"
+        )
+    return local_path(path, root, reject_symlinks=True)
+
+
 def resolve(
     catalog: Catalog,
     *,
@@ -511,6 +530,11 @@ class Selection:
     effective_targets: dict[str, Location] = dataclass_field(default_factory=dict)
     requested_selector: str = "$"
 
+    @property
+    def effective_path(self) -> str | None:
+        """Composed artifact path, including the selected entry's catalog ancestors."""
+        return None if isinstance(self.model, Location) else self.entry.effective_path
+
     def as_dict(self) -> dict:
         entity = self.model
         return {
@@ -528,6 +552,7 @@ class Selection:
             "artifactPath": getattr(entity, "path", None)
             if not isinstance(entity, Location)
             else None,
+            "effectivePath": self.effective_path,
             "referenceDescriptor": (
                 str(self.entry.origin_descriptor)
                 if not self.entry.origin_pointer and len(self.entry.reference_chain) > 1
@@ -606,34 +631,30 @@ def resolve_selection(
     def enrich(model):
         # Selection must retain the nearest declaring ancestor's template/base,
         # while provider resolution remains bounded to the selected scope.
-        inherited = None
+        wrapper = Catalog()
+        container = wrapper
+        pointer = ""
         for row in walk(expanded, include_self=True):
             if (
                 isinstance(row.model, Catalog)
-                and row.model.resource_path_template is not None
                 and row.json_pointer != selection.entry.json_pointer
                 and selection.entry.json_pointer.startswith(row.json_pointer + "/")
             ):
-                inherited = row.model
-        wrapper = Catalog(
-            path=inherited.path if inherited is not None else None,
-            resourcePathTemplate=(
-                inherited.resource_path_template if inherited is not None else None
-            ),
-            targets=(
-                selection.effective_targets
-                if isinstance(model, (Catalog, Resource)) and model.targets is None
-                else None
-            ),
-        )
+                ancestor = Catalog(
+                    path=row.model.path,
+                    resourcePathTemplate=row.model.resource_path_template,
+                )
+                container.catalogs["scope"] = ancestor
+                container = ancestor
+                pointer += "/catalogs/scope"
+        if isinstance(model, (Catalog, Resource)) and model.targets is None:
+            wrapper.targets = selection.effective_targets
         if isinstance(model, Catalog):
-            wrapper.catalogs["selected"] = model
-            resolved_wrapper = resolve(wrapper, online=online, profile=profile)
-            resolved = resolved_wrapper.catalogs["selected"]
+            container.catalogs["selected"] = model
+            pointer += "/catalogs/selected"
         elif isinstance(model, Resource):
-            wrapper.resources["selected"] = model
-            resolved_wrapper = resolve(wrapper, online=online, profile=profile)
-            resolved = resolved_wrapper.resources["selected"]
+            container.resources["selected"] = model
+            pointer += "/resources/selected"
         elif isinstance(model, Location):
             field, key = selection.origin_pointer.rsplit("/", 2)[-2:]
             owner = selection.entry.model
@@ -661,6 +682,8 @@ def resolve_selection(
             return resolved, {}
         else:
             return model, {}
+        resolved_wrapper = resolve(wrapper, online=online, profile=profile)
+        resolved = find(resolved_wrapper, pointer)
         effective = (
             resolved.targets
             if resolved.targets is not None
