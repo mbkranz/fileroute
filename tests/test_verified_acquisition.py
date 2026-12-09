@@ -179,7 +179,7 @@ def test_segment_inventory_skips_other_roots_and_compares_the_live_path(tmp_path
     )
     descriptor = tmp_path / "catalog.yaml"
     descriptor.write_text(
-        "path: stage\ntargets: []\nsources:\n- uri: https://drive.google.com/drive/folders/root\n  resourcePathTemplate: 'process/{stage}/{filename}'\n  matchPathSegments: true\n"
+        "path: stage\ntargets: {}\nsources:\n  source:\n    uri: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: 'process/{stage}/{filename}'\n    matchPathSegments: true\n"
     )
     report = discover_report(descriptor, root=tmp_path, client=drive)
     assert report.complete and "cache" not in visited

@@ -34,7 +34,9 @@ def collection(
     locator = {"uri" if "://" in path else "path": path}
     return Catalog(
         path="data",
-        sources=[Location(resourcePathTemplate=template, **locator, **source)],
+        sources={
+            "source": Location(resourcePathTemplate=template, **locator, **source)
+        },
     )
 
 
@@ -178,7 +180,8 @@ def test_dry_run_and_guards_observe_selection_and_links(tmp_path, monkeypatch):
             catalogs={"nested": CatalogLink(descriptor=child.name)},
             resources={
                 "concrete": Resource(
-                    path="ready.json", sources=[Location(uri="s3://bucket/ready.json")]
+                    path="ready.json",
+                    sources={"source": Location(uri="s3://bucket/ready.json")},
                 )
             },
         ),
@@ -218,12 +221,12 @@ def test_dry_run_and_guards_observe_selection_and_links(tmp_path, monkeypatch):
             resources={
                 "file": Resource(
                     path="ready.json",
-                    targets=[
-                        Location(
+                    targets={
+                        "target": Location(
                             path="https://tenant.sharepoint.com/sites/test/Docs",
                             resourcePathTemplate="{file}",
                         )
-                    ],
+                    },
                 )
             }
         ),
@@ -388,7 +391,7 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     assert json.loads(cli.stdout) == json.loads(output.read_text())
     (entry,) = result.resources.values()
     assert entry.path_properties == {"name": "group/Mike's café 10%"}
-    (source,) = entry.sources
+    (source,) = entry.sources.values()
     assert source.service_id == "report"
     assert source.uri == "https://drive.google.com/file/d/report/view"
     assert source.path == "group/Mike's café 10%.csv"

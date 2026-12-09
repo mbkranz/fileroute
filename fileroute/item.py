@@ -389,7 +389,7 @@ class ServiceItem(ABC):
             return Resource(
                 title=self.name,
                 path=self.path,
-                sources=[source],
+                sources={"source": source},
                 entityType="File",
                 format=format_str,
             )
@@ -409,7 +409,7 @@ class ServiceItem(ABC):
         return Catalog(
             title=self.name,
             path=self.path,
-            sources=[source],
+            sources={"source": source},
             entityType="Directory",
             resources=resources,
             catalogs=catalogs,

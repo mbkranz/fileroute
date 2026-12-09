@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import typer
+from boto3.exceptions import S3UploadFailedError
 from botocore.exceptions import BotoCoreError, ClientError
 
 from fileroute.commands.toolkit import (
@@ -90,10 +91,14 @@ def _add_resource_to_descriptor(
 
     if "source" in kwargs:
         source = kwargs.pop("source")
-        field = "uri" if isinstance(source, str) and re.match(_URI_PATTERN, source) else "path"
-        kwargs.setdefault("sources", [{field: source}])
+        field = (
+            "uri"
+            if isinstance(source, str) and re.match(_URI_PATTERN, source)
+            else "path"
+        )
+        kwargs.setdefault("sources", {"source": {field: source}})
     if "target" in kwargs:
-        kwargs.setdefault("targets", [{"path": kwargs.pop("target")}])
+        kwargs.setdefault("targets", {"target": {"path": kwargs.pop("target")}})
     from fileroute.models import validate_name
 
     validate_name(entity_name)
@@ -163,7 +168,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             )
                         )
                     )
-        except (OSError, ValueError, NotImplementedError, GraphApiError, BotoCoreError, ClientError) as exc:
+        except (
+            OSError, ValueError, NotImplementedError, GraphApiError,
+            BotoCoreError, ClientError, S3UploadFailedError,
+        ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
 
@@ -381,15 +389,20 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     catalog.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 )
         except (
-            OSError, ValueError, GoogleApiError, GoogleRefreshError, GraphApiError,
-            BotoCoreError, ClientError,
+            OSError,
+            ValueError,
+            GoogleApiError,
+            GoogleRefreshError,
+            GraphApiError,
+            BotoCoreError,
+            ClientError,
         ) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
 
     @app.command(
         "migrate",
-        help="Convert legacy source locators, named lists, and $ref links.",
+        help="Convert legacy location lists, custom metadata, source locators, and links.",
     )
     def migrate_command(
         descriptor: Path = typer.Argument(..., help="Legacy descriptor to read."),
@@ -459,7 +472,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             'fileroute update --title "Hello" --description "hello"',
             'fileroute update --name file1 --title "Hello" --description "hello"',
             "fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'",
-            "fileroute update --select /resources/guide/sources/0 --locate-by serviceId",
+            "fileroute update --select /resources/guide/sources/source --locate-by serviceId",
         ),
     )
     def update_command(
@@ -542,7 +555,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     raise typer.BadParameter(
                         "--service-type requires exactly one source for this entity."
                     )
-                field_target = sources[0]
+                (field_target,) = sources.values()
             if property_path in {
                 "service_type",
                 "auth_profile",
@@ -559,7 +572,13 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             } and not isinstance(field_target, Location):
                 raise typer.BadParameter(
                     f"--{property_name} requires a source or target location; "
-                    "select it with --select '$.resources.guide.sources[0]'"
+                    "select it with --select '$.resources.guide.sources.source'"
+                )
+            if property_path not in type(field_target).model_fields:
+                if property_path in {"basepath", "basePath"}:
+                    raise typer.BadParameter("Use --path for the catalog directory")
+                raise typer.BadParameter(
+                    f"Unknown descriptor field --{property_name}; use --meta with a JSON object for custom metadata"
                 )
             if getattr(field_target, property_path, None) != value:
                 setattr(field_target, property_path, value)
@@ -638,11 +657,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             model = load(descriptor_path, resolve_references=True)
             references = list(walk(model))
             location_rows = [
-                (f"{row.json_pointer}/{field_name}/{index}", location)
+                (f"{row.json_pointer}/{field_name}/{key}", location)
                 for row in walk(model, include_self=True)
                 if not isinstance(row.model, CatalogLink)
                 for field_name in ("sources", "targets")
-                for index, location in enumerate(getattr(row.model, field_name) or [])
+                for key, location in (getattr(row.model, field_name) or {}).items()
             ]
             if select is not None and select != "$":
                 selected = find(model, select)
@@ -710,7 +729,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             location.service_type.value
                             for field in ("sources", "targets")
                             for location in (
-                                getattr(reference.model, field, None) or []
+                                (getattr(reference.model, field, None) or {}).values()
                             )
                             if location.service_type is not None
                         }),
@@ -770,15 +789,15 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             if resource_path:
                 details.append(f"path={resource_path}")
             for field in ("sources", "targets"):
-                for index, location in enumerate(getattr(item, field, None) or []):
-                    pointer = f"{reference.json_pointer}/{field}/{index}"
+                for key, location in (getattr(item, field, None) or {}).items():
+                    pointer = f"{reference.json_pointer}/{field}/{key}"
                     details.append(
                         f"{field}={display_locator(pointer, location)} ({_pointer_json_path(pointer)})"
                     )
             services = sorted({
                 location.service_type.value
                 for field in ("sources", "targets")
-                for location in (getattr(item, field, None) or [])
+                for location in (getattr(item, field, None) or {}).values()
                 if location.service_type is not None
             })
             if services:

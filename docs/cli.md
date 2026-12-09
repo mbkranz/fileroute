@@ -20,7 +20,7 @@ $ fileroute [OPTIONS] COMMAND [ARGS]...
 * `pull`: Materialize a single remote source into...
 * `discover`: Find remote files and build a catalog;...
 * `resolve`: Preview locators offline; --online...
-* `migrate`: Convert legacy source locators, named...
+* `migrate`: Convert legacy location lists, custom...
 * `update`: Update descriptor-root or resource...
 * `activate`: Activate a descriptor for later commands.
 * `list`: List registered names, origins, exact...
@@ -123,7 +123,7 @@ $ fileroute resolve [OPTIONS] [DESCRIPTOR]
 
 ## `fileroute migrate`
 
-Convert legacy source locators, named lists, and $ref links.
+Convert legacy location lists, custom metadata, source locators, and links.
 
 **Usage**:
 
@@ -173,7 +173,7 @@ fileroute update --select '$.catalogs.docs.resources.guide' --title 'Hello'
 ```
 
 ```bash
-fileroute update --select /resources/guide/sources/0 --locate-by serviceId
+fileroute update --select /resources/guide/sources/source --locate-by serviceId
 ```
 
 ## `fileroute activate`

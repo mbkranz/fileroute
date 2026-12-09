@@ -22,8 +22,8 @@ def observed(
 ):
     return Resource(
         path=f"data/{name}",
-        sources=[
-            Location(
+        sources={
+            "source": Location(
                 uri=f"https://drive.google.com/file/d/{item_id}/view",
                 serviceType="GoogleDrive",
                 serviceId=item_id,
@@ -37,7 +37,7 @@ def observed(
                     "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 },
             )
-        ],
+        },
     )
 
 
@@ -60,7 +60,8 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
     original = original.model_copy(
         update={"path": "reviewed/term.md", "title": "Reviewed title"}
     )
-    original.sources[0].model_extra["custom"] = {"retain": True}
+    original.sources["working"] = original.sources.pop("source")
+    original.sources["working"].meta["custom"] = {"retain": True}
     catalog = Catalog(resources={"stable_term": original})
     fresh = observed("other/renamed.docx", version="2", parent="new-folder")
 
@@ -71,12 +72,10 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
     assert list(report.catalog.resources) == ["stable_term"]
     resource = report.catalog.resources["stable_term"]
     assert resource.path == "reviewed/term.md" and resource.title == "Reviewed title"
-    assert resource.sources[0].model_extra["custom"] == {"retain": True}
+    assert list(resource.sources) == ["working"]
+    assert resource.sources["working"].meta["custom"] == {"retain": True}
     assert report.observations[0].statuses == ["renamed", "moved", "changed"]
-    assert (
-        catalog.resources["stable_term"].sources[0].model_extra["discovery"]["version"]
-        == "1"
-    )
+    assert catalog.resources["stable_term"].sources["working"].discovery.version == "1"
 
 
 def test_complete_empty_scan_reports_missing_without_deletion(tmp_path):
@@ -185,14 +184,14 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     root = Catalog(catalogs={"terms": CatalogLink(descriptor="terms.yaml")})
     child = Catalog(
         path="data",
-        targets=[],
-        sources=[
-            Location(
+        targets={},
+        sources={
+            "source": Location(
                 uri="https://drive.google.com/drive/folders/folder",
                 serviceType="GoogleDrive",
                 resourcePathTemplate="{name}.docx",
             )
-        ],
+        },
     )
     root_path, child_path = tmp_path / "catalog.yaml", tmp_path / "terms.yaml"
     save(root, root_path)
@@ -231,7 +230,7 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     assert isinstance(load(root_path).catalogs["terms"], CatalogLink)
     assert (root_path.read_bytes(), child_path.read_bytes()) == initial
     written = report.writes[child_path]
-    assert written.sources[0].resource_path_template == "{name}.docx"
+    assert written.sources["source"].resource_path_template == "{name}.docx"
     assert next(iter(written.resources.values())).path == "data/term.docx"
     assert list(written.resources) == ["term-docx"]
     assert report.as_dict()["complete"] is True
@@ -265,7 +264,8 @@ def test_move_between_scopes_keeps_original_owner_key_and_local_path(tmp_path):
 def test_disappearing_optional_metadata_reports_unknown(tmp_path):
     current = observed()
     fresh = observed()
-    fresh.sources[0].model_extra["discovery"].pop("version")
+    fresh.sources["source"].discovery.version = None
+    fresh.sources["source"].discovery.model_fields_set.discard("version")
     report = reconcile(
         tmp_path,
         Catalog(resources={"term": current}),
@@ -319,7 +319,7 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
             driveId="same-drive",
             discovery={"scope": "", "name": filename, "relativePath": filename},
         )
-        return Resource(path="authored/term.md", sources=[source])
+        return Resource(path="authored/term.md", sources={"source": source})
 
     prior = resource("old.docx")
     fresh = resource("renamed.docx")
@@ -330,17 +330,19 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
     )
     updated = report.catalog.resources["stable"]
     assert updated.path == "authored/term.md"
-    assert updated.sources[0].path == "renamed.docx"
-    assert updated.sources[0].service_id == "same-file"
+    assert updated.sources["source"].path == "renamed.docx"
+    assert updated.sources["source"].service_id == "same-file"
 
 
 def test_inventory_preserves_authored_artifacts_and_publication_choices(tmp_path):
     raw = observed("raw.docx", item_id="existing")
-    raw.targets = []
+    raw.targets = {}
     catalog = Catalog(
         resources={"raw": raw, "markdown": Resource(path="reviewed.md", format="md")},
-        targets=[Location(path="https://drive.google.com/drive/folders/published")],
-        params={"type": "literal", "steps": ["retained metadata"]},
+        targets={
+            "target": Location(path="https://drive.google.com/drive/folders/published")
+        },
+        meta={"params": {"type": "literal", "steps": ["retained metadata"]}},
     )
     report = reconcile(
         tmp_path,
@@ -357,9 +359,9 @@ def test_inventory_preserves_authored_artifacts_and_publication_choices(tmp_path
     )
     assert set(report.catalog.resources) == {"raw", "markdown", "new"}
     assert report.catalog.resources["raw"].path == "data/raw.docx"
-    assert report.catalog.resources["raw"].targets == []
+    assert report.catalog.resources["raw"].targets == {}
     assert report.catalog.resources["markdown"] == catalog.resources["markdown"]
-    assert report.catalog.model_extra == catalog.model_extra
+    assert report.catalog.meta == catalog.meta
     assert report.catalog.resources["new"].path == "data/new.docx"
     assert report.catalog.resources["new"].targets is None
     assert not (tmp_path / "data").exists()
@@ -369,9 +371,9 @@ def test_inventory_keeps_native_google_document_observation_without_declaring_co
     tmp_path,
 ):
     native = observed("Native document")
-    native.sources[0].model_extra["discovery"]["mimeType"] = (
-        "application/vnd.google-apps.document"
-    )
+    native.sources[
+        "source"
+    ].discovery.mime_type = "application/vnd.google-apps.document"
     report = reconcile(
         tmp_path, Catalog(), [DiscoveryScan(scope="", resources={"native": native})]
     )
@@ -420,7 +422,7 @@ def test_report_compares_previous_complete_inventory_without_writing(
 ):
     path = tmp_path / "catalog.yaml"
     path.write_text(
-        "path: local\ntargets: []\nsources:\n  - uri: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: '{stage}/{filename}'\n"
+        "path: local\ntargets: {}\nsources:\n  source:\n    uri: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: '{stage}/{filename}'\n"
     )
     scans = iter([
         [DiscoveryScan(scope="", resources={"file": observed("Review/term.docx")})],
@@ -465,12 +467,18 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     save(
         Catalog(
             path="data",
-            targets=[],
-            sources=[root_address],
+            targets={},
+            sources={"source": root_address},
             resources={
-                "authored": Resource(path="reviewed/term.md", sources=[authored]),
-                "uncovered": Resource(path="reviewed/report.md", sources=[uncovered]),
-                "skipped": Resource(path="reviewed/skipped.csv", sources=[skipped]),
+                "authored": Resource(
+                    path="reviewed/term.md", sources={"source": authored}
+                ),
+                "uncovered": Resource(
+                    path="reviewed/report.md", sources={"source": uncovered}
+                ),
+                "skipped": Resource(
+                    path="reviewed/skipped.csv", sources={"source": skipped}
+                ),
             },
         ),
         path,
@@ -479,8 +487,8 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
 
     def scan(item_id):
         resource = observed(item_id=item_id)
-        resource.sources[0].root_id = "folder"
-        resource.sources[0].path = "term.docx"
+        resource.sources["source"].root_id = "folder"
+        resource.sources["source"].path = "term.docx"
         return [
             DiscoveryScan(
                 scope="", resources={"candidate": resource}, root=scanned_root
@@ -497,7 +505,7 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     assert rows["skipped"].statuses == ["unknown"]
     assert rows["authored"].statuses == ["changed"]
     assert rows["authored"].service_id == "replacement"
-    source = second.catalog.resources["authored"].sources[0]
+    source = second.catalog.resources["authored"].sources["source"]
     assert source.source_locator() == ("path", "Review/term.docx")
     assert source.drive == scope.get("drive") and source.drive_id == scope.get(
         "driveId"
@@ -524,19 +532,19 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
     scopes = {
         drive: Catalog(
             path=drive,
-            targets=[],
-            sources=[
-                Location(
+            targets={},
+            sources={
+                "source": Location(
                     serviceType="SharePoint",
                     serviceId="root",
                     driveId=drive,
                     resourcePathTemplate="{filename}",
                 )
-            ],
+            },
             resources={
                 "authored": Resource(
                     path=f"reviewed/{drive}.md",
-                    sources=[make_source(drive, "old.docx")],
+                    sources={"source": make_source(drive, "old.docx")},
                 )
             },
         )
@@ -549,11 +557,11 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
         return [
             DiscoveryScan(
                 scope=drive,
-                root=catalog.sources[0],
+                root=catalog.sources["source"],
                 resources={
                     "candidate": Resource(
                         path=f"{drive}/{filename}",
-                        sources=[make_source(drive, filename)],
+                        sources={"source": make_source(drive, filename)},
                     )
                 },
             )
@@ -573,6 +581,6 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
         "second": ["unchanged"],
     }
     assert (
-        second.catalog.catalogs["first"].resources["authored"].sources[0].path
+        second.catalog.catalogs["first"].resources["authored"].sources["source"].path
         == "new.docx"
     )

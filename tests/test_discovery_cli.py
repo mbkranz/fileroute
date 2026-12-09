@@ -22,19 +22,19 @@ def test_discovery_output_cannot_alias_acquired_artifact(
     descriptor = tmp_path / "catalog.yaml"
     document = Catalog(
         path="data",
-        targets=[],
-        sources=[
-            Location(
+        targets={},
+        sources={
+            "source": Location(
                 uri="https://drive.google.com/drive/folders/folder",
                 resourcePathTemplate="{filename}",
             )
-        ],
+        },
     )
     save(document, descriptor)
     generated = document.model_copy(deep=True)
     generated.resources["term"] = Resource(
         path="data/term.md",
-        sources=[Location(uri="https://drive.google.com/file/d/file/view")],
+        sources={"source": Location(uri="https://drive.google.com/file/d/file/view")},
     )
     output = tmp_path / "data/term.md"
     if existing:
@@ -59,11 +59,11 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
         uri="https://drive.google.com/drive/folders/existing-folder",
         resourcePathTemplate="{filename}",
     )
-    catalog = Catalog(path="acquired", targets=[], sources=[source])
+    catalog = Catalog(path="acquired", targets={}, sources={"source": source})
     discovered = Resource(
         path="acquired/term.docx",
-        sources=[
-            Location(
+        sources={
+            "source": Location(
                 uri="https://drive.google.com/file/d/existing-file/view",
                 serviceType="GoogleDrive",
                 serviceId="existing-file",
@@ -75,7 +75,7 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
                     "version": "1",
                 },
             )
-        ],
+        },
     )
     report = reconcile_discovery(
         ReconcileDiscoveryRequest(
@@ -90,7 +90,7 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     assert len(entries) == 1
     assert entries[0].local == tmp_path / "acquired/term.docx"
     assert set(load(descriptor).resources) == {"term"}
-    assert load(descriptor).sources[0].resource_path_template == "{filename}"
+    assert load(descriptor).sources["source"].resource_path_template == "{filename}"
 
 
 def test_incomplete_discovery_cli_reports_observations_without_writing(
@@ -102,13 +102,13 @@ def test_incomplete_discovery_cli_reports_observations_without_writing(
     save(
         Catalog(
             path="data",
-            targets=[],
-            sources=[
-                Location(
+            targets={},
+            sources={
+                "source": Location(
                     uri="https://drive.google.com/drive/folders/existing-folder",
                     resourcePathTemplate="{filename}",
                 )
-            ],
+            },
         ),
         descriptor,
     )

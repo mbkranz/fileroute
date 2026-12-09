@@ -4,24 +4,53 @@ import json
 import pytest
 from typer.testing import CliRunner
 from fileroute.cli import app
-from fileroute.models import Catalog, CatalogLink, Resource
+from fileroute.models import Catalog, CatalogLink, Location, Resource
 from fileroute.descriptor import load, save, walk, find, select
 
 
 def test_roundtrip_preserves_metadata_and_mutated_defaults(tmp_path):
-    model = Catalog(custom={"owner": "team"})
+    model = Catalog()
+    model.meta["custom"] = {"owner": "team"}
+    model.catalogs["linked"] = CatalogLink(descriptor="child.yaml", meta={"note": None})
     model.resources["guide"] = Resource(
-        path="guide.docx", targets=[], schema={"fields": [{"name": "id"}]}
+        path="guide.docx", targets={}, meta={"schema": {"fields": [{"name": "id"}]}}
     )
+    source = Location(path="guide.qmd")
+    source.meta["observations"] = [None, {"nested": [True, 1, 1.5, "text"]}]
+    model.resources["guide"].sources["quarto"] = source
     for suffix in ("json", "yaml"):
         path = tmp_path / f"catalog.{suffix}"
         save(model, path)
         result = load(path)
-        assert result.resources["guide"].targets == []
-        assert (
-            result.resources["guide"].model_extra["schema"]["fields"][0]["name"] == "id"
-        )
-        assert result.model_extra["custom"] == {"owner": "team"}
+        assert result.resources["guide"].targets == {}
+        assert result.resources["guide"].meta["schema"]["fields"][0]["name"] == "id"
+        assert result.meta["custom"] == {"owner": "team"}
+        assert result.catalogs["linked"].meta == {"note": None}
+        assert result.resources["guide"].sources["quarto"].meta == source.meta
+
+
+@pytest.mark.parametrize(
+    "data, hint",
+    [
+        ({"catalogs": {"archive": {"basepath": "out"}}}, "Use 'path'"),
+        ({"sources": [{"path": "local"}]}, "fileroute migrate INPUT OUTPUT_DIR"),
+        ({"targets": []}, "fileroute migrate INPUT OUTPUT_DIR"),
+        ({"custom": True}, "move them into meta"),
+    ],
+)
+def test_load_rejects_legacy_descriptors_with_guidance(tmp_path, data, hint):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=hint):
+        load(path)
+
+
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), {1: "number key"}, (1, 2)]
+)
+def test_metadata_requires_json_values(value):
+    with pytest.raises(ValueError, match="meta"):
+        Catalog(meta={"invalid": value})
 
 
 def test_nested_links_lazy_provenance_and_shared_child(tmp_path):

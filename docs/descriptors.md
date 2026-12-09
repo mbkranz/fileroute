@@ -1,9 +1,9 @@
 # Descriptors
 
-A descriptor is a local YAML or JSON `Catalog`. Its `catalogs` and `resources`
-are **keyed maps**: each key is the registered name, with no repeated `name`
-field. `CatalogLink` composes another catalog file through `descriptor`.
-`Location` records upstream provenance or a publication destination.
+A descriptor is a local YAML or JSON `Catalog`. Its `catalogs`, `resources`,
+`sources`, and `targets` are keyed by registered names. The registered name
+appears once as the map key. `CatalogLink` composes another catalog file through
+`descriptor`. `Location` records upstream provenance or a publication destination.
 
 ```yaml
 profile: fileroute-catalog
@@ -11,16 +11,18 @@ catalogs:
   documentation:
     path: docs/_output
     targets:
-      - path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
+      published_guides:
+        path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
         serviceType: SharePoint
     resources:
       guide:
         path: docs/_output/guide.docx
         sources:
-          - path: docs/guide.qmd
+          quarto_draft:
+            path: docs/guide.qmd
       internal:
         path: docs/_output/internal.docx
-        targets: []
+        targets: {}
   research:
     descriptor: catalogs/research.yaml
 ```
@@ -38,7 +40,8 @@ name. Root descriptors may have a `title` for display.
 | `catalogs`, `resources` | Maps of registered names to catalogs/links or resources |
 | `descriptor` | Link to another **local catalog document**, relative to the containing file |
 | Catalog/resource `path` | Local artifact or directory, relative to the transfer working root |
-| `sources`, `targets` | Ordered location lists; missing/null targets inherit, `[]` opts out |
+| `sources`, `targets` | Maps of registered location identifiers. Omitted or null targets inherit, while `{}` opts out. |
+| `meta` | Optional custom metadata object with string keys and nested JSON values |
 | Source `path` | Local provenance or a human-readable path within the provider namespace |
 | Source `uri` | Absolute provider URI or external provenance link |
 | Target `path` | Required target address, still a URL or scoped remote path |
@@ -58,19 +61,23 @@ desired child format for a folder target. For other transformations, use ordinar
 Python operations and catalog the resulting artifacts when useful; see
 [DOCX and Markdown reviews](processing.md).
 
-Catalog `pipelines` and location `afterPull`/`beforePush` (including snake_case
-spellings) are rejected with migration guidance. Other metadata extensions
-remain supported, including literal `steps`, `params`, `type`, or `kwargs`
-properties. No descriptor migration deletes resources or changes targets for you.
+Catalogs, resources, locations, and descriptor links reject unknown fields.
+Use `path` for the catalog directory. A top-level `basepath` is invalid.
+Put custom properties such as `steps`, `params`, `type`, or `kwargs` inside
+`meta`. Custom values are preserved on save and have no effect on discovery,
+provider resolution, or transfers. Discovery's recorded provider observations
+use the defined `discovery` object on locations.
 
 Names match `[A-Za-z_][A-Za-z0-9_-]*`. Use `title` for spaces and punctuation.
 Names are case-insensitive for lookup and cannot collide within one parent,
 including across its resource and catalog maps. Names reused under different
 parents are addressed by a qualified name such as `documentation.guide`.
 A bare name works when unique. Links cannot mix `descriptor` with inline fields.
+Source and target identifiers are unique within their respective maps,
+case-insensitively. Use the authored spelling in structural selectors. Location
+identifiers have no effect on the provider, locator, or transfer order.
 
-Unknown extension metadata survives round trips. YAML comments, styles, and
-mapping order are preserved where practical; exact whitespace is not guaranteed.
+YAML comments, styles, and mapping order are preserved where practical.
 Custom tags such as `!include` are rejected. `profile` is a label, not a
 network-fetched schema. Use `fileroute migrate` to convert older descriptors
 with `$schema` to `profile`. The format uses Data Package and
@@ -91,6 +98,10 @@ fileroute update --select documentation.guide --title "Guide"
 fileroute add appendix --parent documentation --path docs/_output/appendix.docx
 ```
 
+The `add --source` and `--target` shortcuts register the location as `source`
+or `target`, respectively. Supply a keyed JSON object with `--sources` or
+`--targets` to choose your own identifiers.
+
 The positional argument of `list` and `resolve` is always a descriptor **file**;
 `--select` chooses an entry within it. `list` shows exact names, qualified names,
 structural selectors, and origin files. JSON retains the `entities`, `selectors`,
@@ -104,16 +115,16 @@ Exact JSONPath and JSON Pointer addresses remain available:
 
 ```bash
 fileroute list --select 'catalogs.documentation.resources.guide'
-fileroute update --select '$.catalogs.documentation.resources.guide.targets[0]' --drive-id 'b!ABC'
+fileroute update --select '$.catalogs.documentation.targets.published_guides' --drive-id 'b!ABC'
 fileroute list --select '/catalogs/documentation/resources/guide'
 ```
 
-The target-edit example requires an authored target on `guide`; inherited targets
-must be edited on their owner. The leading `$` is optional. Quoted keys such as
-`$['resources']['monthly-report']` work. `sources` and `targets` use numeric
-indices and must be the final step. Wildcards, filters, projections, and arbitrary
-extension-field selection are not supported. Use `fileroute list` to copy exact
-addresses. Names remain stable when map order changes; location indices do not.
+Edit inherited targets on their declaring catalog. The leading `$` is optional.
+Quoted keys such as `$['resources']['monthly-report']` work. CLI selectors
+address whole locations by key. For example,
+`$.catalogs.documentation.resources.guide.sources.quarto_draft` selects the
+source whose `path` is `docs/guide.qmd`. Use `fileroute list` to copy exact
+addresses.
 Registered names take precedence over rootless structural syntax. Use the explicit
 `$`/Pointer address shown by `list` to request a structural address unambiguously.
 
@@ -125,7 +136,7 @@ authoritative source locator identifies a remote folder or S3 prefix, and its
 Named fields become `pathProperties`. For example,
 `{survey_id}/definition_v{revision:d}.json` captures an integer revision.
 
-Discovery catalogs are input-only. Set `targets: []` to clear inherited targets.
+Discovery catalogs are input-only. Set `targets: {}` to clear inherited targets.
 Use `--select` to scope discovery to a catalog and its descendants. Each
 selected root with a template must yield a match. Duplicate local paths or
 catalog names stop discovery before it saves a catalog.
@@ -156,8 +167,9 @@ file explicitly to edit inside it.
 `resolve FILE --write` edits only FILE and preserves child links.
 `resolve FILE --select NAME --write` edits only the selected entry's **origin
 file**, identified in the JSON response. A selected catalog writes its authored
-subtree while preserving deeper links. Inherited targets are reported as
-`effectiveTargets` but are never copied onto a child by write-back.
+subtree while preserving deeper links. `effectiveTargets` reports the effective
+mapping with its location identifiers. Write-back leaves inherited targets on
+their declaring catalog.
 
 ## Location resolution
 
@@ -190,10 +202,12 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
         authProfile: work-reader
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
+      partner_dropoff:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
         authProfile: partner-writer
 ```
 
@@ -249,7 +263,8 @@ resources:
   report:
     path: artifacts/report.docx
     sources:
-      - serviceType: GoogleDrive
+      monthly_report:
+        serviceType: GoogleDrive
         locateBy: serviceId
         serviceId: FILE_ID
         rootId: FOLDER_ID
@@ -261,14 +276,14 @@ Here `rootId` and `path` record where the file was observed. With `locateBy: pat
 they control lookup, and a replacement yields a new observed ID.
 `resolve --online --write` refreshes observations or removes an unverified path.
 `pull` reports the item it read without editing the descriptor. Use
-`fileroute update --select /resources/report/sources/0 --locate-by path` to
+`fileroute update --select /resources/report/sources/monthly_report --locate-by path` to
 switch the example source to path lookup.
 
 ## Migrate the old format
 
-Use explicit migration for URLs in source `path`, source `remotePath`, implicit
-lookup order, and the retired `binding.by` selector. The same command handles
-older named lists and `$ref` links.
+Use explicit migration for source and target lists, custom properties outside
+`meta`, and earlier formats with URLs in source `path`, source `remotePath`,
+implicit lookup order, the retired `binding.by` selector, or `$ref` links.
 
 ```bash
 fileroute migrate config/fileroute.yaml migrated/ --dry-run
@@ -277,17 +292,37 @@ fileroute list migrated/fileroute.yaml
 ```
 
 The command converts the whole linked file graph, preserves separate child files,
-and reports every source/output path, registered name, and link. Output must be
+and reports every source/output path, registered catalog or resource name, and link. Output must be
 a new directory. Conversion stages and validates all files before publishing the
 directory atomically; inputs remain untouched. Shared children are written once.
-Missing, invalid, or colliding names produce a file/entry error; edit those names
-explicitly and rerun. Migration moves source URLs to `uri`, keeps usable paths,
+For a location list item, migration uses an explicit `name` if present. Otherwise
+it uses the known provider (`sharepoint`, `googledrive`, or `s3`) or `local`
+for a local provenance path. Add distinct `name` fields to colliding items,
+or give an unrecognized location an explicit name. For example:
+
+```yaml
+targets:
+  - name: monthly
+    path: https://drive.google.com/drive/folders/MONTHLY
+  - name: archive
+    path: https://drive.google.com/drive/folders/ARCHIVE
+```
+
+These targets become `targets.monthly` and `targets.archive`. An empty legacy
+target list becomes `targets: {}`. Missing and null targets still inherit.
+Previously accepted custom properties move into `meta`. If the same key exists
+there, reconcile the two values and rerun. Fix likely operational misspellings
+before migrating. For example, replace a catalog's `basepath` with `path`.
+If a flagged property is intentional custom metadata, move it into `meta`
+yourself.
+
+Migration moves source URLs to `uri`, keeps usable paths,
 and writes the selected field as `locateBy`, for example converting
 `binding: {by: [path]}` to `locateBy: path`. It may re-encode a legacy S3 URL to
 preserve the exact key that was read. Ambiguous source addresses (for example a
 conflicting S3 key/ID or an unscoped SharePoint ID) report the physical file and
-source selector. Correct them before rerunning. Root `name` metadata becomes
-`title` when no title was supplied. Target fields and inheritance are unchanged.
+source selector. Correct them before rerunning. Root `name` becomes `title`
+when no title was supplied and moves into `meta` otherwise.
 
 Artifact paths are **not rebased** into the migration directory. Run transfers
 from the original project working root or supply `root` through the Python API.
@@ -303,15 +338,16 @@ from fileroute.descriptor import save, load, find, resolve_selection
 catalog = Catalog(resources={
     "guide": Resource(
         path="docs/guide.docx",
-        sources=[Location(path="docs/guide.qmd")],
-        targets=[Location(
+        sources={"quarto_draft": Location(path="docs/guide.qmd")},
+        targets={"mirrored_guide_on_spo": Location(
             path="https://contoso.sharepoint.com/sites/dev/Docs/guide.docx",
             serviceType="SharePoint",
-        )],
+        )},
     ),
 })
 save(catalog, "config/fileroute.yaml")
 assert find(load("config/fileroute.yaml"), "guide").path == "docs/guide.docx"
+assert catalog.resources["guide"].sources["quarto_draft"].path == "docs/guide.qmd"
 selection = resolve_selection("config/fileroute.yaml", "guide")
 print(selection.as_dict())
 ```

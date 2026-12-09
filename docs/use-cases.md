@@ -21,10 +21,13 @@ resources:
   monthly-report:
     path: artifacts/monthly-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
-      - path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+      retention_copy:
+        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
 ```
 <!-- example:sharepoint-two-targets:end -->
 
@@ -60,9 +63,11 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
-      - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+      partner_review_copy:
+        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
 ```
 <!-- example:sharepoint-google-drive:end -->
 
@@ -89,10 +94,13 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
-      - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
+      partner_review_copy:
+        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
 ```
 <!-- example:sharepoint-mixed-targets:end -->
 
@@ -121,11 +129,15 @@ resources:
   guide:
     path: docs/_output/guide.docx
     sources:
-      - path: docs/guide.qmd
+      quarto_draft:
+        path: docs/guide.qmd
     targets:
-      - path: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
-      - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
-      - path: s3://example-docs/guide.docx
+      mirrored_guide_on_spo:
+        path: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
+      partner_review_copy:
+        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+      archived_guide:
+        path: s3://example-docs/guide.docx
 ```
 <!-- example:local-three-targets:end -->
 
@@ -165,15 +177,18 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
         authProfile: work-reader
     targets:
-      - path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
+      partner_dropoff:
+        path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
         authProfile: partner-writer
   archive-report:
     path: artifacts/archive-report.csv
     sources:
-      - uri: s3://example-reports/monthly/archive-report.csv
+      archived_report:
+        uri: s3://example-reports/monthly/archive-report.csv
         authProfile: archive-reader
 ```
 <!-- example:profile-identities:end -->
@@ -231,19 +246,22 @@ catalogs:
   specifications:
     path: data/specifications
     sources:
-      - uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/Specs
+      specification_library:
+        uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/Specs
         resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
         authProfile: sharepoint-reader
   definitions:
     path: data/definitions
     sources:
-      - uri: s3://example-survey-source/definitions/
+      definition_prefix:
+        uri: s3://example-survey-source/definitions/
         resourcePathTemplate: "{environment}/{survey_id}/definition_v{revision:d}.json"
         authProfile: s3-reader
   drive_references:
     path: data/references
     sources:
-      - uri: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
+      reference_folder:
+        uri: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
         resourcePathTemplate: "{survey_id}/{title}-v{revision:d}.docx"
         authProfile: drive-reader
 ```
@@ -280,11 +298,11 @@ environment, survey ID, and revision. Pull reads the object at that key when
 the transfer runs.
 
 ```yaml
-targets: []
+targets: {}
 catalogs:
   definitions:
     path: data/definitions
-    targets: []
+    targets: {}
     resources:
       dev-2001-definition_v27-json:
         path: data/definitions/dev/2001/definition_v27.json
@@ -293,7 +311,8 @@ catalogs:
           survey_id: "2001"
           revision: 27
         sources:
-          - uri: s3://example-survey-source/definitions/dev/2001/definition_v27.json
+          definition_prefix:
+            uri: s3://example-survey-source/definitions/dev/2001/definition_v27.json
             serviceType: S3
             serviceId: "example-survey-source:definitions/dev/2001/definition_v27.json"
             locateBy: serviceId

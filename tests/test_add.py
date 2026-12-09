@@ -28,9 +28,12 @@ def test_add_resource_writes_artifact_path_and_source(tmp_path: Path) -> None:
         descriptor,
         name="source-export",
         path="background/exports/source-export.csv",
-        sources=[
-            {"uri": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
-        ],
+        sources={
+            "source": {
+                "uri": "s3://my-bucket/path/to/source-export.csv",
+                "serviceType": "S3",
+            }
+        },
         title="Source export",
         description="Exported source data",
     )
@@ -40,8 +43,14 @@ def test_add_resource_writes_artifact_path_and_source(tmp_path: Path) -> None:
     # assert
     assert resource["path"] == "background/exports/source-export.csv"
     assert "_cache" not in resource
-    assert resource["sources"][0]["uri"] == "s3://my-bucket/path/to/source-export.csv"
-    assert document["resources"]["source-export"]["sources"][0]["serviceType"] == "S3"
+    assert (
+        resource["sources"]["source"]["uri"]
+        == "s3://my-bucket/path/to/source-export.csv"
+    )
+    assert (
+        document["resources"]["source-export"]["sources"]["source"]["serviceType"]
+        == "S3"
+    )
 
 
 def test_add_resource_to_descriptor_rejects_duplicate_names(tmp_path: Path) -> None:
@@ -53,7 +62,7 @@ def test_add_resource_to_descriptor_rejects_duplicate_names(tmp_path: Path) -> N
         path="existing.csv",
         source="s3://bucket/existing.csv",
     )
-    assert added["sources"] == [{"uri": "s3://bucket/existing.csv"}]
+    assert added["sources"] == {"source": {"uri": "s3://bucket/existing.csv"}}
 
     with pytest.raises(ValueError, match="already exists"):
         _add_resource_to_descriptor(
@@ -84,7 +93,7 @@ def test_add_catalog_with_target(tmp_path: Path) -> None:
         target="https://tenant.sharepoint.com/sites/dev/Docs",
     )
     assert catalog["path"] == "docs/_output"
-    assert catalog["targets"][0]["path"].endswith("/Docs")
+    assert catalog["targets"]["target"]["path"].endswith("/Docs")
     assert yaml.safe_load(descriptor.read_text())["catalogs"]["docs"] == catalog
 
 
@@ -109,9 +118,12 @@ def test_add_resource_to_descriptor_allows_create_if_missing(tmp_path: Path) -> 
         descriptor,
         name="source-export",
         path="background/exports/source-export.csv",
-        sources=[
-            {"uri": "s3://my-bucket/path/to/source-export.csv", "serviceType": "S3"}
-        ],
+        sources={
+            "source": {
+                "uri": "s3://my-bucket/path/to/source-export.csv",
+                "serviceType": "S3",
+            }
+        },
         create_if_missing=True,
     )
 
@@ -133,11 +145,13 @@ def test_add_resource_to_descriptor_allows_create_if_missing(tmp_path: Path) -> 
 )
 def test_infer_service_type(source: str, expected: str) -> None:
     assert (
-        resolve(Catalog(targets=[Location(path=source)])).targets[0].service_type
+        resolve(Catalog(targets={"target": Location(path=source)}))
+        .targets["target"]
+        .service_type
         == expected
     )
 
 
 def test_infer_service_type_raises_when_unknown() -> None:
     with pytest.raises(ValueError, match="Cannot resolve target"):
-        resolve(Catalog(targets=[Location(path="C:/tmp/local-file.txt")]))
+        resolve(Catalog(targets={"target": Location(path="C:/tmp/local-file.txt")}))

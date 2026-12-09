@@ -234,7 +234,8 @@ def plan_pull(
         if isinstance(entity, Catalog) and (entity.resources or entity.catalogs):
             continue
         if isinstance(entity, (Catalog, Resource)) and any(
-            source.resource_path_template is not None for source in entity.sources
+            source.resource_path_template is not None
+            for source in entity.sources.values()
         ):
             raise ValueError(
                 f"{row.name_path or 'root'}: run fileroute discover before pulling a templated source"
@@ -249,7 +250,7 @@ def plan_pull(
             raise ValueError(
                 f"{row.name_path or 'root'}: set path for the local artifact before pulling"
             )
-        source = entity.sources[0]
+        (source,) = entity.sources.values()
         field, locator = source.source_locator()
         address = source_address(source)
         if address is None or address.service_type is None:
@@ -631,7 +632,7 @@ def plan_push(
 
     Paths are relative to root (cwd by default). Catalog targets are folders;
     children inherit them using paths relative to the declaring catalog's path,
-    or root when absent. Explicit child targets replace inherited ones; [] opts
+    or root when absent. Explicit child targets replace inherited ones; {} opts
     out. A catalog with children publishes only those children. A leaf catalog
     publishes its directory tree. Explicit resource targets are file URLs unless
     entityType is Directory/Container. Google Drive folder URLs also identify
@@ -709,7 +710,7 @@ def plan_push(
                 raise ValueError("S3 push requires explicit file targets")
             from fileroute.clients.s3 import S3Client
 
-            _, object_key = S3Client._upload_destination(target)
+            _, object_key = S3Client._target_bucket_key(target, exact_file=True)
             relative = Path(object_key.rsplit("/", 1)[-1])
         if direct:
             if service is ServiceType.GOOGLE_DRIVE:
@@ -752,18 +753,20 @@ def plan_push(
         entries.append(entry)
 
     def visit(
-        entity: Catalog | Resource, inherited: list[Location], anchor: Path
+        entity: Catalog | Resource, inherited: dict[str, Location], anchor: Path
     ) -> None:
         if branch is not None and id(entity) not in branch:
             return
         explicit = entity.targets is not None
-        targets = entity.targets if explicit else inherited
-        if any(target.resource_path_template is not None for target in targets or []):
+        targets = entity.targets if entity.targets is not None else inherited
+        if any(
+            target.resource_path_template is not None for target in targets.values()
+        ):
             raise ValueError(
                 "resourcePathTemplate is supported only on discovery sources"
             )
         if selected is not None and explicit:
-            for target in targets or []:
+            for target in targets.values():
                 parse_location(target, required=True)
         local = (
             local_path(entity.path, root, reject_symlinks=True)
@@ -771,14 +774,14 @@ def plan_push(
             else None
         )
         if isinstance(entity, Catalog):
-            if any(target.entity_type == "File" for target in targets or []):
+            if any(target.entity_type == "File" for target in targets.values()):
                 raise ValueError("Catalog targets must be folders, not files")
             if explicit:
                 anchor = local or root
             children = [*entity.resources.values(), *entity.catalogs.values()]
             if children:
                 for child in children:
-                    visit(child, targets or [], anchor)
+                    visit(child, targets, anchor)
                 return
             if not targets:
                 return
@@ -789,12 +792,12 @@ def plan_push(
             for file in sorted(local.rglob("*")):
                 safe = local_path(str(file), root, reject_symlinks=True)
                 if safe.is_file():
-                    for target in targets:
+                    for target in targets.values():
                         add(safe, target, safe.relative_to(anchor), None)
         elif targets:
             if local is None or not local.exists():
                 raise ValueError(f"Upload input missing: {entity.path}")
-            for target in targets:
+            for target in targets.values():
                 relative = (
                     (
                         Path(local.name)
@@ -815,7 +818,7 @@ def plan_push(
                 )
                 add(local, target, relative, resource)
 
-    visit(document, [], root)
+    visit(document, {}, root)
     if not entries:
         raise ValueError(
             f"Upload needs at least one local file with targets{f' in {selector!r}' if selector else ''}"
@@ -853,10 +856,10 @@ def push(
     All selected profiles are checked before uploading any bytes. Unnamed
     locations/runs retain legacy credentials. Files outside the plan are never
     deleted, and planning never loads authentication configuration.
-    Markdown-to-DOCX targets are prepared from the review profile before any
-    upload; source Markdown and retained assets stay unchanged. Converted outputs
-    are temporary unless ``run_dir`` retains them. A provider call with a lost response is recorded
-    as unknown, since a local exception cannot prove that publication failed.
+    Each upload reads a private, prepared payload. Receipt hashes identify those
+    bytes even if an authored input changes during publication. Output paths
+    are temporary unless ``run_dir`` retains a copy. A lost upload response
+    leaves the outcome unknown.
     """
     if not files:
         return ()
@@ -879,7 +882,7 @@ def push(
                 outcome="failed",
                 stage="prepare",
                 input=file.local,
-                input_sha256=_digest(file.local),
+                input_sha256=None,
                 output=file.local,
                 output_sha256=None,
                 destination=file.destination,
@@ -887,27 +890,31 @@ def push(
             )
             try:
                 if (
-                    file.service_type is ServiceType.GOOGLE_DRIVE
+                    file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
                     and file.direct_file
                     and file.location is None
                 ):
-                    raise ValueError(
-                        "Google Drive file upload requires a resolved target"
-                    )
-                output = file.local
+                    raise ValueError("Exact file upload requires a resolved target")
                 selected = (
                     file.location.auth_profile if file.location is not None else None
                 ) or profile
                 conversion = _push_conversion(
                     file, clients[(file.service_type, selected)]
                 )
+                work = Path(temporary) / f"{index:04d}"
+                work.mkdir()
                 if conversion:
                     receipt = replace(receipt, stage="convert", conversion=conversion)
-                    work = directory or Path(temporary) / f"{index:04d}"
                     output = work / (
                         "output.docx" if conversion == "md-to-docx" else "output.md"
                     )
-                    _convert(file.local, output, conversion)
+                    converted = _convert(file.local, output, conversion)
+                    input_hash = converted.source_sha256
+                    output_hash = converted.output_sha256
+                else:
+                    output = work / file.local.name
+                    shutil.copyfile(file.local, output)
+                    input_hash = output_hash = _digest(output)
                 effective = replace(file, local=output, conversion=conversion)
                 if (
                     effective.service_type is ServiceType.SHAREPOINT
@@ -922,21 +929,23 @@ def push(
                         f"Multiple publications target {effective.destination}"
                     )
                 destinations.add(key)
+                retained = output
+                if directory:
+                    retained = directory / "payload" / output.name
+                    retained.parent.mkdir(parents=True)
+                    shutil.copyfile(output, retained)
                 receipt = replace(
                     receipt,
                     outcome="prepared",
                     stage="prepared",
-                    output=output,
-                    output_sha256=_digest(output),
+                    input_sha256=input_hash,
+                    output=retained,
+                    output_sha256=output_hash,
                     destination=effective.destination,
                 )
             except Exception as exc:
-                if directory:
-                    directory.mkdir(parents=True, exist_ok=True)
                 _report(replace(receipt, error=str(exc)))
                 raise
-            if directory:
-                directory.mkdir(parents=True, exist_ok=True)
             _report(receipt)
             prepared.append((effective, receipt))
         results = []
@@ -948,11 +957,11 @@ def push(
             receipt = replace(receipt, outcome="unknown", stage="upload")
             _report(receipt)
             try:
-                if file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3} and file.direct_file:
-                    if file.location is None:
-                        raise ValueError(
-                            "Exact file upload requires a resolved target"
-                        )
+                if (
+                    file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
+                    and file.direct_file
+                ):
+                    assert file.location is not None  # Checked during batch preparation.
                     client.upload_to_file(file.location, file.local)
                 else:
                     folder = (

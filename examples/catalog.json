@@ -3,12 +3,12 @@
   "resources": {
     "report": {
       "path": "artifacts/report.csv",
-      "sources": [
-        {
+      "sources": {
+        "archived_report": {
           "uri": "s3://example-reports/report.csv",
           "authProfile": "archive-reader"
         }
-      ]
+      }
     }
   }
 }

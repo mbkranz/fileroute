@@ -7,7 +7,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from fileroute.descriptor import load, resolve, resolve_selection, save
-from fileroute.models import Catalog, Resource
+from fileroute.models import Catalog, Location, Resource
 
 
 def test_uri_template_matches_the_whole_path():
@@ -21,6 +21,25 @@ def test_uri_template_matches_the_whole_path():
     assert catalog.resources["file1"].path_properties == {}
     assert result.resources["file1"].path == "drive://test/xx/yy/file1.csv"
     assert resolve(result) == result
+
+
+def test_meta_does_not_override_path_capture(tmp_path):
+    path = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            resourcePathTemplate="{name}.csv",
+            resources={
+                "file": Resource(
+                    path="actual.csv",
+                    sources={
+                        "local": Location(path="draft.qmd", meta={"discovery": {}})
+                    },
+                )
+            },
+        ),
+        path,
+    )
+    assert resolve(load(path)).resources["file"].path_properties == {"name": "actual"}
 
 
 def test_typed_named_captures_and_json_serialization():

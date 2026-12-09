@@ -10,23 +10,23 @@ supported targets through the CLI or Python API. Python 3.11+ is required.
 SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
-## Descriptor format change
+## Descriptor format in 0.3
 
-Catalogs and resources are now keyed maps: `resources: {report: {path: report.csv}}`.
-The map key is the registered name. Cross-file catalogs use
-`catalogs: {archive: {descriptor: catalogs/archive.yaml}}`.
-Remote source URLs now use `uri`, not `path`. Existing descriptors with URLs in
-source `path`, source `remotePath`, implicit precedence between a path and an
-ID, or the legacy `binding.by` selector must be migrated. Use `locateBy` for
-an explicit source selector.
-Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` first. The same
-command also converts named lists and `$ref` links. See the
-[migration guide](docs/descriptors.md#migrate-the-old-format).
+Catalogs, resources, sources, and targets use maps keyed by registered names.
+Custom properties go in `meta`, an optional object that survives round trips
+and has no effect on transfers. Unknown fields fail validation. Use `path` for
+the catalog directory. Omit targets or set them to null to inherit the nearest
+catalog's targets. Use `targets: {}` to opt out.
+
+Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to check an
+older descriptor and its links, then run it without `--dry-run` to write the
+converted files. The migration handles location lists, custom metadata, and
+older source locators. See the [migration guide](docs/descriptors.md#migrate-the-old-format).
 
 ## Get started
 
-Discovery and S3 publication examples use `uv run fileroute` from this checkout
-or an installation pinned to a Git revision that includes both features.
+The examples use Fileroute 0.3. Push stages each payload before the first upload.
+Use `--run-dir` to keep those exact bytes and their SHA-256 receipts.
 
 For a repeatable project workflow, add Fileroute as a dependency and commit the
 descriptor and `uv.lock`:
@@ -60,17 +60,24 @@ resources:
   monthly-report:
     path: artifacts/monthly-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
-      - path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+      retention_copy:
+        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
   annual-report:
     path: artifacts/annual-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
 ```
+
+`published_copy` and `retention_copy` name two different destinations on SharePoint.
 
 Save this as `config/fileroute.yaml`, replace the example URLs, and run:
 
@@ -90,6 +97,10 @@ publishes to all effective targets.
 
 `resolve` parses locators offline; `resolve --online --write` verifies remote
 locations and refreshes source metadata while preserving the selected locator.
+SharePoint path-bearing Office links such as `/:w:/r/sites/...` are parsed like
+direct `/sites/...` URLs, preserving the original link and excluding its query
+string and fragment from the remote path. Opaque sharing links such as
+`/:w:/s/...` are not supported by the offline parser.
 `pull` reports the location it read and never edits the descriptor itself. `diagram` and
 dry runs also work without provider access; `--online` and actual transfers
 require credentials. Configure a reusable authentication profile, then select it
@@ -130,8 +141,10 @@ resources:
   report:
     path: artifacts/report.csv
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
-      - path: https://drive.google.com/file/d/EXISTING_FILE_ID/view
+      team_folder:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
+      existing_report:
+        path: https://drive.google.com/file/d/EXISTING_FILE_ID/view
 ```
 
 The two targets receive separate copies. See [Transfers](docs/transfers.md)
@@ -195,7 +208,7 @@ Python):
 
 ```yaml
 profile: fileroute-catalog
-targets: []
+targets: {}
 catalogs:
   surveys:
     path: data

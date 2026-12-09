@@ -60,7 +60,7 @@ or validate remote access. See [Authentication](authentication.md).
 - Catalog targets identify existing remote folders. Children inherit them
   using paths relative to the declaring catalog's `path` (or the working
   root when the catalog has no path).
-- An explicit child `targets` list replaces inherited targets. `targets: []`
+- An explicit child `targets` map replaces inherited targets. `targets: {}`
   disables publication for it and its descendants unless a descendant
   declares its own targets.
 - A catalog with children publishes only those children. A leaf catalog with
@@ -80,10 +80,12 @@ The planner validates local inputs and target support before authentication.
 SharePoint execution creates missing child folders and creates/replaces files;
 it never deletes remote files. Files above Microsoft Graph's 250 MB
 single-request limit fail planning for unchanged transfers; converted output is
-checked during preparation. All conversions prepare before the first upload.
-`--run-dir` retains prepared outputs and receipts; otherwise converted outputs
-are temporary. Receipt hashes describe the bytes used for the upload. A dry run cannot verify remote folders,
-access, or permissions.
+checked during preparation. Push stages every payload before the first upload.
+The input path in the receipt identifies the authored file. The output SHA-256
+identifies the bytes supplied to the provider, including when the input changes
+during the batch. Use `--run-dir` to retain prepared outputs and per-target
+receipts. Otherwise the staging paths expire when the run ends. A lost response
+records an unknown outcome for that upload and preserves completed receipts.
 For a folder target enriched by `resolve --online --write`, push uses its
 `driveId` and `serviceId` directly. An exact file target uses its parent folder
 path on SharePoint. Google Drive instead updates the saved file ID directly.
@@ -99,7 +101,8 @@ resources:
   schema:
     path: artifacts/v16.json
     targets:
-      - path: s3://example-bucket/schemas/v16.json
+      archive:
+        path: s3://example-bucket/schemas/v16.json
         authProfile: archive-writer
 ```
 
@@ -112,7 +115,8 @@ uv run fileroute push config/publish.yaml --dry-run
 uv run fileroute push config/publish.yaml
 ```
 
-The dry run shows the exact bucket and key offline. Each push writes the current local bytes to that key
+The dry run shows the exact bucket and key offline. A target ending in `v%20.json`
+uses the literal key suffix `v%20.json`. Each push writes the prepared bytes to that key
 and sets the content type from the key's filename. If the key already exists,
 the upload replaces its current contents. See [S3 authentication](authentication.md#s3-and-aws-profiles)
 for configuring the named profile.
@@ -132,7 +136,8 @@ catalogs:
   docs:
     path: docs/_output
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
+      release_folder:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
     resources:
       summary:
         path: docs/_output/reports/summary.pdf

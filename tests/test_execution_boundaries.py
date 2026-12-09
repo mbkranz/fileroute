@@ -57,18 +57,20 @@ def test_unrelated_extensions_and_literal_arguments_roundtrip(tmp_path):
     }
     catalog = Catalog(
         resources={
-            "raw": Resource(path="input.docx", targets=[], **literal),
+            "raw": Resource(path="input.docx", targets={}, meta=literal),
             "derived": Resource(path="output.md", format="md"),
         },
-        sources=[Location(path="citation.txt", **literal)],
-        targets=[Location(path="https://drive.google.com/drive/folders/folder")],
-        **literal,
+        sources={"source": Location(path="citation.txt", meta=literal)},
+        targets={
+            "target": Location(path="https://drive.google.com/drive/folders/folder")
+        },
+        meta=literal,
     )
     descriptor = tmp_path / "catalog.yaml"
     save(catalog, descriptor)
     restored = load(descriptor)
     assert restored.model_dump() == catalog.model_dump()
-    assert restored.resources["raw"].targets == []
+    assert restored.resources["raw"].targets == {}
     assert restored.resources["derived"].targets is None
 
 

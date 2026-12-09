@@ -331,7 +331,7 @@ wheels = [
 
 [[package]]
 name = "fileroute"
-version = "0.2.6"
+version = "0.3.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },

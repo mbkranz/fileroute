@@ -72,7 +72,7 @@ def test_exported_source_round_trips_through_each_locator(tmp_path, key):
     observed = (
         S3Item(client=client, bucket="example-bucket", key=key, is_directory=False)
         .to_catalog()
-        .sources[0]
+        .sources["source"]
     )
     assert observed.path == key
     if "?" in key:
@@ -317,10 +317,21 @@ def test_s3_push_preserves_the_exact_object_key_and_profile(tmp_path, monkeypatc
     local = tmp_path / "schema.json"
     local.write_text("{}\n")
     config = tmp_path / "catalog.yaml"
-    save(Catalog(resources={"schema": Resource(
-        path=local.name,
-        targets=[Location(path="s3://bucket/schemas/v%20.json", authProfile="writer")],
-    )}), config)
+    save(
+        Catalog(
+            resources={
+                "schema": Resource(
+                    path=local.name,
+                    targets={
+                        "archive": Location(
+                            path="s3://bucket/schemas/v%20.json", authProfile="writer"
+                        )
+                    },
+                )
+            }
+        ),
+        config,
+    )
     sdk = Mock()
     factory = Mock(return_value=S3Client(client=sdk, owns_client=True))
     monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", factory)
@@ -328,9 +339,51 @@ def test_s3_push_preserves_the_exact_object_key_and_profile(tmp_path, monkeypatc
     assert plan[0].destination == "s3://bucket/schemas/v%20.json"
     factory.assert_not_called()
 
+    payloads = []
+
+    def capture(filename, bucket, key, ExtraArgs):
+        assert Path(filename) != local
+        payloads.append((Path(filename).read_bytes(), bucket, key, ExtraArgs))
+
+    sdk.upload_file.side_effect = capture
     push(plan, profile="unused")
     assert factory.call_args.args[0] == "writer"
-    sdk.upload_file.assert_called_once_with(
-        str(local), "bucket", "schemas/v%20.json", ExtraArgs={"ContentType": "application/json"}
-    )
+    assert payloads == [
+        (b"{}\n", "bucket", "schemas/v%20.json", {"ContentType": "application/json"})
+    ]
     sdk.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "s3://bucket/",
+        "s3://bucket/prefix/",
+        "s3://bucket/a//b",
+        "s3://bucket/a?versionId=1",
+    ],
+)
+def test_s3_push_rejects_ambiguous_keys_before_authentication(
+    tmp_path, monkeypatch, target
+):
+    from fileroute.descriptor import save
+    from fileroute.models import Catalog, Resource
+    from fileroute.transfer import plan_push
+
+    (tmp_path / "input").write_bytes(b"input")
+    descriptor = tmp_path / "catalog.yaml"
+    save(
+        Catalog(
+            resources={
+                "item": Resource(
+                    path="input", targets={"archive": Location(path=target)}
+                )
+            }
+        ),
+        descriptor,
+    )
+    monkeypatch.setattr(
+        S3Client, "build_default", lambda: pytest.fail("authenticated during planning")
+    )
+    with pytest.raises(ValueError):
+        plan_push(descriptor, root=tmp_path)

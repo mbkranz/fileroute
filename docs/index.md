@@ -20,7 +20,8 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - uri: s3://my-bucket/exports/report.csv
+      archived_report:
+        uri: s3://my-bucket/exports/report.csv
 ```
 
 Save this as `config/fileroute.yaml` and preview the transfer:

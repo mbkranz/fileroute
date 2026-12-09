@@ -83,9 +83,9 @@ def test_file_to_catalog_uses_artifact_path_and_remote_source() -> None:
     assert isinstance(resource, Resource)
     assert resource.title == "Report.CSV"
     assert resource.path == "reports/Report.CSV"
-    assert resource.sources[0].uri == "https://drive.google.com/file/d/file-1"
-    assert resource.sources[0].service_id == "file-1"
-    assert resource.sources[0].service_type == "GoogleDrive"
+    assert resource.sources["source"].uri == "https://drive.google.com/file/d/file-1"
+    assert resource.sources["source"].service_id == "file-1"
+    assert resource.sources["source"].service_type == "GoogleDrive"
     assert resource.entity_type == "File"
     assert resource.format == "csv"
 
@@ -141,9 +141,9 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
     catalog = root.to_catalog()
     assert isinstance(catalog, Catalog)
     assert catalog.title == "bucket"
-    assert catalog.sources[0].uri == "s3://example-bucket"
-    assert catalog.sources[0].service_id == "example-bucket:"
-    assert catalog.sources[0].service_type == "S3"
+    assert catalog.sources["source"].uri == "s3://example-bucket"
+    assert catalog.sources["source"].service_id == "example-bucket:"
+    assert catalog.sources["source"].service_type == "S3"
     assert catalog.entity_type == "Directory"
     assert list(catalog.resources) == ["summary-csv"]
     assert list(catalog.catalogs) == ["archive"]

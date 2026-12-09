@@ -369,7 +369,7 @@ Auto-generated from source signatures and docstrings.
   - `model: Catalog | Resource | CatalogLink | Location`
   - `entry: EntityPath`
   - `origin_pointer: str`
-  - `effective_targets: tuple[Location, ...]`
+  - `effective_targets: dict[str, Location]`
   - `requested_selector: str`
 - Methods:
   - `def as_dict(self) -> dict`
@@ -481,6 +481,7 @@ Auto-generated from source signatures and docstrings.
   - `drive_id: str | None`
   - `root_id: str | None`
   - `bucket: str | None`
+  - `discovery: _DiscoveryMetadata | None`
 - Methods:
   - `def source_locator(self) -> tuple[LocatorField, str]`
     - Return the sole authoritative locator, without provider I/O.
@@ -869,6 +870,7 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_weburl(self, url: str) -> 'SharepointItem'`
   - `def recognizes_url(cls, url: str) -> bool`
   - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
+    - Parse site paths, including Office /:w:/r/ links, without I/O.
   - `def get_from_id(self, item_id: str, *, drive_id: str, path: str = '') -> 'SharepointItem'`
   - `def get_from_location(self, location: Location) -> 'SharepointItem'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`

@@ -6,7 +6,7 @@ from pathlib import Path
 import mimetypes
 import re
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import boto3
 from botocore.exceptions import ClientError
@@ -38,7 +38,7 @@ def _parse_s3_source_url(
     is the object key or prefix (possibly empty when ``allow_empty_key`` is set).
     Set ``allow_empty_key=True`` for bucket-root directory locators.
     """
-    parsed = urlparse(source_url) if legacy else urlsplit(source_url)
+    parsed = urlsplit(source_url)
     scheme = parsed.scheme.lower()
     path = parsed.path.lstrip("/") if legacy else parsed.path.removeprefix("/")
     if not legacy and scheme == "s3" and ("?" in source_url or "#" in source_url):
@@ -174,59 +174,56 @@ class S3Client(BaseClient):
                 ServiceType.S3, key, entity_type=kind, context={"bucket": bucket}
             )
 
+        bucket, key = cls._target_bucket_key(location, exact_file=False)
+        return ResolvedLocation(ServiceType.S3, key, context={"bucket": bucket})
+
+    @classmethod
+    def _target_bucket_key(
+        cls, location: Location, *, exact_file: bool
+    ) -> tuple[str, str]:
+        """Resolve the literal target key used by both the offline plan and the SDK."""
         path = location.target_path()
         parsed = urlsplit(path)
         if cls.recognizes_url(path):
             bucket, key = _parse_s3_source_url(path, allow_empty_key=True, legacy=True)
-            context = {"bucket": bucket}
-            remote_path = relative_path(key)
-            if key.endswith("/") and remote_path:
-                remote_path += "/"
-        elif not parsed.scheme:
-            if not location.bucket:
-                raise ValueError(f"S3 path requires bucket: {location.path}")
-            context = {"bucket": location.bucket}
-            remote_path = relative_path(location.path)
-            if location.path.endswith("/") and remote_path:
-                remote_path += "/"
+        elif location.bucket and not parsed.scheme:
+            bucket, key = location.bucket, path
         else:
             raise ValueError(
-                f"S3 requires an S3 URL or bucket-scoped path: {location.path}"
+                f"S3 target requires an S3 URL or a bucket-scoped path: {path!r}"
             )
+        normalized = relative_path(key)
+        if key.endswith("/") and normalized:
+            normalized += "/"
+        if exact_file and (
+            location.entity_type in {"Directory", "Container"}
+            or "?" in path
+            or "#" in path
+            or parsed.path.startswith("//")
+            or not key
+            or key.endswith("/")
+            or key != normalized
+        ):
+            raise ValueError(f"S3 upload requires an exact object key: {path!r}")
         if location.service_id:
             id_bucket, separator, id_key = location.service_id.partition(":")
-            if (
-                not separator
-                or id_bucket != context["bucket"]
-                or id_key.strip("/") != remote_path.strip("/")
-            ):
+            expected_key = normalized if exact_file else normalized.strip("/")
+            actual_key = id_key if exact_file else id_key.strip("/")
+            if not separator or id_bucket != bucket or actual_key != expected_key:
                 raise ValueError(
-                    f"serviceId {location.service_id!r} conflicts with S3 location {location.path!r}"
+                    f"serviceId {location.service_id!r} conflicts with S3 location {path!r}"
                 )
-        return ResolvedLocation(ServiceType.S3, remote_path, context=context)
+        return bucket, normalized
 
     def get_from_id(self, item_id: str, *, entity_type: str | None = None) -> "S3Item":
         bucket, key = _s3_id(item_id)
         return self.get_from_path(bucket=bucket, key=key, entity_type=entity_type)
 
-    @classmethod
-    def _upload_destination(cls, location: Location) -> tuple[str, str]:
-        url = urlparse(location.path)
-        resolved = cls.parse_location(location)
-        key = (
-            _parse_s3_source_url(location.path, allow_empty_key=True)[1]
-            if url.scheme else location.path
-        )
-        if (
-            url.query or url.fragment or url.path.startswith("//")
-            or not key or key.endswith("/") or key != resolved.remote_path
-        ):
-            raise ValueError(f"S3 upload requires an exact object key: {location.path!r}")
-        return resolved.context["bucket"], key
-
-    def upload_to_file(self, location: Location, local_file_path: str | Path) -> "S3Item":
+    def upload_to_file(
+        self, location: Location, local_file_path: str | Path
+    ) -> "S3Item":
         """Upload bytes to an explicit S3 object key using the configured SDK client."""
-        bucket, key = self._upload_destination(location)
+        bucket, key = self._target_bucket_key(location, exact_file=True)
         mime_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
         self.client.upload_file(
             str(local_file_path), bucket, key, ExtraArgs={"ContentType": mime_type}

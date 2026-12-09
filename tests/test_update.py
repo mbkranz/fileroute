@@ -10,6 +10,26 @@ from fileroute.cli import app
 RUNNER = CliRunner()
 
 
+def test_update_custom_metadata_requires_meta(tmp_path):
+    path = tmp_path / "catalog.yaml"
+    path.write_text("title: Report\n")
+    args = ["update", "--descriptor", str(path)]
+    rejected = RUNNER.invoke(app, [*args, "--owner", "team"])
+    assert (
+        rejected.exit_code != 0
+        and "Unknown descriptor field --owner" in rejected.output
+    )
+    assert path.read_text() == "title: Report\n"
+
+    updated = RUNNER.invoke(
+        app, [*args, "--meta", '{"owner": {"teams": ["analytics"]}}']
+    )
+    assert updated.exit_code == 0, updated.output
+    assert yaml.safe_load(path.read_text())["meta"] == {
+        "owner": {"teams": ["analytics"]}
+    }
+
+
 def _write_descriptor(path: Path) -> None:
     path.write_text(
         yaml.safe_dump(
@@ -20,23 +40,23 @@ def _write_descriptor(path: Path) -> None:
                 "resources": {
                     "spec-workbook": {
                         "path": "background/specs/spec-workbook.xlsx",
-                        "sources": [
-                            {
+                        "sources": {
+                            "source": {
                                 "uri": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/spec.xlsx",
                                 "serviceType": "SharePoint",
                                 "entityType": "File",
                             }
-                        ],
+                        },
                     },
                     "other-resource": {
                         "path": "background/specs/other-resource.xlsx",
-                        "sources": [
-                            {
+                        "sources": {
+                            "source": {
                                 "uri": "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/other-resource.xlsx",
                                 "serviceType": "SharePoint",
                                 "entityType": "File",
                             }
-                        ],
+                        },
                     },
                 },
                 "catalogs": {},
@@ -213,7 +233,7 @@ def test_update_resource_normalizes_service_type(tmp_path: Path) -> None:
     document = yaml.safe_load(descriptor.read_text(encoding="utf-8"))
     assert result.exit_code == 0
     assert (
-        document["resources"]["spec-workbook"]["sources"][0]["serviceType"]
+        document["resources"]["spec-workbook"]["sources"]["source"]["serviceType"]
         == "SharePoint"
     )
 
@@ -253,14 +273,15 @@ def test_update_replaces_source_uri_but_rejects_retired_remote_path(
         "--descriptor",
         str(descriptor),
         "--select",
-        "/resources/spec-workbook/sources/0",
+        "/resources/spec-workbook/sources/source",
     ]
     uri = "https://tenant.sharepoint.com/sites/Test/Shared%20Documents/replacement.xlsx"
     updated = RUNNER.invoke(app, [*args, "--uri", uri])
     assert updated.exit_code == 0, updated.output
     before = descriptor.read_bytes()
     assert (
-        yaml.safe_load(before)["resources"]["spec-workbook"]["sources"][0]["uri"] == uri
+        yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]["uri"]
+        == uri
     )
 
     retired = RUNNER.invoke(app, [*args, "--remote-path", "replacement.xlsx"])
@@ -277,7 +298,7 @@ def test_update_selects_source_locator_and_requires_its_value(tmp_path: Path) ->
         "--descriptor",
         str(descriptor),
         "--select",
-        "/resources/spec-workbook/sources/0",
+        "/resources/spec-workbook/sources/source",
     ]
     updated = RUNNER.invoke(
         app,
@@ -293,7 +314,7 @@ def test_update_selects_source_locator_and_requires_its_value(tmp_path: Path) ->
     )
     assert updated.exit_code == 0, updated.output
     before = descriptor.read_bytes()
-    source = yaml.safe_load(before)["resources"]["spec-workbook"]["sources"][0]
+    source = yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]
     assert source["locateBy"] == "serviceId"
     assert source["serviceId"] == "reviewed-item"
 

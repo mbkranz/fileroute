@@ -3,7 +3,10 @@ resources:
   partner-report:
     path: artifacts/partner-report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
-      - path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
-      - path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+      published_copy:
+        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
+      partner_review_copy:
+        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view

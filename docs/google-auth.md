@@ -126,7 +126,8 @@ resources:
   report:
     path: artifacts/report.csv
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
+      team_folder:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
 ```
 
 Replace `FOLDER_ID` with a real folder ID. Once the local file exists, preview

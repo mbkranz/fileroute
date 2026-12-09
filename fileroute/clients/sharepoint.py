@@ -378,6 +378,11 @@ class SharepointClient(BaseClient):
     def parse_location(
         cls, location: Location, *, source: bool = False
     ) -> ResolvedLocation:
+        """Parse site paths, including Office /:w:/r/ links, without I/O.
+
+        Path-bearing Office links use the same site/library address as direct
+        URLs. Opaque sharing links still require a different resolution mechanism.
+        """
         path = location.path
         parsed = urlparse(path or "")
         context: dict[str, str] = {}
@@ -388,7 +393,14 @@ class SharepointClient(BaseClient):
         elif path is None:
             raise ValueError("SharePoint location requires path or a scoped serviceId")
         elif cls.recognizes_url(path):
-            parts = [unquote(part) for part in parsed.path.split("/") if part]
+            parts = [part for part in parsed.path.split("/") if part]
+            if (
+                len(parts) >= 2
+                and re.fullmatch(r":[A-Za-z]:", parts[0])
+                and parts[1] == "r"
+            ):
+                parts = parts[2:]
+            parts = [unquote(part) for part in parts]
             if len(parts) < 2 or parts[0].lower() != "sites":
                 raise ValueError(
                     f"Cannot parse SharePoint site from URL: {location.path}"

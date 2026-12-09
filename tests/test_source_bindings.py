@@ -36,7 +36,11 @@ def source(**fields):
 
 
 def catalog(location, *, name="report"):
-    return {"resources": {name: {"path": "local/current.txt", "sources": [location]}}}
+    return {
+        "resources": {
+            name: {"path": "local/current.txt", "sources": {"source": location}}
+        }
+    }
 
 
 @pytest.fixture
@@ -272,12 +276,13 @@ def test_drive_id_reports_moved_path_only_when_lineage_is_accessible(
     (receipt,) = pull(plan_pull(path, root=tmp_path))
     assert receipt.source_id == "file-a" and receipt.source_path is None
     assert path.read_bytes() == before
-    refreshed = resolve(load(path), online=True).resources["report"].sources[0]
+    refreshed = resolve(load(path), online=True).resources["report"].sources["source"]
     assert refreshed.path is None and refreshed.service_id == "file-a"
     write = CliRunner().invoke(app, ["resolve", str(path), "--online", "--write"])
     assert write.exit_code == 0, write.output
     assert (
-        "path" not in json.loads(path.read_text())["resources"]["report"]["sources"][0]
+        "path"
+        not in json.loads(path.read_text())["resources"]["report"]["sources"]["source"]
     )
 
     reason = "rateLimitExceeded"
@@ -328,14 +333,14 @@ def test_resolve_selected_path_refreshes_id_only_in_linked_owner(
             "resolve",
             str(parent),
             "--select",
-            "/catalogs/review/resources/targets/sources/0",
+            "/catalogs/review/resources/targets/sources/source",
             "--online",
             "--write",
         ],
     )
 
     assert result.exit_code == 0, result.output
-    stored = load(owner).resources["targets"].sources[0]
+    stored = load(owner).resources["targets"].sources["source"]
     metadata = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
     assert metadata == {
         **location,
@@ -351,8 +356,8 @@ def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
     document = Catalog.model_validate(catalog(authored))
     observed = Resource(
         path="local/ready.txt",
-        sources=[
-            Location(
+        sources={
+            "source": Location(
                 uri="https://drive.google.com/file/d/file-b/view",
                 serviceId="file-b",
                 serviceType="GoogleDrive",
@@ -361,7 +366,7 @@ def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
                 locateBy="serviceId",
                 discovery={"relativePath": "Review/current.txt", "version": "2"},
             )
-        ],
+        },
     )
 
     report = reconcile_discovery(
@@ -375,7 +380,7 @@ def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
 
     assert report.complete
     assert list(report.catalog.resources) == ["report"]
-    bound = report.catalog.resources["report"].sources[0]
+    bound = report.catalog.resources["report"].sources["source"]
     assert bound.model_dump(mode="json", by_alias=True, exclude_unset=True) == {
         **authored,
         "serviceId": "file-b",
@@ -393,7 +398,7 @@ def test_catalog_schema_accepts_one_locator_selector(selector):
             locateBy=selector,
         )
     )
-    location = Catalog.model_validate(document).resources["report"].sources[0]
+    location = Catalog.model_validate(document).resources["report"].sources["source"]
     assert location.locate_by == selector
     assert location.model_dump(by_alias=True)["locateBy"] == selector
     Draft202012Validator(Catalog.model_json_schema(by_alias=True)).validate(document)
@@ -408,7 +413,6 @@ def test_catalog_schema_accepts_one_locator_selector(selector):
         {"serviceType": "SharePoint", "driveId": "drive-a", "serviceId": "file-a"},
         {"serviceType": "S3", "bucket": "bucket", "path": "reports/current.csv"},
         {"path": "reports/presentation.qmd"},
-        {"path": "reports/presentation.qmd", "binding": {"by": ["serviceId"]}},
         {"uri": "https://example.org/citation"},
     ],
 )
@@ -436,7 +440,7 @@ def test_id_only_source_is_listed_and_diagrammed_offline(tmp_path, monkeypatch):
             "list",
             str(descriptor),
             "--select",
-            "/resources/report/sources/0",
+            "/resources/report/sources/source",
             "--format",
             "json",
         ],
@@ -467,13 +471,14 @@ SELECTED_SOURCE = source(serviceId="file-a", locateBy="path")
         catalog({"serviceId": "file-a"}),
         catalog({"serviceType": "GoogleDrive", "serviceId": " "}),
         catalog(source(serviceId="file-a")),
+        catalog({"path": "reports/presentation.qmd", "binding": {"by": ["serviceId"]}}),
         catalog(source(serviceId="file-a", binding={"by": ["path"]})),
-        {"targets": [{"path": "target.txt", "locateBy": "path"}]},
+        {"targets": {"target": {"path": "target.txt", "locateBy": "path"}}},
         {
             "resources": {
                 "report": {
                     "path": "local/current.txt",
-                    "targets": [{"path": "target.txt", "locateBy": "path"}],
+                    "targets": {"target": {"path": "target.txt", "locateBy": "path"}},
                 }
             }
         },

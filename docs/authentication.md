@@ -95,10 +95,12 @@ resources:
   report:
     path: artifacts/report.csv
     sources:
-      - uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
+      reporting_export:
+        uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv
         authProfile: work-reader
     targets:
-      - path: https://drive.google.com/drive/folders/FOLDER_ID
+      partner_dropoff:
+        path: https://drive.google.com/drive/folders/FOLDER_ID
         authProfile: partner-writer
 ```
 

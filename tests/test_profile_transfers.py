@@ -27,13 +27,16 @@ def test_pull_uses_two_accounts_and_reuses_each_client(tmp_path, monkeypatch):
         resources={
             name: Resource(
                 path=f"downloads/{name}.csv",
-                sources=[Location(uri="s3://bucket/same.csv", authProfile=profile)],
+                sources={
+                    "source": Location(uri="s3://bucket/same.csv", authProfile=profile)
+                },
             )
             for name, profile in (("one", "alpha"), ("two", "beta"), ("three", "alpha"))
         }
     )
     catalog.resources["four"] = Resource(
-        path="downloads/four.csv", sources=[Location(uri="s3://bucket/same.csv")]
+        path="downloads/four.csv",
+        sources={"source": Location(uri="s3://bucket/same.csv")},
     )
     built, closed = [], []
 
@@ -73,11 +76,12 @@ def test_push_inherits_profile_and_keeps_two_account_destinations(
     path = _descriptor(
         tmp_path,
         Catalog(
-            targets=[Location(path=folder, authProfile="alpha")],
+            targets={"target": Location(path=folder, authProfile="alpha")},
             resources={
                 "one": Resource(path="one.csv"),
                 "two": Resource(
-                    path="two.csv", targets=[Location(path=folder, authProfile="beta")]
+                    path="two.csv",
+                    targets={"target": Location(path=folder, authProfile="beta")},
                 ),
                 "three": Resource(path="three.csv"),
             },
@@ -111,29 +115,31 @@ def test_push_inherits_profile_and_keeps_two_account_destinations(
     ]
     # A profile cannot make the same globally identified destination distinct.
     catalog = load(path)
-    catalog.resources["two"].targets = [
-        Location(
+    catalog.resources["two"].targets = {
+        "target": Location(
             path="https://drive.google.com/file/d/same-file/view", authProfile="alpha"
         )
-    ]
-    catalog.resources["one"].targets = [
-        Location(path="https://drive.google.com/open?id=same-file", authProfile="beta")
-    ]
+    }
+    catalog.resources["one"].targets = {
+        "target": Location(
+            path="https://drive.google.com/open?id=same-file", authProfile="beta"
+        )
+    }
     save(catalog, path)
     with pytest.raises(ValueError, match="Multiple local files"):
         plan_push(path, root=tmp_path)
 
 
 def test_online_resolve_scopes_cache_by_profile_and_provider(monkeypatch):
-    locations = [
-        Location(uri="s3://bucket/one", authProfile="alpha"),
-        Location(uri="s3://bucket/two", authProfile="beta"),
-        Location(uri="s3://bucket/three", authProfile="alpha"),
-        Location(uri="s3://bucket/four"),
-        Location(
+    locations = {
+        "one": Location(uri="s3://bucket/one", authProfile="alpha"),
+        "two": Location(uri="s3://bucket/two", authProfile="beta"),
+        "three": Location(uri="s3://bucket/three", authProfile="alpha"),
+        "four": Location(uri="s3://bucket/four"),
+        "google": Location(
             uri="https://drive.google.com/file/d/google/view", authProfile="alpha"
         ),
-    ]
+    }
     built, looked_up = [], []
 
     def build(name, service_type):
@@ -163,8 +169,8 @@ def test_online_resolve_scopes_cache_by_profile_and_provider(monkeypatch):
         "beta",
         "alpha",
     ]
-    assert all(location.entity_type == "File" for location in result.sources)
-    assert all(location.entity_type is None for location in locations)
+    assert all(location.entity_type == "File" for location in result.sources.values())
+    assert all(location.entity_type is None for location in locations.values())
 
 
 def test_selected_online_resolve_reuses_profile_for_inherited_targets(
@@ -173,10 +179,13 @@ def test_selected_online_resolve_reuses_profile_for_inherited_targets(
     path = _descriptor(
         tmp_path,
         Catalog(
-            targets=[Location(path="s3://bucket/destination/", authProfile="alpha")],
+            targets={
+                "target": Location(path="s3://bucket/destination/", authProfile="alpha")
+            },
             resources={
                 "file": Resource(
-                    path="file.csv", sources=[Location(uri="s3://bucket/source")]
+                    path="file.csv",
+                    sources={"source": Location(uri="s3://bucket/source")},
                 )
             },
         ),
@@ -196,7 +205,7 @@ def test_selected_online_resolve_reuses_profile_for_inherited_targets(
     monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
     selection = resolve_selection(path, "file", online=True, profile="alpha")
     assert built == [("alpha", ServiceType.S3)]
-    assert selection.effective_targets[0].auth_profile == "alpha"
+    assert selection.effective_targets["target"].auth_profile == "alpha"
     assert selection.model.targets is None
 
 
@@ -218,11 +227,11 @@ def test_invalid_later_profile_fails_before_any_bytes(tmp_path, monkeypatch, dir
                 name: Resource(
                     path=f"{name}.csv",
                     **{
-                        field: [
-                            Location(
+                        field: {
+                            "remote": Location(
                                 authProfile=profile, **{locator: f"{service}/{name}"}
                             )
-                        ]
+                        }
                     },
                 )
                 for name, profile in (("one", "alpha"), ("two", "missing"))
@@ -264,14 +273,14 @@ def test_transfer_closes_owned_session_after_operation(
                 "file": Resource(
                     path="file.csv",
                     **{
-                        field: [
-                            Location(
+                        field: {
+                            "remote": Location(
                                 authProfile="team",
                                 **{
                                     locator: "https://team.sharepoint.com/sites/data/Shared%20Documents/file.csv"
                                 },
                             )
-                        ]
+                        }
                     },
                 )
             }
@@ -325,12 +334,12 @@ def test_online_resolution_closes_owned_session(monkeypatch, fail):
         "fileroute.auth.profiles.build_profile_client", lambda *_a: client
     )
     catalog = Catalog(
-        sources=[
-            Location(
+        sources={
+            "source": Location(
                 uri="https://team.sharepoint.com/sites/data/Shared%20Documents/file.csv",
                 authProfile="team",
             )
-        ]
+        }
     )
     if fail:
         with pytest.raises(ValueError, match="lookup failed"):
@@ -348,15 +357,17 @@ def test_offline_work_never_reads_profiles(tmp_path, monkeypatch):
             resources={
                 "file": Resource(
                     path="file.csv",
-                    sources=[
-                        Location(uri="s3://bucket/source", authProfile="does-not-exist")
-                    ],
-                    targets=[
-                        Location(
+                    sources={
+                        "source": Location(
+                            uri="s3://bucket/source", authProfile="does-not-exist"
+                        )
+                    },
+                    targets={
+                        "target": Location(
                             path="https://drive.google.com/drive/folders/folder",
                             authProfile="does-not-exist",
                         )
-                    ],
+                    },
                 )
             }
         ),
@@ -407,12 +418,12 @@ def test_cli_profile_errors_are_actionable_before_auth_or_transfer(
             resources={
                 "file": Resource(
                     path="file.csv",
-                    sources=[Location(uri="s3://bucket/source")],
-                    targets=[
-                        Location(
+                    sources={"source": Location(uri="s3://bucket/source")},
+                    targets={
+                        "target": Location(
                             path="https://tenant.sharepoint.com/sites/dev/Docs/file.csv"
                         )
-                    ],
+                    },
                 )
             }
         ),
@@ -432,10 +443,14 @@ def test_cli_profile_errors_are_actionable_before_auth_or_transfer(
 
 @pytest.mark.parametrize("name", ["alpha", "team.prod-1", "A" * 64, None])
 def test_auth_profile_validates_and_preserves_location_extensions(name):
-    data = {"path": "s3://bucket/key", "authProfile": name, "owner": {"team": "data"}}
+    data = {
+        "path": "s3://bucket/key",
+        "authProfile": name,
+        "meta": {"owner": {"team": "data"}},
+    }
     location = Location.model_validate(data)
     assert location.auth_profile == name
-    assert location.model_dump(by_alias=True)["owner"] == {"team": "data"}
+    assert location.model_dump(by_alias=True)["meta"]["owner"] == {"team": "data"}
     Draft202012Validator(Location.model_json_schema(by_alias=True)).validate(data)
 
 
@@ -460,12 +475,12 @@ def test_location_profile_alias_roundtrips_and_catalog_profile_stays_independent
         tmp_path,
         Catalog(
             profile="custom-catalog",
-            sources=[Location(uri="s3://bucket/key", auth_profile="alpha")],
+            sources={"source": Location(uri="s3://bucket/key", auth_profile="alpha")},
         ),
     )
     catalog = load(path)
     assert catalog.profile == "custom-catalog"
-    assert catalog.sources[0].auth_profile == "alpha"
+    assert catalog.sources["source"].auth_profile == "alpha"
     assert "authProfile: alpha" in path.read_text()
 
 
@@ -478,10 +493,12 @@ def test_cli_passes_run_profile_to_transfers(tmp_path, monkeypatch, command):
             resources={
                 "file": Resource(
                     path="file.csv",
-                    sources=[Location(uri="s3://bucket/source")],
-                    targets=[
-                        Location(path="https://drive.google.com/drive/folders/folder")
-                    ],
+                    sources={"source": Location(uri="s3://bucket/source")},
+                    targets={
+                        "target": Location(
+                            path="https://drive.google.com/drive/folders/folder"
+                        )
+                    },
                 )
             }
         ),

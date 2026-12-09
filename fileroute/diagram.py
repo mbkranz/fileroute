@@ -118,14 +118,14 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
 
     def add_locations(
         artifact_key: str,
-        sources: list[Location],
-        targets: list[Location],
+        sources: dict[str, Location],
+        targets: dict[str, Location],
         inherited_from: str | None = None,
     ) -> None:
-        for source in sources:
+        for source in sources.values():
             source_key = add_location(source, "source")
             edges.append(DiagramEdge(source_key, artifact_key, "source"))
-        for target in targets:
+        for target in targets.values():
             target_key = add_location(target, "target")
             edges.append(
                 DiagramEdge(artifact_key, target_key, "target", inherited_from)
@@ -136,7 +136,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         *,
         key: str,
         parent_key: str | None,
-        inherited_targets: list[Location],
+        inherited_targets: dict[str, Location],
         fallback: str,
         identity: str,
         target_owner: str | None,
@@ -212,7 +212,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         catalog,
         key="catalog:root",
         parent_key=None,
-        inherited_targets=[],
+        inherited_targets={},
         fallback="Catalog",
         identity="catalog:root",
         target_owner=None,

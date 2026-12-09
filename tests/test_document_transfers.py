@@ -43,8 +43,10 @@ def descriptor(tmp_path, *, source=REMOTE, targets=None, format=None):
             resources={
                 "report": Resource(
                     path="review/report.md",
-                    sources=[Location(uri=source, format=format)],
-                    targets=targets if targets is not None else [Location(path=REMOTE)],
+                    sources={"source": Location(uri=source, format=format)},
+                    targets=targets
+                    if targets is not None
+                    else {"target": Location(path=REMOTE)},
                 )
             }
         ),
@@ -150,7 +152,9 @@ def test_google_native_source_and_exact_binary_target_use_actual_metadata(
     )
     source = "https://docs.google.com/document/d/source-id/edit"
     target = "https://drive.google.com/file/d/target-id/view"
-    catalog = descriptor(tmp_path, source=source, targets=[Location(path=target)])
+    catalog = descriptor(
+        tmp_path, source=source, targets={"target": Location(path=target)}
+    )
     entries = plan_pull(catalog, root=tmp_path)
     assert entries[0].conversion is None  # The URL alone has no file extension.
     (acquired,) = pull(entries)
@@ -170,11 +174,11 @@ def test_format_hint_on_opaque_source_and_folder_target_is_visible_offline(
         tmp_path,
         source="https://drive.google.com/file/d/source-id/view",
         format="docx",
-        targets=[
-            Location(
+        targets={
+            "target": Location(
                 path="https://drive.google.com/drive/folders/published", format="docx"
             )
-        ],
+        },
     )
     assert plan_pull(catalog, root=tmp_path)[0].conversion == "docx-to-md"
     pull(plan_pull(catalog, root=tmp_path))
@@ -231,10 +235,16 @@ def test_all_conversions_prepare_before_first_upload(tmp_path, monkeypatch, docu
     pull(plan_pull(catalog, root=tmp_path))
     document = Catalog(
         resources={
-            "valid": Resource(path="review/report.md", targets=[Location(path=REMOTE)]),
+            "valid": Resource(
+                path="review/report.md", targets={"target": Location(path=REMOTE)}
+            ),
             "invalid": Resource(
                 path="plain.md",
-                targets=[Location(path=REMOTE.replace("report.docx", "second.docx"))],
+                targets={
+                    "target": Location(
+                        path=REMOTE.replace("report.docx", "second.docx")
+                    )
+                },
             ),
         }
     )
@@ -252,7 +262,7 @@ def test_matching_formats_keep_bytes_without_requiring_a_review_profile(
     catalog = descriptor(
         tmp_path,
         source=REMOTE.replace(".docx", ".md"),
-        targets=[Location(path=REMOTE.replace(".docx", ".md"))],
+        targets={"target": Location(path=REMOTE.replace(".docx", ".md"))},
     )
     (acquired,) = pull(plan_pull(catalog, root=tmp_path))
     assert (
@@ -272,8 +282,8 @@ def test_remote_markdown_conversion_is_not_published_without_its_bundle(tmp_path
             resources={
                 "report": Resource(
                     path="report.docx",
-                    sources=[Location(uri=REMOTE.replace(".docx", ".md"))],
-                    targets=[Location(path=REMOTE.replace(".docx", ".md"))],
+                    sources={"source": Location(uri=REMOTE.replace(".docx", ".md"))},
+                    targets={"target": Location(path=REMOTE.replace(".docx", ".md"))},
                 )
             }
         ),

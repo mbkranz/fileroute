@@ -26,9 +26,11 @@ resources:
   report:
     path: review/report.md
     sources:
-      - uri: https://tenant.sharepoint.com/sites/review/Docs/report.docx
+      original_report:
+        uri: https://tenant.sharepoint.com/sites/review/Docs/report.docx
     targets:
-      - path: https://tenant.sharepoint.com/sites/review/Docs/revised.docx
+      revised_report:
+        path: https://tenant.sharepoint.com/sites/review/Docs/revised.docx
 ```
 
 ```bash
@@ -204,7 +206,7 @@ behavior; a `format` label never converts bytes.
 The runtime Poe adapter, `steps`/`process` commands, `Catalog.pipelines`/`Pipeline`,
 and source/target processing hooks are removed. Catalog `pipelines` and location
 `afterPull`, `after_pull`, `beforePush`, and `before_push` are rejected with migration
-guidance. Unrelated metadata extensions remain supported.
+guidance. Put custom metadata inside `meta`.
 
 The conversion-generating `add --to markdown` and `discover --to markdown` options,
 and their Python `to`/`to_markdown` arguments, are also removed. Existing resource

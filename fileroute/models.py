@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import StrEnum
 import re
 from pathlib import Path
@@ -11,15 +12,18 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    JsonValue,
     PrivateAttr,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    ValidationInfo,
     WrapSerializer,
     field_validator,
     model_validator,
 )
 
 CATALOG_PROFILE = "fileroute-catalog"
+_MIGRATION_HINT = "run fileroute migrate INPUT OUTPUT_DIR"
 _ARTIFACT_LEGACY_FIELDS = (
     "name",
     "$ref",
@@ -93,15 +97,38 @@ EntityTypeValue = Annotated[str, BeforeValidator(normalize_entity_type)]
 
 
 class _Metadata(BaseModel):
-    """Owned metadata boundary; unknown fields survive load/save."""
+    """Structured descriptor fields with one namespace for custom metadata."""
 
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", populate_by_name=True, allow_inf_nan=False
+    )
+    meta: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Custom JSON metadata. Fileroute does not use it for operations.",
+    )
 
 
 LocatorField = Literal["path", "uri", "serviceId"]
 _LOCATOR_FIELDS: tuple[LocatorField, ...] = ("path", "uri", "serviceId")
 _URI_PATTERN = r"^[A-Za-z][A-Za-z0-9+.-]*://"
 _SOURCE_URI_PATTERN = _URI_PATTERN + r"[^/?#\s]+"
+
+
+class _DiscoveryMetadata(_Metadata):
+    """Recorded provider observations used to reconcile discovery scans."""
+
+    scope: str | None = None
+    relative_path: str | None = Field(default=None, alias="relativePath")
+    name: str | None = None
+    root_id: str | None = Field(default=None, alias="rootId")
+    source_url: str | None = Field(default=None, alias="sourceUrl")
+    mime_type: str | None = Field(default=None, alias="mimeType")
+    parents: list[str] | None = None
+    app_properties: dict[str, str] | None = Field(default=None, alias="appProperties")
+    version: str | int | None = None
+    modified_time: str | None = Field(default=None, alias="modifiedTime")
+    md5_checksum: str | None = Field(default=None, alias="md5Checksum")
+    sha256_checksum: str | None = Field(default=None, alias="sha256Checksum")
 
 
 class Location(_Metadata):
@@ -111,24 +138,7 @@ class Location(_Metadata):
     ``path`` and ``remotePath`` fields. Catalog validation enforces these roles.
     """
 
-    model_config = ConfigDict(
-        title="Source or target location",
-        json_schema_extra={
-            "not": {
-                "anyOf": [
-                    {"required": [key]}
-                    for key in (
-                        "descriptor",
-                        "$ref",
-                        "afterPull",
-                        "after_pull",
-                        "beforePush",
-                        "before_push",
-                    )
-                ]
-            }
-        },
-    )
+    model_config = ConfigDict(title="Source or target location")
 
     path: str | None = Field(
         default=None,
@@ -232,10 +242,16 @@ class Location(_Metadata):
         description="S3 bucket namespace, required for S3 paths that are not full URLs.",
         examples=["example-reports"],
     )
+    discovery: _DiscoveryMetadata | None = Field(
+        default=None,
+        description="Provider observations written by discovery for reconciliation.",
+    )
 
     @model_validator(mode="before")
     @classmethod
     def _reject_links(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "binding" in value:
+            raise ValueError(f"Use locateBy instead of binding; {_MIGRATION_HINT}")
         if isinstance(value, dict) and {"descriptor", "$ref"} & value.keys():
             raise ValueError(
                 "Locations cannot contain descriptor links; use a location path"
@@ -381,13 +397,29 @@ _TargetLocation = Annotated[
 ]
 
 
-class _Artifact(_Metadata):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "not": {"anyOf": [{"required": [key]} for key in _ARTIFACT_LEGACY_FIELDS]}
-        }
-    )
+NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_-]*"
+_REGISTERED_KEYS = {"propertyNames": {"pattern": "^" + NAME_PATTERN + r"(?![\s\S])"}}
 
+
+def validate_name(name: str) -> str:
+    """Registered names are stable map keys; titles hold display text."""
+    if not isinstance(name, str) or re.fullmatch(NAME_PATTERN, name) is None:
+        raise ValueError(
+            f"Invalid registered name {name!r}; use {NAME_PATTERN}; put display text in title"
+        )
+    return name
+
+
+def _validate_registered_keys(keys: Iterable[str]) -> None:
+    seen: set[str] = set()
+    for key in keys:
+        folded = validate_name(key).casefold()
+        if folded in seen:
+            raise ValueError(f"Duplicate registered name: {key}")
+        seen.add(folded)
+
+
+class _Artifact(_Metadata):
     title: str | None = Field(
         default=None,
         description="Human-readable display title. Stable selectors use the resource/catalog map key.",
@@ -405,31 +437,32 @@ class _Artifact(_Metadata):
         description="Local artifact or directory path relative to the transfer root (current working directory by default). A catalog path anchors inherited target paths.",
         examples=["artifacts"],
     )
-    sources: list[_SourceLocation] = Field(
-        default_factory=list,
-        description="Upstream inputs or provenance. Pull requires exactly one remote source per selected artifact; sources never select publication destinations.",
+    sources: dict[str, _SourceLocation] = Field(
+        default_factory=dict,
+        description="Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
         examples=[
-            [
-                {
+            {
+                "archived_report": {
                     "uri": "s3://example-reports/monthly/report.csv",
                     "authProfile": "archive-reader",
                 }
-            ]
+            }
         ],
+        json_schema_extra=_REGISTERED_KEYS,
     )
-    # None inherits catalog targets; [] explicitly disables publication.
-    targets: list[_TargetLocation] | None = Field(
+    targets: dict[str, _TargetLocation] | None = Field(
         default=None,
-        description="Publication destinations. Omitted or null inherits the nearest catalog's targets; an empty list opts out. Explicit child targets replace inherited targets.",
+        description="Publication destinations keyed by registered names. Omitted or null inherits the nearest catalog's targets; an empty mapping opts out. Explicit child targets replace inherited targets.",
         examples=[
-            [],
-            [
-                {
+            {},
+            {
+                "partner_dropoff": {
                     "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER",
                     "authProfile": "partner-writer",
                 }
-            ],
+            },
         ],
+        json_schema_extra=_REGISTERED_KEYS,
     )
     entity_type: EntityTypeValue | None = Field(
         default=None,
@@ -442,12 +475,30 @@ class _Artifact(_Metadata):
     @classmethod
     def _reject_legacy_fields(cls, value: Any) -> Any:
         if isinstance(value, dict):
+            if "basepath" in value or "basePath" in value:
+                raise ValueError(
+                    "Use 'path' for the catalog directory instead of 'basepath' or 'basePath'"
+                )
             legacy = set(_ARTIFACT_LEGACY_FIELDS) & value.keys()
             if legacy:
                 raise ValueError(
                     f"Unsupported fields {sorted(legacy)}; use keyed resources/catalogs and descriptor links; run fileroute migrate for old descriptors"
                 )
         return value
+
+    @field_validator(
+        "sources", "targets", "resources", "catalogs", mode="before", check_fields=False
+    )
+    @classmethod
+    def _require_mapping(cls, children: Any, info: ValidationInfo) -> Any:
+        if info.field_name == "targets" and children is None:
+            return children
+        if not isinstance(children, dict):
+            raise ValueError(
+                f"{info.field_name} must be a keyed mapping; {_MIGRATION_HINT}"
+            )
+        _validate_registered_keys(children)
+        return children
 
 
 class Resource(_Artifact):
@@ -473,10 +524,10 @@ class Resource(_Artifact):
     )
 
 
-class CatalogLink(BaseModel):
+class CatalogLink(_Metadata):
     """Link to a local catalog document, relative to its containing file."""
 
-    model_config = ConfigDict(title="Local catalog link", extra="forbid")
+    model_config = ConfigDict(title="Local catalog link")
     descriptor: str = Field(
         min_length=1,
         description="Local YAML/JSON catalog document path, relative to the containing descriptor. URLs and URI fragments are not supported; links expand only when requested.",
@@ -493,28 +544,14 @@ class CatalogLink(BaseModel):
         return value
 
 
-NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_-]*"
-
-
-def validate_name(name: str) -> str:
-    """Registered names are stable map keys; titles hold display text."""
-    if not isinstance(name, str) or re.fullmatch(NAME_PATTERN, name) is None:
-        raise ValueError(
-            f"Invalid registered name {name!r}; use {NAME_PATTERN}; put display text in title"
-        )
-    return name
-
-
 def _catalog_schema(schema: dict[str, Any]) -> None:
-    """Expose the input alias and reject removed catalog fields."""
-    schema["not"] = {
-        "anyOf": [
-            {"required": [key]}
-            for key in (*_ARTIFACT_LEGACY_FIELDS, "$schema", "pipelines")
-        ]
-    }
-    schema["properties"]["pathTemplate"] = {
-        **schema["properties"]["resourcePathTemplate"],
+    """Expose the supported input alias even in a closed schema."""
+    properties = schema["properties"]
+    template = (
+        properties.get("resourcePathTemplate") or properties["resource_path_template"]
+    )
+    properties["pathTemplate"] = {
+        **template,
         "description": "Input alias for resourcePathTemplate; saved using the canonical spelling.",
     }
 
@@ -522,8 +559,7 @@ def _catalog_schema(schema: dict[str, Any]) -> None:
 class Catalog(_Artifact):
     """Keyed resources and catalogs; paths retain transfer-root semantics.
 
-    Map keys are registered names. Links are recognized before union validation
-    so an extensible inline Catalog cannot absorb a malformed descriptor link.
+    Map keys are registered names. A linked catalog has its own descriptor file.
     """
 
     model_config = ConfigDict(
@@ -546,13 +582,13 @@ class Catalog(_Artifact):
         default_factory=dict,
         description="Resources keyed by stable registered names. Names form selectors such as resources.report; put display text in each resource's title.",
         examples=[{"report": {"path": "artifacts/report.csv"}}],
-        json_schema_extra={"propertyNames": {"pattern": "^" + NAME_PATTERN + "$"}},
+        json_schema_extra=_REGISTERED_KEYS,
     )
     catalogs: dict[str, Catalog | CatalogLink] = Field(
         default_factory=dict,
         description="Nested catalogs keyed by stable registered names. Each value is an inline catalog or a local descriptor link; catalog targets can be inherited by descendants.",
         examples=[{"archive": {"descriptor": "catalogs/archive.yaml"}}],
-        json_schema_extra={"propertyNames": {"pattern": "^" + NAME_PATTERN + "$"}},
+        json_schema_extra=_REGISTERED_KEYS,
     )
     # Runtime-only origins: expanded pointer -> (source file, source pointer, chain).
     _origins: dict[str, tuple[Path, str, tuple[Path, ...]]] = PrivateAttr(
@@ -570,7 +606,7 @@ class Catalog(_Artifact):
             )
         if isinstance(value, dict) and "$schema" in value:
             raise ValueError(
-                "Use 'profile' instead of '$schema' in catalog descriptors"
+                f"Use 'profile' instead of '$schema' in catalog descriptors; {_MIGRATION_HINT}"
             )
         if isinstance(value, dict) and "pathTemplate" in value:
             value = dict(value)
@@ -584,25 +620,9 @@ class Catalog(_Artifact):
             value["resourcePathTemplate"] = template
         return value
 
-    @field_validator("resources", "catalogs", mode="before")
-    @classmethod
-    def _require_mapping(cls, children: Any) -> Any:
-        if not isinstance(children, dict):
-            raise ValueError(
-                "resources/catalogs must be keyed mappings; run fileroute migrate INPUT OUTPUT_DIR"
-            )
-        for key in children:
-            validate_name(key)
-        return children
-
     @model_validator(mode="after")
     def _reject_name_collisions(self) -> Catalog:
-        seen: set[str] = set()
-        for key in [*self.resources, *self.catalogs]:
-            folded = key.casefold()
-            if folded in seen:
-                raise ValueError(f"Duplicate registered name: {key}")
-            seen.add(folded)
+        _validate_registered_keys((*self.resources, *self.catalogs))
         return self
 
 

@@ -14,17 +14,19 @@ from parse import Parser
 from pydantic import BaseModel, ConfigDict, Field
 
 from fileroute.clients.base import BaseClient
-from fileroute.clients.googledrive import (
-    FOLDER_MIME,
-    GDriveItem,
-    GoogleMimeTypes,
-)
+from fileroute.clients.googledrive import FOLDER_MIME, GDriveItem, GoogleMimeTypes
 from fileroute.clients.s3 import S3Item
 from fileroute.clients.sharepoint import SharepointItem
 from fileroute.descriptor import find, load, local_path, walk
 from fileroute.exceptions import GoogleRefreshError, RemoteApiError
 from fileroute.item import FileMatch, ServiceItem, _registered_name
-from fileroute.models import Catalog, Location, Resource, ServiceType
+from fileroute.models import (
+    Catalog,
+    Location,
+    Resource,
+    ServiceType,
+    _DiscoveryMetadata,
+)
 from fileroute.resolution import (
     ResolvedLocation,
     _compile_template,
@@ -168,6 +170,7 @@ def _iter_file_matches(
 @dataclass(frozen=True)
 class _DiscoverySource:
     name: str
+    source_key: str
     local: Path
     location: Location
     address: Location
@@ -207,7 +210,7 @@ def _prepare_discovery(
     pointer = next(row.json_pointer for row in rows if row.model is selected)
 
     sources = []
-    targets_by_pointer: dict[str, list[Location]] = {}
+    targets_by_pointer: dict[str, dict[str, Location]] = {}
     for row in rows:
         entity = row.model
         if not isinstance(entity, (Catalog, Resource)):
@@ -215,20 +218,22 @@ def _prepare_discovery(
         parent_pointer = row.json_pointer.rsplit("/", 2)[0]
         targets = entity.targets
         if targets is None:
-            targets = targets_by_pointer.get(parent_pointer, [])
+            targets = targets_by_pointer.get(parent_pointer, {})
         targets_by_pointer[row.json_pointer] = targets
         if row.json_pointer != pointer and not row.json_pointer.startswith(
             pointer + "/"
         ):
             continue
         label = row.name_path or "root"
-        if any(target.resource_path_template is not None for target in targets):
+        if any(
+            target.resource_path_template is not None for target in targets.values()
+        ):
             raise ValueError(
                 f"{label}: resourcePathTemplate belongs on a Catalog source"
             )
         templates = [
-            source
-            for source in entity.sources
+            (key, source)
+            for key, source in entity.sources.items()
             if source.resource_path_template is not None
         ]
         if not templates:
@@ -239,7 +244,7 @@ def _prepare_discovery(
             )
         if targets:
             raise ValueError(
-                f"{label}: discovery catalogs are input-only. Set targets: []"
+                f"{label}: discovery catalogs are input-only. Set targets: {{}}"
             )
         if entity.path is None:
             raise ValueError(f"{label}: set path for the local discovery destination")
@@ -249,7 +254,8 @@ def _prepare_discovery(
                 f"{label}: discovery destination is not a directory: {local}"
             )
 
-        source = templates[0].model_copy()
+        [(source_key, source)] = templates
+        source = source.model_copy()
         field, locator = source.source_locator()
         try:
             assert source.resource_path_template is not None
@@ -289,7 +295,9 @@ def _prepare_discovery(
         except ValueError as exc:
             raise ValueError(f"{label} ({locator}): {exc}") from exc
         sources.append(
-            _DiscoverySource(row.name_path, local, source, address, service, parser)
+            _DiscoverySource(
+                row.name_path, source_key, local, source, address, service, parser
+            )
         )
     if not sources:
         raise ValueError(
@@ -317,7 +325,7 @@ def _file_source(
 def _collect_discovery(
     sources: list[_DiscoverySource], root: Path, profile: str | None
 ) -> Catalog:
-    result = Catalog(targets=[])
+    result = Catalog(targets={})
     destinations: dict[Path, str] = {}
     keys = (
         (source.service, source.location.auth_profile or profile) for source in sources
@@ -366,7 +374,11 @@ def _collect_discovery(
                     resources[key] = Resource(
                         path=local.relative_to(root).as_posix(),
                         pathProperties=match.path_properties,
-                        sources=[_file_source(match, item, source, effective_profile)],
+                        sources={
+                            source.source_key: _file_source(
+                                match, item, source, effective_profile
+                            )
+                        },
                     )
             except (
                 OSError,
@@ -384,7 +396,7 @@ def _collect_discovery(
             if source.name:
                 for part in source.name.split("."):
                     if part not in collection.catalogs:
-                        collection.catalogs[part] = Catalog(targets=[])
+                        collection.catalogs[part] = Catalog(targets={})
                         collection.model_fields_set.add("catalogs")
                     child = collection.catalogs[part]
                     assert isinstance(child, Catalog)
@@ -544,16 +556,15 @@ def _scan_source(
                     f"Registered name collision for {match.relative_path!r}"
                 )
             location = _file_source(match, item, source, profile)
-            assert location.model_extra is not None
-            location.model_extra["discovery"] = {
+            location.discovery = _DiscoveryMetadata.model_validate({
                 **_observation_metadata(match, source.name),
                 "rootId": item.id,
                 "sourceUrl": location.uri,
-            }
+            })
             scan.resources[key] = Resource(
                 path=local.relative_to(root).as_posix(),
                 pathProperties=match.path_properties,
-                sources=[location],
+                sources={source.source_key: location},
             )
     except (
         OSError,
@@ -604,6 +615,14 @@ def _scan_sources(
         ]
 
 
+def _recorded_observations(source: Location) -> dict[str, Any]:
+    if source.discovery is None:
+        return {}
+    return source.discovery.model_dump(
+        by_alias=True, exclude_unset=True, exclude={"meta"}
+    )
+
+
 def _changed_observations(
     before: dict[str, Any], after: dict[str, Any]
 ) -> list[DiscoveryStatus]:
@@ -613,8 +632,8 @@ def _changed_observations(
     if before and (
         before.get("parents") != after.get("parents")
         or before.get("scope") != after.get("scope")
-        or Path(before.get("relativePath", "")).parent
-        != Path(after.get("relativePath", "")).parent
+        or Path(before.get("relativePath") or "").parent
+        != Path(after.get("relativePath") or "").parent
     ):
         changes.append("moved")
     tokens = ("version", "modifiedTime", "md5Checksum", "sha256Checksum", "mimeType")
@@ -747,7 +766,8 @@ def _root_keys(owner: Catalog, scan: DiscoveryScan) -> set[_LocatorKey]:
         return set()
     keys = _observed_keys(scan.root)
     if len(owner.sources) == 1:
-        address = source_address(owner.sources[0])
+        (source,) = owner.sources.values()
+        address = source_address(source)
         if address is not None:
             keys.add(_locator_key(address))
     if scan.root.service_type == ServiceType.GOOGLE_DRIVE and scan.root.service_id:
@@ -786,6 +806,9 @@ def _covered_path(
     address = source_address(source)
     if address is None or not address.remote_path:
         return False
+    template_source = (
+        next(iter(owner.sources.values())) if len(owner.sources) == 1 else None
+    )
     for root_service, _, root_namespace, prefix in roots:
         prefix = prefix.rstrip("/")
         if (
@@ -794,11 +817,11 @@ def _covered_path(
             or (prefix and not value.startswith(prefix + "/"))
         ):
             continue
-        if len(owner.sources) != 1 or owner.sources[0].resource_path_template is None:
+        if template_source is None or template_source.resource_path_template is None:
             return True
         parts = address.remote_path.split("/")
         relative = "/".join(parts[len(prefix.split("/")) :] if prefix else parts)
-        if match_source_path(owner.sources[0], relative) is not None:
+        if match_source_path(template_source, relative) is not None:
             return True
     return False
 
@@ -823,7 +846,8 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
             if len(resource.sources) != 1:
                 # Manually authored non-transfer products remain outside inventory.
                 continue
-            address = source_address(resource.sources[0])
+            (source,) = resource.sources.values()
+            address = source_address(source)
             if address is None:
                 continue
             locator = _locator_key(address)
@@ -854,14 +878,14 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
         for key, observed in scan.resources.items():
             if len(observed.sources) != 1:
                 raise ValueError("Discovered resources require exactly one source")
-            fresh = observed.sources[0]
+            (fresh,) = observed.sources.values()
             identity = _observed_identity(
                 fresh.service_type, fresh.drive_id, fresh.service_id
             )
             if identity in seen:
                 raise ValueError(f"Remote identity observed more than once: {identity}")
             seen.add(identity)
-            metadata = dict((fresh.model_extra or {}).get("discovery", {}))
+            metadata = _recorded_observations(fresh)
             keys = _observed_keys(fresh)
             relative = metadata.get("relativePath")
             if isinstance(relative, str):
@@ -898,8 +922,8 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                 (locator,) = matching_keys
                 matched.add(locator)
                 parent, name, registered, resource = existing[locator]
-                source = resource.sources[0]
-                prior = dict((source.model_extra or {}).get("discovery", {}))
+                ((source_key, source),) = resource.sources.items()
+                prior = _recorded_observations(source)
                 statuses = _changed_observations(prior, metadata)
                 if (
                     source.service_id not in (None, identity[2])
@@ -923,11 +947,18 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                         fresh.uri,
                     ),
                 )
-                assert updated_source.model_extra is not None
-                updated_source.model_extra["discovery"] = metadata
+                updated_source.discovery = (
+                    fresh.discovery.model_copy(deep=True)
+                    if fresh.discovery is not None
+                    else _DiscoveryMetadata()
+                )
+                if source.discovery is not None and (
+                    source.discovery.meta or "meta" in source.discovery.model_fields_set
+                ):
+                    updated_source.discovery.meta = source.discovery.meta.copy()
                 resource = resource.model_copy(
                     update={
-                        "sources": [updated_source],
+                        "sources": {source_key: updated_source},
                         "path_properties": observed.path_properties,
                     }
                 )
@@ -960,9 +991,11 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     for locator, (_, _, registered, resource) in existing.items():
         if locator in matched:
             continue
-        source = resource.sources[0]
-        prior = dict((source.model_extra or {}).get("discovery", {}))
-        scope = str(prior.get("scope", existing_scopes[locator]))
+        (source,) = resource.sources.values()
+        prior = _recorded_observations(source)
+        scope = prior.get("scope")
+        if scope is None:
+            scope = existing_scopes[locator]
         scan = scan_by_scope.get(scope)
         if scan is None:
             continue
@@ -1113,7 +1146,7 @@ def discover_report(
             (row.scope, row.resource): identity for identity, row in prior.items()
         }
         authored = {
-            row.name_path: row.model.sources[0]
+            row.name_path: next(iter(row.model.sources.values()))
             for row in walk(before)
             if isinstance(row.model, Resource) and len(row.model.sources) == 1
         }

@@ -1,10 +1,175 @@
 """Graph migration never overwrites inputs or publishes partial output."""
 
 import json
+from pathlib import Path
+
 import pytest
+from typer.testing import CliRunner
+
+from fileroute.cli import app
 from fileroute.migration import migrate
 from fileroute.descriptor import load, find
 from fileroute.transfer import plan_pull
+
+
+def test_released_026_catalog_through_cli(tmp_path, monkeypatch):
+    """The linked child is byte-for-byte examples/use-cases/profile-identities.yaml at v0.2.6."""
+    fixture = Path(__file__).parent / "fixtures/v0.2.6/profile-identities.yaml"
+    monkeypatch.chdir(tmp_path)
+    child = Path("profiles.yaml")
+    child.write_bytes(fixture.read_bytes())
+    original = Path("root.yaml")
+    original.write_text("""targets:
+  - name: published
+    path: https://contoso.sharepoint.com/sites/data/Shared%20Documents/Published
+    entityType: Directory
+catalogs:
+  releases:
+    descriptor: profiles.yaml
+resources:
+  private:
+    path: private.csv
+    targets: []
+""")
+    root_bytes = original.read_bytes()
+    runner = CliRunner()
+
+    def invoke(*args):
+        result = runner.invoke(app, list(args))
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    invoke("migrate", "root.yaml", "new", "--dry-run")
+    assert not Path("new").exists()
+    invoke("migrate", "root.yaml", "new")
+    migrated = "new/root.yaml"
+    assert load(migrated).catalogs["releases"].descriptor == "profiles.yaml"
+    assert load(migrated).resources["private"].targets == {}
+    assert "archive-report" in invoke("list", migrated, "--format", "json")
+    selector = "releases.archive-report"
+    resolved = json.loads(invoke("resolve", migrated, "--select", selector))
+    assert Path(resolved["originDescriptor"]) == tmp_path / "new/profiles.yaml"
+    assert (
+        resolved["entity"]["sources"]["s3"]["uri"]
+        == "s3://example-reports/monthly/archive-report.csv"
+    )
+    assert set(resolved["effectiveTargets"]) == {"published"}
+    Path("artifacts").mkdir()
+    Path("artifacts/archive-report.csv").write_bytes(b"report")
+    assert "archive-report.csv" in invoke(
+        "pull", migrated, "--select", selector, "--dry-run"
+    )
+    assert "/Published/artifacts/archive-report.csv" in invoke(
+        "push", migrated, "--select", selector, "--dry-run"
+    )
+    assert original.read_bytes() == root_bytes
+    assert child.read_bytes() == fixture.read_bytes()
+
+
+def test_migrate_named_locations_and_custom_metadata_in_linked_graph(tmp_path):
+    root = tmp_path / "catalog.yaml"
+    root.write_text("""owner: {team: analytics} # retained metadata comment
+meta:
+  version: 2
+catalogs:
+  archive:
+    descriptor: archive.json
+""")
+    child = tmp_path / "archive.json"
+    child.write_text(
+        json.dumps({
+            "resources": {
+                "report": {
+                    "path": "report.csv",
+                    "classification": "internal",
+                    "sources": [
+                        {
+                            "name": "working",
+                            "uri": "s3://data/report.csv",
+                            "custom": [True, None],
+                        },
+                        {"uri": "s3://backup/report.csv"},
+                        {"path": "draft.qmd"},
+                    ],
+                    "targets": [
+                        {
+                            "path": "https://drive.google.com/drive/folders/ARCHIVE",
+                            "recipient": "team",
+                        }
+                    ],
+                }
+            }
+        })
+    )
+    output = tmp_path / "migrated"
+    migrate(root, output)
+    result = load(output / root.name, resolve_references=True)
+    assert result.meta == {"owner": {"team": "analytics"}, "version": 2}
+    assert "# retained metadata comment" in (output / root.name).read_text()
+    report = result.catalogs["archive"].resources["report"]
+    assert report.meta == {"classification": "internal"}
+    assert set(report.sources) == {"working", "s3", "local"}
+    assert report.sources["working"].meta == {"custom": [True, None]}
+    assert report.targets["googledrive"].meta == {"recipient": "team"}
+
+
+@pytest.mark.parametrize(
+    "data, error",
+    [
+        (
+            {"owner": "new", "meta": {"owner": "old"}},
+            r"conflicts with existing meta.owner",
+        ),
+        (
+            {"sources": [{"path": "local", "owner": "new", "meta": {"owner": "old"}}]},
+            r"meta.owner",
+        ),
+        (
+            {
+                "targets": [
+                    {
+                        "path": "s3://archive/report",
+                        "owner": "new",
+                        "meta": {"owner": "old"},
+                    }
+                ]
+            },
+            r"meta.owner",
+        ),
+        ({"basesPath": "wrong"}, r"use 'path'"),
+        ({"basepath": "wrong"}, r"use 'path'"),
+        ({"targtes": []}, r"resembles descriptor field 'targets'"),
+        (
+            {"sources": [{"uri": "s3://one/report"}, {"uri": "s3://two/report"}]},
+            r"distinct explicit names",
+        ),
+        ({"sources": [{"uri": "https://example.org/report"}]}, r"add an explicit name"),
+        (
+            {"sources": [{"name": "Report copy", "path": "report"}]},
+            r"Invalid registered name",
+        ),
+        (
+            {"targets": [{"name": "out", "path": "a"}, {"name": "OUT", "path": "b"}]},
+            r"Duplicate registered name",
+        ),
+        (
+            {"targets": [{"name": "named", "path": "out", "authPorfile": "profile"}]},
+            r"resembles descriptor field 'authProfile'",
+        ),
+    ],
+)
+def test_migrate_reports_collisions_and_ambiguous_or_misspelled_fields(
+    tmp_path, data, error
+):
+    source = tmp_path / "catalog.json"
+    source.write_text(json.dumps(data))
+    original = source.read_bytes()
+    output = tmp_path / "migrated"
+    with pytest.raises(ValueError, match=error) as exc:
+        migrate(source, output, dry_run=True)
+    assert str(source) in str(exc.value)
+    assert source.read_bytes() == original
+    assert not output.exists()
 
 
 def test_migrate_schema_key_to_profile(tmp_path):
@@ -44,9 +209,9 @@ def test_shared_graph_migration_preserves_files_and_metadata(tmp_path):
     result = load(out / "root.yaml", resolve_references=True)
     for name in ("left.file", "right.file"):
         resource = find(result, name)
-        assert resource.path == "out.csv" and resource.targets == []
-        assert resource.model_extra["extra"] == {"owner": "team"}
-        assert resource.sources[0].source_locator() == ("uri", "s3://bucket/out.csv")
+        assert resource.path == "out.csv" and resource.targets == {}
+        assert resource.meta["extra"] == {"owner": "team"}
+        assert resource.sources["s3"].source_locator() == ("uri", "s3://bucket/out.csv")
     assert "# retained" in (out / "root.yaml").read_text()
     assert all(p.read_bytes() == data for p, data in before.items())
     with pytest.raises(ValueError, match="exists"):
@@ -177,8 +342,10 @@ def test_source_migration_preserves_effective_address(tmp_path, source, locator)
     output = tmp_path / "out"
     migrate(old, output)
     descriptor = output / old.name
-    converted = load(descriptor).resources["file"].sources[0]
-    saved = json.loads(descriptor.read_text())["resources"]["file"]["sources"][0]
+    (converted,) = load(descriptor).resources["file"].sources.values()
+    (saved,) = json.loads(descriptor.read_text())["resources"]["file"][
+        "sources"
+    ].values()
     assert "binding" not in saved
     if source.get("binding") is not None:
         assert saved["locateBy"] == locator[0]

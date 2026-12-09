@@ -12,8 +12,9 @@ catalogs:
 resources:
   guide: # entry comment
     path: "guide.csv"
-    custom: {owner: 'team'}
-    targets: []
+    meta:
+      custom: {owner: 'team'}
+    targets: {}
 """)
     model = load(path)
     model.resources["guide"].title = "Guide"
@@ -28,4 +29,4 @@ resources:
         "owner: 'team'",
     ):
         assert value in text
-    assert load(path).resources["guide"].targets == []
+    assert load(path).resources["guide"].targets == {}

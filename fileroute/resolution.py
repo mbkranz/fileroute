@@ -77,8 +77,7 @@ def resolve_path_properties(catalog: Catalog) -> None:
             template, base, parser = context
             for resource in current.resources.values():
                 if any(
-                    "discovery" in (source.model_extra or {})
-                    for source in resource.sources
+                    source.discovery is not None for source in resource.sources.values()
                 ):
                     continue
                 candidate = _template_path(resource.path, template, base)
@@ -251,6 +250,10 @@ def _source_with_metadata(
 ) -> Location:
     field, _ = source.source_locator()
     data = source.model_dump(exclude_unset=True)
+    if source.meta:
+        data["meta"] = source.meta
+    if source.discovery is not None and source.discovery.meta:
+        data["discovery"] = source.discovery
     fields = {
         "path": _observed_source_path(metadata.remote_path),
         "uri": metadata.uri,

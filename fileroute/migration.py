@@ -11,16 +11,39 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from pydantic import BaseModel
+from ruamel.yaml.comments import CommentedMap
+
 from fileroute.descriptor import local_path
 from fileroute.models import (
     Catalog,
+    CatalogLink,
     Location,
+    Resource,
     ServiceType,
+    _ARTIFACT_LEGACY_FIELDS,
+    _DiscoveryMetadata,
     _LOCATOR_FIELDS,
     _URI_PATTERN,
     _validate_source,
+    validate_name,
 )
-from fileroute.resolution import parse_location, relative_path, source_address
+from fileroute.resolution import (
+    _infer_service,
+    parse_location,
+    relative_path,
+    source_address,
+)
+
+_LEGACY_LOCATION_FIELDS = (
+    "binding",
+    "descriptor",
+    "$ref",
+    "afterPull",
+    "after_pull",
+    "beforePush",
+    "before_push",
+)
 
 
 def _rename_key(data: dict, old: str, new: str, value: Any) -> None:
@@ -36,8 +59,10 @@ def _rename_key(data: dict, old: str, new: str, value: Any) -> None:
         comments.items[new] = comment
 
 
-def _validate_migrated_source(data: dict) -> None:
-    source_address(_validate_source(Location.model_validate(data)))
+def _validate_migrated_source(data: dict) -> Location:
+    location = _validate_source(Location.model_validate(data))
+    source_address(location)
+    return location
 
 
 def _migrate_source_selector(data: dict) -> None:
@@ -64,7 +89,7 @@ def _migrate_source_selector(data: dict) -> None:
         _rename_key(data, "locate_by", "locateBy", data["locate_by"])
 
 
-def _migrate_source(data: dict, *, directory: bool) -> None:
+def _migrate_source(data: dict, *, directory: bool) -> Location:
     for field, info in Location.model_fields.items():
         alias = info.alias
         if alias and alias != field and field in data and alias in data:
@@ -75,12 +100,10 @@ def _migrate_source(data: dict, *, directory: bool) -> None:
     path = legacy.path
     by = legacy.locate_by
     if "uri" in data or path is None:
-        _validate_migrated_source(data)
-        return
+        return _validate_migrated_source(data)
     is_uri = re.match(_URI_PATTERN, path) is not None
     if not is_uri and by is not None and "remote_path" not in legacy.model_fields_set:
-        _validate_migrated_source(data)
-        return
+        return _validate_migrated_source(data)
     if by == "uri":
         raise ValueError("A source selected by uri requires a uri field")
     item_id = legacy.service_id
@@ -214,20 +237,143 @@ def _migrate_source(data: dict, *, directory: bool) -> None:
         > 1
     ):
         data["locateBy"] = by
-    _validate_migrated_source(data)
+    return _validate_migrated_source(data)
 
 
-def _migrate_sources(data: dict, label: str, *, directory: bool) -> None:
-    sources = data.get("sources")
-    if isinstance(sources, list):
-        for index, source in enumerate(sources):
-            selector = f"{label}/sources/{index}"
-            if not isinstance(source, dict):
-                raise ValueError(f"{selector}: expected a source mapping")
+def _field_spellings(model: type[BaseModel]) -> set[str]:
+    return set(model.model_fields) | {
+        field.alias for field in model.model_fields.values() if field.alias
+    }
+
+
+def _looks_misspelled(key: str, field: str) -> bool:
+    """Recognize spelling variants and common single edits of operational fields."""
+    left, right = (re.sub(r"[-_]", "", value).casefold() for value in (key, field))
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 4:
+        return False
+    if len(left) == len(right):
+        differences = [
+            i for i, (a, b) in enumerate(zip(left, right, strict=True)) if a != b
+        ]
+        if len(differences) == 1:
+            return True
+        if len(differences) == 2:
+            first, second = differences
+            return (
+                second == first + 1
+                and left[first : second + 1] == right[first : second + 1][::-1]
+            )
+        return False
+    if len(left) > len(right):
+        left, right = right, left
+    return len(right) == len(left) + 1 and any(
+        left == right[:i] + right[i + 1 :] for i in range(len(right))
+    )
+
+
+def _move_metadata(
+    data: dict,
+    model: type[BaseModel],
+    label: str,
+    *,
+    legacy_fields: tuple[str, ...] = (),
+) -> None:
+    fields = _field_spellings(model) | set(legacy_fields)
+    meta = data.get("meta", CommentedMap())
+    if not isinstance(meta, dict):
+        raise ValueError(f"{label}/meta: expected a JSON object")
+    for key in list(data):
+        if key in fields:
+            continue
+        if not isinstance(key, str):
+            raise ValueError(f"{label}: property keys must be strings, got {key!r}")
+        if not issubclass(model, _DiscoveryMetadata) and _looks_misspelled(
+            key, "basepath"
+        ):
+            raise ValueError(f"{label}/{key}: use 'path' for the catalog directory")
+        for field in sorted(fields):
+            if _looks_misspelled(key, field):
+                raise ValueError(
+                    f"{label}/{key}: resembles descriptor field {field!r}; "
+                    "correct it or move it into meta explicitly"
+                )
+        if key in meta:
+            raise ValueError(f"{label}: {key!r} conflicts with existing meta.{key}")
+        meta[key] = data.pop(key)
+        if hasattr(data, "ca") and key in data.ca.items:
+            meta.ca.items[key] = data.ca.items.pop(key)
+        data["meta"] = meta
+
+
+def _location_name(location: Location, *, source: bool) -> str | None:
+    field, value = (
+        location.source_locator() if source else ("path", location.target_path())
+    )
+    provider = location.service_type or _infer_service(value)
+    if provider is not None:
+        return provider.value.lower()
+    if source and field == "path":
+        return "local"
+    return None
+
+
+def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
+    for field in ("sources", "targets"):
+        locations = data.get(field)
+        if field not in data or field == "targets" and locations is None:
+            continue
+        if not isinstance(locations, (list, dict)):
+            raise ValueError(
+                f"{label}/{field}: expected a keyed mapping or legacy list"
+            )
+        is_list = isinstance(locations, list)
+        items = enumerate(locations) if is_list else locations.items()
+        mapped = CommentedMap() if is_list else locations
+        seen: set[str] = set()
+        for key, location in items:
+            selector = f"{label}/{field}/{key}"
+            if not isinstance(location, dict):
+                raise ValueError(f"{selector}: expected a location mapping")
+            explicit = is_list and "name" in location
+            name = location.pop("name") if explicit else key
+            _move_metadata(
+                location, Location, selector, legacy_fields=_LEGACY_LOCATION_FIELDS
+            )
+            if isinstance(location.get("discovery"), dict):
+                _move_metadata(
+                    location["discovery"], _DiscoveryMetadata, f"{selector}/discovery"
+                )
             try:
-                _migrate_source(source, directory=directory)
+                if explicit or not is_list:
+                    validate_name(name)
+                source = field == "sources"
+                validated = (
+                    _migrate_source(location, directory=directory)
+                    if source
+                    else Location.model_validate(location)
+                )
+                if is_list and not explicit:
+                    name = _location_name(validated, source=source)
+                    if name is None:
+                        raise ValueError(
+                            "cannot infer a location identifier; add an explicit name to this list entry"
+                        )
+                if name.casefold() in seen:
+                    raise ValueError(
+                        f"Duplicate registered name {name!r}; give colliding locations distinct explicit names"
+                    )
+                seen.add(name.casefold())
             except ValueError as exc:
                 raise ValueError(f"{selector}: {exc}") from exc
+            if is_list:
+                mapped[name] = location
+                if hasattr(locations, "ca") and key in locations.ca.items:
+                    mapped.ca.items[name] = locations.ca.items[key]
+                if explicit and hasattr(location, "ca") and "name" in location.ca.items:
+                    mapped.ca.items[name] = location.ca.items.pop("name")
+        data[field] = mapped
 
 
 def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
@@ -236,17 +382,28 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
     Mutates a round-trip YAML document so comments/order survive where possible.
     Missing/invalid names fail rather than silently creating public identities.
     """
-    from ruamel.yaml.comments import CommentedMap
-    from fileroute.models import validate_name
-
-    root_name = data.pop("name", None)
+    root_name = data.get("name")
     if "$schema" in data:
         if "profile" in data:
             raise ValueError(f"{label}: both $schema and profile are present")
         data["profile"] = data.pop("$schema")
-    if root_name and "title" not in data:
-        data["title"] = root_name
-    _migrate_sources(data, label, directory=True)
+    if "name" in data and "title" not in data:
+        _rename_key(data, "name", "title", root_name)
+    elif "name" in data:
+        meta = data.get("meta", CommentedMap())
+        if not isinstance(meta, dict) or "name" in meta:
+            raise ValueError(f"{label}: name conflicts with existing meta")
+        meta["name"] = data.pop("name")
+        if hasattr(data, "ca") and "name" in data.ca.items:
+            meta.ca.items["name"] = data.ca.items.pop("name")
+        data["meta"] = meta
+    _move_metadata(
+        data,
+        Catalog,
+        label,
+        legacy_fields=(*_ARTIFACT_LEGACY_FIELDS, "pathTemplate", "pipelines"),
+    )
+    _migrate_locations(data, label, directory=True)
     for field in ("resources", "catalogs"):
         children = data.get(field)
         if children is None:
@@ -279,25 +436,27 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
             raise ValueError(f"{label}/{field}: expected mapping or legacy list")
         for name, child in children.items():
             validate_name(name)
+            selector = f"{label}/{field}/{name}"
             if not isinstance(child, dict):
-                raise ValueError(f"{label}/{field}/{name}: expected mapping")
+                raise ValueError(f"{selector}: expected mapping")
             if "$ref" in child:
                 if "descriptor" in child:
-                    raise ValueError(
-                        f"{label}/{field}/{name}: both $ref and descriptor"
-                    )
+                    raise ValueError(f"{selector}: both $ref and descriptor")
                 _rename_key(child, "$ref", "descriptor", child["$ref"])
             if field == "catalogs" and "descriptor" not in child:
-                _keyed_document(child, label=f"{label}/catalogs/{name}")
+                _keyed_document(child, label=selector)
             elif field == "resources":
-                _migrate_sources(child, f"{label}/resources/{name}", directory=False)
+                _move_metadata(
+                    child, Resource, selector, legacy_fields=_ARTIFACT_LEGACY_FIELDS
+                )
+                _migrate_locations(child, selector, directory=False)
     return data
 
 
 def migrate(
     path: Path | str, output: Path | str, *, dry_run: bool = False
 ) -> list[dict[str, Any]]:
-    """Convert legacy source locators, named lists, and links atomically.
+    """Convert legacy locators, location lists, custom metadata and links atomically.
 
     Validate the whole graph before publishing a new directory. Paths and IDs
     with ambiguous legacy lookup produce an error at their physical source.
@@ -307,7 +466,6 @@ def migrate(
     import shutil
     import tempfile
     from fileroute.descriptor import _read_document, _yaml, load
-    from fileroute.models import CatalogLink
 
     source = Path(path).resolve()
     destination = Path(output).absolute()
@@ -325,7 +483,10 @@ def migrate(
         if target in documents:
             return
         data = _keyed_document(_read_document(target), label=str(target))
-        model = Catalog.model_validate(data)
+        try:
+            model = Catalog.model_validate(data)
+        except ValueError as exc:
+            raise ValueError(f"Invalid migrated descriptor '{target}': {exc}") from exc
         documents[target] = data
 
         def links(current, authored):
