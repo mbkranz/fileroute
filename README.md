@@ -6,9 +6,8 @@ files to SharePoint, Google Drive, and S3 locations. Preview transfers without
 credentials, visualize the relationships, pull remote inputs, and publish to
 supported targets through the CLI or Python API. Python 3.11+ is required.
 
-**Current transfer support:** SharePoint, Google Drive, and S3 can be pulled;
-SharePoint and Google Drive can be pushed. S3 targets can be described and
-diagrammed, but `push --dry-run` rejects them until upload support exists.
+**Transfer support.** Pull from SharePoint, Google Drive, and S3. Push to
+SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
 ## Descriptor format change
@@ -26,8 +25,8 @@ command also converts named lists and `$ref` links. See the
 
 ## Get started
 
-Discovery examples use `uv run fileroute` from this checkout or an installation
-pinned to a Git revision that includes `discover`.
+Discovery and S3 publication examples use `uv run fileroute` from this checkout
+or an installation pinned to a Git revision that includes both features.
 
 For a repeatable project workflow, add Fileroute as a dependency and commit the
 descriptor and `uv.lock`:

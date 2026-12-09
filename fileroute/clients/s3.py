@@ -3,6 +3,7 @@ from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
 from pathlib import Path
+import mimetypes
 import re
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
@@ -10,7 +11,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
 import boto3
 from botocore.exceptions import ClientError
 
-from fileroute.clients.base import BaseClient
+from fileroute.clients.base import BaseClient, ClientCapabilities
 from fileroute.item import ServiceItem
 
 
@@ -103,6 +104,7 @@ def _s3_id(value: str) -> tuple[str, str]:
 
 class S3Client(BaseClient):
     auth_methods = ["aws_credentials"]
+    capabilities = ClientCapabilities(supports_upload=True)
 
     def __init__(self, *, client: Any = None, owns_client: bool = False) -> None:
         self._owns_client = client is None or owns_client
@@ -206,6 +208,30 @@ class S3Client(BaseClient):
     def get_from_id(self, item_id: str, *, entity_type: str | None = None) -> "S3Item":
         bucket, key = _s3_id(item_id)
         return self.get_from_path(bucket=bucket, key=key, entity_type=entity_type)
+
+    @classmethod
+    def _upload_destination(cls, location: Location) -> tuple[str, str]:
+        url = urlparse(location.path)
+        resolved = cls.parse_location(location)
+        key = (
+            _parse_s3_source_url(location.path, allow_empty_key=True)[1]
+            if url.scheme else location.path
+        )
+        if (
+            url.query or url.fragment or url.path.startswith("//")
+            or not key or key.endswith("/") or key != resolved.remote_path
+        ):
+            raise ValueError(f"S3 upload requires an exact object key: {location.path!r}")
+        return resolved.context["bucket"], key
+
+    def upload_to_file(self, location: Location, local_file_path: str | Path) -> "S3Item":
+        """Upload bytes to an explicit S3 object key using the configured SDK client."""
+        bucket, key = self._upload_destination(location)
+        mime_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
+        self.client.upload_file(
+            str(local_file_path), bucket, key, ExtraArgs={"ContentType": mime_type}
+        )
+        return S3Item(client=self, bucket=bucket, key=key, is_directory=False)
 
     def get_from_location(self, location: Location) -> "S3Item":
         if (

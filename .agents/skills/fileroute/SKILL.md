@@ -68,9 +68,9 @@ Treat this table as a guardrail and verify `docs/transfers.md` when current beha
 | Operation | SharePoint | Google Drive | S3 |
 | --- | --- | --- | --- |
 | `pull` remote source | supported | supported | supported |
-| `push` publication target | supported | supported (binary files) | not implemented |
+| `push` publication target | supported | supported (binary files) | explicit file targets |
 
-Google Drive push supports folder targets and exact existing binary file IDs; reject ambiguous names and Google-native document updates. Descriptors and diagrams may describe S3 targets even though push cannot publish to them yet. `push --dry-run` fails if any target is unsupported; it does not partially publish supported targets.
+Google Drive push supports folder targets and exact existing binary file IDs; reject ambiguous names and Google-native document updates. Use an exact object key for S3 push. `push --dry-run` fails if any target is unsupported; it does not partially publish supported targets.
 
 Fileroute infers its built-in DOCX/Markdown review conversion from a DOCX source/target and Markdown local `path`. Ordinary `pull` imports the review and `push` restores DOCX. Location `format: docx` hints support opaque URLs and folder targets. Other processing belongs in the application. Fileroute does not stream directly between providers.
 

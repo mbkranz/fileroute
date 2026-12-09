@@ -26,7 +26,7 @@ See the exact [`pull`](cli.md#fileroute-pull) and
 | Direction | SharePoint | Google Drive | S3 |
 | --- | --- | --- | --- |
 | Remote source for `pull` | Supported | Supported | Supported |
-| Publication target for `push` | Supported | Supported | Not implemented |
+| Publication target for `push` | Supported | Supported | Explicit file targets |
 
 Descriptors and diagrams may include unsupported publication targets. However,
 `push --dry-run` fails planning if any target in its selected scope is
@@ -37,8 +37,8 @@ permissions. `resolve --online` reads provider metadata to verify locations.
 
 ## Authentication profiles
 
-Use `--profile NAME` with `pull`, `push`, or `resolve --online` to select a
-default identity for that invocation. A source or target's `authProfile` wins
+Use `--profile NAME` with `discover`, `pull`, `push`, or `resolve --online`
+to select a default identity for that invocation. A source or target's `authProfile` wins
 over that default. Without either, the provider's existing environment/SDK
 configuration applies. A named profile must match the location's provider;
 there is no fallback to a different identity when it fails.
@@ -87,6 +87,35 @@ access, or permissions.
 For a folder target enriched by `resolve --online --write`, push uses its
 `driveId` and `serviceId` directly. An exact file target uses its parent folder
 path on SharePoint. Google Drive instead updates the saved file ID directly.
+
+### S3 publication
+
+Set an explicit target on a resource with the full S3 object key. S3
+publication requires a file target. Folder targets and targets inherited
+from a catalog are rejected during planning.
+
+```yaml
+resources:
+  schema:
+    path: artifacts/v16.json
+    targets:
+      - path: s3://example-bucket/schemas/v16.json
+        authProfile: archive-writer
+```
+
+Save the descriptor as `config/publish.yaml` and configure the named S3
+profile. With `artifacts/v16.json` present, run these commands from the
+project root using a Fileroute installation with S3 push support.
+
+```bash
+uv run fileroute push config/publish.yaml --dry-run
+uv run fileroute push config/publish.yaml
+```
+
+The dry run shows the exact bucket and key offline. Each push writes the current local bytes to that key
+and sets the content type from the key's filename. If the key already exists,
+the upload replaces its current contents. See [S3 authentication](authentication.md#s3-and-aws-profiles)
+for configuring the named profile.
 
 ### Google Drive publication
 

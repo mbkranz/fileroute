@@ -120,7 +120,7 @@ refresh or mutation invalidates it.
 
 Live development-tenant validation is still needed for canonical descriptors;
 mocked tests cannot prove access or real transfers. Future capabilities should
-follow demand: exact-key S3 publication, SharePoint upload sessions for files
+follow demand: SharePoint upload sessions for files
 above 250 MB, and a small Rich terminal diagram view. Keep transformation tools
 such as Quarto in explicit application-owned functions. Revisit descriptor-driven
 processing only when repeated real workflows justify a shared execution contract;

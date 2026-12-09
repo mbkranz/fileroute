@@ -144,10 +144,11 @@ flowchart LR
 ```
 <!-- diagram:local-three-targets:end -->
 
-**Current support:** SharePoint, Google Drive, and S3 remote sources can be
-pulled; SharePoint and Google Drive targets can be pushed. The last descriptor
-has an S3 target, so even `push --dry-run` rejects its entire upload plan.
-To publish its supported targets, use a separate descriptor without S3.
+After rendering the document, preview all three destinations with
+`uv run fileroute push examples/use-cases/local-three-targets.yaml --dry-run`.
+The SharePoint destination is a file path, the Google Drive ID identifies an
+existing file, and the S3 URI gives the exact object key. Configure credentials
+with write access to each target before running `push` without `--dry-run`.
 
 ## Separate source and target identities
 
