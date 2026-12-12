@@ -102,7 +102,9 @@ traversal: diagramming does not authenticate or transfer data.
 DOCX/Markdown functions and adapts Pandoc's native document model.
 Transfer operations call those functions for the inferred DOCX source/target and
 Markdown local path; CLI pull/push use the same plans and receipts as Python.
-Project workflows own custom processing and publication decisions. Metadata
+`clients/googledrive.py` owns exact Drive observations, reserved-ID creation and
+conditional moves. `acquisition.py` owns local byte verification and reuse of
+caller-verified content. Project workflows own custom processing and publication decisions. Metadata
 models and provider clients contain no conversion implementation. Keep meaningful validation and file-safety
 checks beside the operations; introduce dispatch only for demonstrated authored
 configuration requirements. See the [function-first scope plan](plans/function-first-processing.md)

@@ -76,7 +76,7 @@ def _iter_file_matches(
             "Declare the SharePoint shortcut's target folder as the discovery root"
         )
     if isinstance(root, GDriveItem):
-        if root._trashed:
+        if root._file.trashed:
             raise ValueError(f"Google Drive root {root.id!r} is trashed")
         if root.kind == "drive":
             # Drive names and driveId paths can resolve to a synthesized root.
@@ -108,7 +108,7 @@ def _iter_file_matches(
                     )
                 seen.add(child.id)
                 if isinstance(child, GDriveItem) and (
-                    child.mime_type == GoogleMimeTypes.SHORT.value or child._trashed
+                    child.mime_type == GoogleMimeTypes.SHORT.value or child._file.trashed
                 ):
                     continue
                 if isinstance(child, SharepointItem) and child._api_payload.get(
@@ -806,10 +806,16 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     No descriptors or artifact bytes are written. This function compares metadata;
     it never claims a provider version is a downloaded-content checksum.
     """
-    catalog = request.catalog.model_copy(deep=True)
+    return _reconcile(request.catalog, request.scans, request.root)
+
+
+def _reconcile(
+    catalog: Catalog, scans: list[DiscoveryScan], root: Path
+) -> DiscoveryResult:
+    catalog = catalog.model_copy(deep=True)
     existing: dict[_LocatorKey, tuple[Catalog, str, str, Resource]] = {}
     existing_scopes: dict[_LocatorKey, str] = {}
-    scopes = {scan.scope for scan in request.scans}
+    scopes = {scan.scope for scan in scans}
     for scope in sorted(scopes):
         owner = _catalog_at(catalog, scope)
         for row in walk(owner):
@@ -838,9 +844,9 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     result = DiscoveryResult(catalog=catalog)
     seen: set[_Identity] = set()
     matched: set[_LocatorKey] = set()
-    scan_by_scope = {scan.scope: scan for scan in request.scans}
+    scan_by_scope = {scan.scope: scan for scan in scans}
     roots_by_scope = {}
-    for scan in request.scans:
+    for scan in scans:
         owner = _catalog_at(catalog, scan.scope)
         roots = roots_by_scope[scan.scope] = _root_keys(owner, scan)
         if not scan.complete:
@@ -1002,7 +1008,7 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                 error=scan.error,
             )
         )
-    for scan in request.scans:
+    for scan in scans:
         if not scan.complete and not any(
             row.scope == scan.scope for row in result.observations
         ):
@@ -1015,7 +1021,7 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                     error=scan.error,
                 )
             )
-    destinations = _discovery_destinations(catalog, request.root)
+    destinations = _discovery_destinations(catalog, root)
     for observation in result.observations:
         if observation.service_type is not None:
             observation.local_path = destinations[observation.resource]
@@ -1070,14 +1076,10 @@ def discover_report(
     caller authorization and only for a complete scan. Raw bytes are never pulled.
     ``discover_resources`` retains its original separate-output catalog behavior.
     """
-    request = DiscoveryRequest(
-        descriptor=descriptor, root=root, selector=selector, profile=profile
-    )
-    root = (request.root or Path.cwd()).resolve()
-    before = load(request.descriptor, resolve_references=True)
-    sources = _prepare_discovery(
-        request.descriptor, root, request.selector, document=before
-    )
+    descriptor = Path(descriptor)
+    root = Path(root or Path.cwd()).resolve()
+    before = load(descriptor, resolve_references=True)
+    sources = _prepare_discovery(descriptor, root, selector, document=before)
     roots = {
         source.name: (
             source.address.service_id
@@ -1091,7 +1093,7 @@ def discover_report(
     if previous is not None and previous.roots != roots:
         raise ValueError("Discovery inventory belongs to different source roots")
     if client is None:
-        scans = _scan_sources(sources, request.profile)
+        scans = _scan_sources(sources, profile)
     else:
         if len(sources) != 1:
             raise ValueError("An explicit client requires exactly one discovery source")
@@ -1102,11 +1104,7 @@ def discover_report(
                 profile=sources[0].location.auth_profile or profile,
             )
         ]
-    result = reconcile_discovery(
-        ReconcileDiscoveryRequest(
-            catalog=before, scans=scans, descriptor=request.descriptor, root=root
-        )
-    )
+    result = _reconcile(before, scans, root)
     positives = [row for row in result.observations if row.observed and row.service_id]
     if previous is not None:
         prior = {
@@ -1182,7 +1180,7 @@ def discover_report(
                 )
     if result.complete:
         result.inventory = DiscoveryInventory(roots=roots, files=positives)
-    result.writes = _owned_writes(before, result.catalog, request.descriptor)
+    result.writes = _owned_writes(before, result.catalog, descriptor)
     return result
 
 

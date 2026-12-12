@@ -323,10 +323,18 @@ The report retains the provider ID and distinguishes an incomplete scan from a
 file missing within a complete scope. Persist the inventory separately from pull receipts.
 
 Use `fileroute.acquisition.plan_incremental_pull` with selected observations and
-verified content receipts. A move remains visible even when the raw bytes can
-be reused. For Google Drive, `observe_drive` and `acquire_verified` check the
-exact file, version, MIME type and optional root lineage around raw download or
-explicit native export. Only a successful check replaces the destination.
-`ensure_reserved_binary` verifies retries by reserved ID and application properties.
+`VerifiedContent` records. A SharePoint receipt needs the library's `drive_id`
+as well as the item ID for reuse. Older unqualified receipts remain readable
+and require a fresh acquisition. When a receipt names a local file, the planner
+checks its SHA-256. For an external store, the caller verifies the durable pointer.
+
+For Google Drive, import `observe_drive`, `ensure_reserved_binary`, and
+`checked_move` from `fileroute.clients.googledrive`. Their original
+`fileroute.acquisition` imports remain supported. `acquisition.acquire_verified`
+checks the exact file, version, MIME type and optional root lineage around a
+download or explicit native export. It returns a `VerifiedReceipt` with the
+observation, local file, digest and time after promoting the verified bytes.
+`ensure_reserved_binary` checks the reserved ID, MIME type and application
+properties. Callers check the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.

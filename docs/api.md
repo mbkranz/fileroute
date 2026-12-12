@@ -75,40 +75,17 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
-  - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
 - `def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation`
   - Read a positive Drive listing observation without another API call.
 - `def acquire_verified(client: GoogleDriveClient, expected: SourceObservation, destination: Path, *, export_mime: str | None = None) -> VerifiedReceipt`
   - Stage raw media or explicit native export and promote only after a second stable observation.
 - `def plan_incremental_pull(observations: list[DiscoveryObservation], *, verified: tuple[VerifiedContent, ...] = (), export_mime: str | None = None) -> list[PullDecision]`
   - Plan selected observations. Callers supply receipts only after verifying their raw artifact or durable pointer.
-- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
-  - Create at most one binary object, verifying ownership after a conflict or lost response.
-- `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
-  - Move only with operator-verified conditional support, then read back the exact ID.
 
 ### Classes
 
-#### `SourceObservation`
-- Exact item facts. relative_path is populated only with verified root ancestry.
-- Fields:
-  - `id: str`
-  - `url: str`
-  - `mime_type: str`
-  - `name: str`
-  - `parent_ids: tuple[str, ...]`
-  - `version: str | None`
-  - `trashed: bool`
-  - `properties: dict[str, str]`
-  - `root_id: str | None`
-  - `relative_path: str | None`
-  - `checksum: str | None`
-- Methods:
-  - `def same_revision(self, other: SourceObservation) -> bool`
-    - Compare provider identity, content and location facts independent of presentation URLs.
-
 #### `VerifiedReceipt`
+- A completed Drive acquisition, its exact local output and verification time.
 - Fields:
   - `source: SourceObservation`
   - `raw: Path`
@@ -121,6 +98,7 @@ Auto-generated from source signatures and docstrings.
 - Fields:
   - `service_type: ServiceType`
   - `service_id: str`
+  - `drive_id: str | None`
   - `version: str`
   - `mime_type: str`
   - `export_mime: str | None`
@@ -131,13 +109,6 @@ Auto-generated from source signatures and docstrings.
 - Fields:
   - `observation: DiscoveryObservation`
   - `action: Literal['acquire', 'reuse', 'unavailable']`
-
-#### `DriveEffectUnconfirmed`
-- The provider could not confirm the requested effect by exact identity.
-
-#### `MoveResult`
-- Fields:
-  - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
 
 
 ## `fileroute.discovery`
@@ -610,6 +581,15 @@ Auto-generated from source signatures and docstrings.
 
 ## `fileroute.clients.googledrive`
 
+### Functions
+
+- `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
+  - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
+- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
+  - Create at most one binary object, verifying ownership after a conflict or lost response.
+- `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
+  - Move only with operator-verified conditional support, then read back the exact ID.
+
 ### Classes
 
 #### `GoogleBaseClient`
@@ -670,12 +650,11 @@ Auto-generated from source signatures and docstrings.
 - A Google Drive file or folder item backed by the Drive REST API.
 - Methods:
   - `def observed_metadata(self) -> dict[str, Any]`
-    - Return optional files metadata from Drive, without downloading bytes.
+    - Return listed Drive facts, omitting unavailable optional fields.
   - `def version(self) -> str | None`
     - Last observed provider version; never a downloaded-content checksum.
   - `def client(self) -> 'GoogleDriveClient'`
-  - `def parent_id(self) -> Optional[str]`
-  - `def mime_type(self) -> Optional[str]`
+  - `def mime_type(self) -> str | None`
   - `def children(self) -> list['ServiceItem']`
     - Direct children of this directory; empty list for files.
   - `def id(self) -> str`
@@ -695,6 +674,31 @@ Auto-generated from source signatures and docstrings.
     - Move this item to a new parent directory.
   - `def add_comment(self, body: str) -> 'ServiceItem'`
     - Post a comment on this file via the Drive v3 comments API.
+
+#### `SourceObservation`
+- Exact item facts. relative_path is populated only with verified root ancestry.
+- Fields:
+  - `id: str`
+  - `url: str`
+  - `mime_type: str`
+  - `name: str`
+  - `parent_ids: tuple[str, ...]`
+  - `version: str | None`
+  - `trashed: bool`
+  - `properties: dict[str, str]`
+  - `root_id: str | None`
+  - `relative_path: str | None`
+  - `checksum: str | None`
+- Methods:
+  - `def same_revision(self, other: SourceObservation) -> bool`
+    - Compare provider identity, content and location facts independent of presentation URLs.
+
+#### `DriveEffectUnconfirmed`
+- The provider could not confirm the requested effect by exact identity.
+
+#### `MoveResult`
+- Fields:
+  - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
 
 
 ## `fileroute.auth.google`

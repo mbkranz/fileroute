@@ -40,7 +40,7 @@ class Drive:
         self.race = False
         self.writes = 0
 
-    def get_file(self, key):
+    def get_file(self, key, **kwargs):
         if key not in self.files:
             raise GoogleDriveError("Unavailable", status_code=404)
         return self.files[key].model_copy(deep=True)
@@ -214,3 +214,110 @@ def test_missing_or_modified_raw_product_requires_a_pull(tmp_path):
     assert plan_incremental_pull([row], verified=(prior,))[0].action == "acquire"
     raw.write_bytes(b"unexpected")
     assert plan_incremental_pull([row], verified=(prior,))[0].action == "acquire"
+
+
+def test_listing_refresh_preserves_current_provider_facts():
+    from fileroute.clients.googledrive import GDriveItem
+
+    drive = Drive()
+    drive.files["doc"].appProperties = {"term": "one"}
+    item = GDriveItem._from_api_response(drive.files["doc"], drive)
+    drive.files["doc"].appProperties = {"term": "two"}
+    drive.files["doc"].sha256Checksum = "a" * 64
+    assert item.observed_metadata["appProperties"] == {"term": "one"}
+    item.refresh()
+    assert item.observed_metadata["appProperties"] == {"term": "two"}
+    assert item.observed_metadata["sha256Checksum"] == "a" * 64
+    drive.files["doc"].appProperties = {}
+    drive.files["doc"].sha256Checksum = None
+    item.refresh()
+    assert "sha256Checksum" not in item.observed_metadata
+    assert "appProperties" not in item.observed_metadata
+
+
+def test_incremental_reuse_is_qualified_by_sharepoint_library():
+    observation = DiscoveryObservation(
+        resource="file",
+        scope="",
+        statuses=["unchanged"],
+        service_type="SharePoint",
+        drive_id="A",
+        service_id="item",
+        metadata={"version": "1", "mimeType": "binary"},
+    )
+    receipt = VerifiedContent(
+        service_type="SharePoint",
+        service_id="item",
+        version="1",
+        mime_type="binary",
+        sha256="a" * 64,
+    )
+    same = receipt.model_copy(update={"drive_id": "A"})
+    other = receipt.model_copy(update={"drive_id": "B", "version": "2"})
+
+    for old in (receipt, other):
+        assert (
+            plan_incremental_pull([observation], verified=(old,))[0].action == "acquire"
+        )
+    assert (
+        plan_incremental_pull([observation], verified=(same, other))[0].action
+        == "reuse"
+    )
+    unqualified = observation.model_copy(update={"drive_id": None})
+    assert (
+        plan_incremental_pull([unqualified], verified=(receipt,))[0].action == "acquire"
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        plan_incremental_pull([observation], verified=(same, same))
+
+
+def test_checked_move_compares_the_etagged_observation_and_reads_back_the_effect():
+    drive = Drive()
+    source = observe_drive(drive, "doc", root_id="root")
+    current = drive.get_file("doc")
+    current.name = "Different"
+    drive.get_file_with_etag = lambda key: (current, "etag")
+    assert (
+        checked_move(drive, source, "root", conditional_supported=True).outcome
+        == "stale"
+    )
+    outside = observe_drive(drive, "doc", root_id="other")
+    assert outside.relative_path is None
+    assert (
+        checked_move(drive, outside, "root", conditional_supported=True).outcome
+        == "stale"
+    )
+    current.name = source.name
+    current.webViewLink = "https://drive.google.com/open?id=doc"
+
+    def move(key, parent, destination, etag):
+        assert (key, parent, destination, etag) == ("doc", "folder", "root", "etag")
+        drive.files[key].parents = [destination]
+        raise GoogleDriveError("Lost response")
+
+    drive.move_if_match = move
+    assert (
+        checked_move(drive, source, "root", conditional_supported=True).outcome
+        == "completed"
+    )
+    drive.files["doc"].parents = ["folder"]
+    drive.move_if_match = lambda *args: None
+    assert (
+        checked_move(drive, source, "root", conditional_supported=True).outcome
+        == "unconfirmed"
+    )
+
+
+def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
+    drive = Drive()
+    source = observe_drive(drive, "doc")
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    (actual / "capture").write_bytes(b"original")
+    link = tmp_path / "alias"
+    link.symlink_to(actual, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        acquire_verified(
+            drive, source, link / "capture", export_mime="application/example"
+        )
+    assert (actual / "capture").read_bytes() == b"original"

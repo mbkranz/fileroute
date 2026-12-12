@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from hashlib import sha256
+from hashlib import file_digest
 import json
 import mimetypes
 import os
@@ -156,12 +156,9 @@ class PushReceipt:
     conversion: DocumentConversion | None = None
 
 
-def _digest(path: Path) -> str:
-    digest = sha256()
+def _file_sha256(path: Path) -> str:
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def _report(receipt: PullReceipt | PushReceipt) -> None:
@@ -707,7 +704,7 @@ def pull(
                             or _source_version(fresh) != receipt.source_version
                         ):
                             raise ValueError("Source changed during download")
-                    digest = _digest(raw)
+                    digest = _file_sha256(raw)
                     receipt = replace(
                         receipt, raw_source=raw, source_sha256=digest, stage="promote"
                     )
@@ -733,7 +730,7 @@ def pull(
                     receipt,
                     outcome="complete",
                     stage="complete",
-                    output_sha256=_digest(target) if target.is_file() else None,
+                    output_sha256=_file_sha256(target) if target.is_file() else None,
                     completed_at=datetime
                     .now(timezone.utc)
                     .isoformat()
@@ -1223,7 +1220,7 @@ def push(
                 else:
                     output = work / file.local.name
                     shutil.copyfile(file.local, output)
-                    input_hash = output_hash = _digest(output)
+                    input_hash = output_hash = _file_sha256(output)
                 effective = replace(file, local=output, conversion=conversion)
                 if (
                     effective.service_type is ServiceType.SHAREPOINT
