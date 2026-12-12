@@ -48,10 +48,9 @@ name. Root descriptors may have a `title` for display.
 | `serviceType` | Location provider: `GoogleDrive`, `SharePoint`, or `S3` |
 | `authProfile` | Optional named authentication profile for this location; overrides the invocation's `--profile` |
 | `serviceId`, `entityType` | Provider-native item ID and file/directory/container type |
-| `locateBy` | Selects `path`, `uri`, or `serviceId` when a source has multiple locators |
+| `locateBy` | Selects `path`, `uri`, or `serviceId` when a source or target has multiple locators |
 | `site`, `siteId`, `drive`, `driveId`, `bucket` | Provider namespace metadata |
-| `rootId` | Google Drive folder ID for a folder-relative source path |
-| `remotePath` | Resolved path within the provider namespace, **targets only** |
+| `rootId` | Google Drive folder ID for a folder-relative path |
 
 Descriptors record artifacts and locations without a general processing language.
 A resource's `format` describes its bytes. The built-in DOCX/Markdown review

@@ -2,6 +2,7 @@ from __future__ import annotations
 from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
+from datetime import datetime
 from hashlib import sha256
 import json
 import mimetypes
@@ -682,6 +683,12 @@ class SharepointClient(BaseClient):
             raise GraphApiDriveError(
                 "Incomplete or mismatched SharePoint version metadata"
             )
+        try:
+            modified = datetime.fromisoformat(metadata["lastModifiedDateTime"].replace("Z", "+00:00"))
+        except ValueError:
+            raise GraphApiDriveError("Invalid SharePoint version timestamp") from None
+        if modified.utcoffset() is None:
+            raise GraphApiDriveError("SharePoint version timestamp requires a time zone")
         return {
             key: metadata[key] for key in ("id", "lastModifiedDateTime")
         }, self._content_bytes(endpoint + "/content")

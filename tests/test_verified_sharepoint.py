@@ -128,3 +128,38 @@ def test_selected_version_content_stays_pinned(status):
         with pytest.raises(GraphApiDriveError):
             client.download_version("drive", "file", "1.2")
     assert session.calls[1][1].endswith("/versions/1.2/content")
+
+
+@pytest.mark.parametrize("value", ["unknown", "2026-12-01T14:00:00"])
+def test_invalid_version_timestamp_cannot_authorize_a_content_read(value):
+    session = Session(("GET", 200, {"id": "1", "lastModifiedDateTime": value}))
+    client = SharepointClient(session=session, access_token="test")
+    with pytest.raises(GraphApiDriveError, match="timestamp"):
+        client.download_version("drive", "file", "1")
+    assert len(session.calls) == 1
+
+
+def test_verify_fragmented_create_with_a_preauthenticated_download():
+    size = 10 * 320 * 1024
+    data = b"a" * size + b"b"
+    signed_download = "https://files.example/content?download=private"
+    session = Session(
+        ("GET", 200, FOLDER),
+        ("GET", 404, {}),
+        ("POST", 200, {"uploadUrl": SIGNED}),
+        ("PUT", 202, {"nextExpectedRanges": [f"{size}-"]}),
+        ("PUT", 201, {"id": "file"}),
+        ("GET", 200, FILE),
+        ("GET", 302, signed_download),
+        ("GET", 200, data),
+        ("GET", 200, FILE),
+    )
+    assert ensure(session, data).id == "file"
+    assert [
+        call[2]["headers"]["Content-Range"]
+        for call in session.calls
+        if call[0] == "PUT"
+    ] == [f"bytes 0-{size - 1}/{len(data)}", f"bytes {size}-{size}/{len(data)}"]
+    _, _, download = session.calls[-2]
+    assert not download["headers"].get("Authorization")
+    assert download["allow_redirects"] is False
