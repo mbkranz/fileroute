@@ -328,9 +328,8 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 raise ValueError("Use either --write or --output")
             root = Path.cwd()
             descriptor_path = prepare_descriptor_path(descriptor)
-            sources = _prepare_discovery(descriptor_path, root, select, output=output)
             if dry_run:
-                for source in sources:
+                for source in _prepare_discovery(descriptor_path, root, select):
                     typer.echo(
                         f"{source.name or 'root'}: {source.location.source_locator()[1]} "
                         f"with {source.location.resource_path_template!r} -> {source.local}"
@@ -363,10 +362,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             f"{observation.resource}: {', '.join(observation.statuses)} {observation.local_path or ''}"
                         )
                 return
+            sources = _prepare_discovery(descriptor_path, root, select, output=output)
             result = _collect_discovery(sources, root, profile)
-            if output is not None:
-                _check_discovery_output(result, output, root)
-                save(result, output)
+            _check_discovery_output(result, output, root)
+            save(result, output)
             if format == OutputFormat.JSON:
                 echo_json(
                     result.model_dump(mode="json", by_alias=True, exclude_unset=True)

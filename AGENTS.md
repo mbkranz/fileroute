@@ -64,14 +64,19 @@ commands.
 - Check whether each capability has a consumer. Prefer deletion, then consolidation.
   Start with the existing data owner or provider client. Use an ordinary function
   when no object owns the behavior. Validate authored and persisted contracts at
-  their boundaries. Count complexity in callers, tests and configuration as well.
-- Use one representation and execution path. Resource properties describe the
+  their boundaries; use ordinary parameters or dataclasses for internal execution
+  when no validated contract is needed. Count complexity in callers, tests and
+  configuration as well.
+- Use one representation and execution path; output formats and CLI flags must
+  project the same discovery, resolution and transfer logic. Resource properties describe the
   local artifact. A named collection scope applies only to registered members in
   that direction. Keep discovery separate. Verify provider hierarchy by identity.
   Empty catalogs never authorize a directory scan during ordinary transfer.
 - Use URI, scoped path or stable identity consistently across both directions.
   Keep the authored binding across resolution and distinguish observations from
-  verified outcomes. A provider response alone cannot establish byte equality.
+  verified outcomes and caller-owned decisions. Keep provider-specific guarantees
+  with the provider; do not add a generic verification framework for symmetry.
+  A provider response alone cannot establish byte equality.
 - Preserve borrowed clients and sessions. Reconcile ambiguous writes at the exact
   destination. Never retry by replacing, renaming or switching to latest content.
   Keep credentials and signed URLs out of error details and logs.

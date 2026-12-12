@@ -191,9 +191,15 @@ class _DiscoverySource:
 
 
 def _prepare_discovery(
-    descriptor: Path, root: Path, selector: str | None, *, output: Path | None = None
+    descriptor: Path,
+    root: Path,
+    selector: str | None,
+    *,
+    output: Path | None = None,
+    document: Catalog | None = None,
 ) -> list[_DiscoverySource]:
-    document = load(descriptor, resolve_references=True)
+    if document is None:
+        document = load(descriptor, resolve_references=True)
     rows = list(walk(document, include_self=True))
     if output is not None:
         resolved_output = output.resolve()
@@ -325,106 +331,45 @@ def _file_source(
 def _collect_discovery(
     sources: list[_DiscoverySource], root: Path, profile: str | None
 ) -> Catalog:
+    """Project the shared metadata scan into a separate concrete catalog."""
     result = Catalog(targets={})
-    destinations: dict[Path, str] = {}
-    keys = (
-        (source.service, source.location.auth_profile or profile) for source in sources
-    )
-    with _location_clients(keys) as clients:
-        for source in sources:
-            location = source.location
-            effective_profile = location.auth_profile or profile
-            label = source.name or "root"
-            try:
-                item = lookup_item(
-                    clients[(source.service, effective_profile)], location
-                )
-                if item.service_type != source.service:
-                    raise ValueError("Resolved root has the wrong provider")
-                matches = sorted(
-                    source.matches(item),
-                    key=lambda match: (match.relative_path, match.item.id),
-                )
-                if not matches:
-                    raise ValueError("No files matched resourcePathTemplate")
-                resources: dict[str, Resource] = {}
-                names: dict[str, FileMatch] = {}
-                for match in matches:
-                    local = local_path(
-                        match.relative_path, source.local, reject_symlinks=True
-                    )
-                    if local.exists() and not local.is_file():
-                        raise ValueError(
-                            f"Discovery destination is not a file: {local}"
-                        )
-                    if local in destinations:
-                        raise ValueError(
-                            f"Duplicate destination {local} for IDs "
-                            f"{destinations[local]!r} and {match.item.id!r}"
-                        )
-                    key = _registered_name(match.relative_path)
-                    previous = names.get(key.casefold())
-                    if previous is not None:
-                        raise ValueError(
-                            f"Registered name {key!r} collides for {previous.relative_path!r} "
-                            f"({previous.item.id}) and {match.relative_path!r} ({match.item.id})"
-                        )
-                    names[key.casefold()] = match
-                    destinations[local] = match.item.id
-                    resources[key] = Resource(
-                        path=match.relative_path,
-                        pathProperties=match.path_properties,
-                        sources={
-                            source.source_key: _file_source(
-                                match, item, source, effective_profile
-                            )
-                        },
-                    )
-            except (
-                OSError,
-                ValueError,
-                RemoteApiError,
-                GoogleRefreshError,
-                BotoCoreError,
-                ClientError,
-            ) as exc:
-                raise ValueError(
-                    f"{label} ({location.source_locator()[1]}): {exc}"
-                ) from exc
+    for source, scan in zip(sources, _scan_sources(sources, profile), strict=True):
+        if not scan.complete:
+            raise ValueError(scan.error or "Incomplete discovery")
+        if not scan.resources:
+            raise ValueError(
+                f"{source.name or 'root'} ({source.location.source_locator()[1]}): "
+                "No files matched resourcePathTemplate"
+            )
 
-            collection = result
-            parent_path = None
-            if source.name:
-                for part in source.name.split("."):
-                    parent_path = collection.effective_path(parent_path)
-                    if part not in collection.catalogs:
-                        collection.catalogs[part] = Catalog(targets={})
-                        collection.model_fields_set.add("catalogs")
-                    child = collection.catalogs[part]
-                    assert isinstance(child, Catalog)
-                    collection = child
-            collection.path = source.local.relative_to(
-                root / (parent_path or ".")
-            ).as_posix()
-            collection.resources = resources
-            collection.sources = {
-                source.source_key: location.model_copy(
-                    update={
-                        "resource_path_template": None,
-                        "match_path_segments": False,
-                    }
-                )
-            }
+        collection = result
+        parent_path = None
+        if source.name:
+            for part in source.name.split("."):
+                parent_path = collection.effective_path(parent_path)
+                if part not in collection.catalogs:
+                    collection.catalogs[part] = Catalog(targets={})
+                    collection.model_fields_set.add("catalogs")
+                child = collection.catalogs[part]
+                assert isinstance(child, Catalog)
+                collection = child
+        collection.path = source.local.relative_to(
+            root / (parent_path or ".")
+        ).as_posix()
+        collection.resources = dict(
+            sorted(scan.resources.items(), key=lambda entry: entry[1].path or "")
+        )
+        collection.sources = {
+            source.source_key: source.location.model_copy(
+                update={
+                    "resource_path_template": None,
+                    "match_path_segments": False,
+                }
+            )
+        }
 
-    for path, item_id in destinations.items():
-        for parent in path.parents:
-            if parent in destinations:
-                raise ValueError(
-                    f"Discovery destinations {path} ({item_id}) and "
-                    f"{parent} ({destinations[parent]}) overlap"
-                )
+    _discovery_destinations(result, root)
     return Catalog.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
-
 
 def discover_resources(
     descriptor: Path,
@@ -551,6 +496,8 @@ def _scan_source(
     source: _DiscoverySource, *, client: Any, profile: str | None
 ) -> DiscoveryScan:
     scan = DiscoveryScan(scope=source.name)
+    destinations: dict[Path, str] = {}
+    names: set[str] = set()
     try:
         item = lookup_item(client, source.location)
         if item.service_type != source.service:
@@ -562,8 +509,13 @@ def _scan_source(
             local = local_path(match.relative_path, source.local, reject_symlinks=True)
             if local.exists() and not local.is_file():
                 raise ValueError(f"Discovery destination is not a file: {local}")
+            if local in destinations:
+                raise ValueError(
+                    f"Duplicate destination {local} for IDs "
+                    f"{destinations[local]!r} and {match.item.id!r}"
+                )
             key = _registered_name(match.relative_path)
-            if key.casefold() in {name.casefold() for name in scan.resources}:
+            if key.casefold() in names:
                 raise ValueError(
                     f"Registered name collision for {match.relative_path!r}"
                 )
@@ -578,6 +530,8 @@ def _scan_source(
                 pathProperties=match.path_properties,
                 sources={source.source_key: location},
             )
+            destinations[local] = match.item.id
+            names.add(key.casefold())
     except (
         OSError,
         ValueError,
@@ -1121,7 +1075,9 @@ def discover_report(
     )
     root = (request.root or Path.cwd()).resolve()
     before = load(request.descriptor, resolve_references=True)
-    sources = _prepare_discovery(request.descriptor, root, request.selector)
+    sources = _prepare_discovery(
+        request.descriptor, root, request.selector, document=before
+    )
     roots = {
         source.name: (
             source.address.service_id

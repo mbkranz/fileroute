@@ -431,6 +431,11 @@ URI when available. Reconciliation follows the selected locator. A rename or
 move can refresh a source located by ID, while a replacement refreshes the ID
 for a source located by path. Registered names and local artifact paths are preserved.
 
+Concrete output and reconciliation use the same metadata scan. Concrete output
+requires at least one match per selected scope; reconciliation can report a
+complete empty scope without deleting registered resources. Neither downloads
+content. Only an explicitly requested, complete reconciliation may be written.
+
 Recurring callers can pass the last complete `DiscoveryInventory` to
 `discover_report`. A partial scan includes its positive observations and yields
 no replacement inventory. Inventory is metadata only. Supply a verified content
