@@ -112,3 +112,17 @@ resources:
         push(plan_push(descriptor, root=tmp_path))
     client.upload_to_file.assert_not_called()
     client.upload_to_location.assert_not_called()
+
+
+def test_aliases_cannot_select_different_output_bytes_from_one_local_file(tmp_path):
+    descriptor = tmp_path / "catalog.yaml"
+    descriptor.write_text("""resources:
+  report:
+    path: report.md
+    targets:
+      first: {uri: 'https://drive.google.com/file/d/id/view', format: docx}
+      second: {uri: 'https://drive.google.com/open?id=id', format: md}
+""")
+    (tmp_path / "report.md").touch()
+    with pytest.raises(ValueError, match="Multiple local files"):
+        plan_push(descriptor, root=tmp_path)

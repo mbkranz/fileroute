@@ -871,7 +871,7 @@ def plan_push(
             or row.json_pointer.startswith(pointer + "/")
         }
     entries: list[PushEntry] = []
-    destinations: dict[str, Path] = {}
+    destinations: dict[str, tuple[Path, DocumentConversion | None, str | None]] = {}
 
     def add(
         local: Path,
@@ -964,11 +964,12 @@ def plan_push(
         )
         # Decoding catches authored aliases for the same remote file.
         key = _destination_key(entry)
+        payload = (entry.local, conversion, target.format)
         if key in destinations:
-            if destinations[key] != entry.local:
+            if destinations[key] != payload:
                 raise ValueError(f"Multiple local files target {entry.destination}")
             return
-        destinations[key] = entry.local
+        destinations[key] = payload
         entries.append(entry)
 
     for row in walk(document, include_self=True):
