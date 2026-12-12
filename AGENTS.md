@@ -68,8 +68,8 @@ commands.
   when no validated contract is needed. Count complexity in callers, tests and
   configuration as well.
 - Use one representation and execution path; output formats and CLI flags must
-  project the same discovery, resolution and transfer logic. Resource properties describe the
-  local artifact. A named collection scope applies only to registered members in
+  project the same discovery, resolution and transfer logic. Resource properties
+  describe the local artifact. A named collection scope applies only to registered members in
   that direction. Keep discovery separate. Verify provider hierarchy by identity.
   Empty catalogs never authorize a directory scan during ordinary transfer.
 - Use URI, scoped path or stable identity consistently across both directions.

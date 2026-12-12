@@ -152,7 +152,8 @@ def test_discovery_modes_share_one_scan_and_preserve_observations(
     assert result.exit_code == 0, result.output
     document = json.loads(result.stdout)
     catalog = document if mode == "output" else document["catalog"]
-    resource = catalog["resources"]["item-report-json"]
+    assert set(catalog["resources"]) == {"report-json"}
+    resource = catalog["resources"]["report-json"]
     observation = resource["sources"]["source"]["discovery"]
     assert observation["relativePath"] == "report.json"
     assert resource["pathProperties"] == {"name": "report"}
