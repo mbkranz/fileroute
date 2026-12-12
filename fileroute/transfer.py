@@ -30,6 +30,7 @@ from fileroute.descriptor import (
     load,
     walk,
     Counterpart,
+    EntityPath,
     counterparts,
     save,
     local_path,
@@ -198,20 +199,28 @@ def _promote(source: Path, target: Path, root: Path) -> None:
 
 
 def _scope(
-    descriptor: Path, selector: str | None, direction: str
-) -> tuple[Catalog, Catalog | Resource | None]:
-    """Expand links and identify one transfer scope before parsing locations."""
+    descriptor: Path, selector: str | None, recursive: bool
+) -> tuple[Catalog, Catalog | Resource | None, list[EntityPath]]:
+    """Expand links and select the same registered subtree for pull and push."""
     document = load(descriptor, resolve_references=True)
-    if selector is None:
-        return document, None
-    selected = find(document, selector)
+    selected = find(document, selector) if selector is not None else None
     if isinstance(selected, Location):
         raise ValueError(
             "Transfers select a resource or catalog, not a location; select its owning resource or catalog"
         )
-    if not isinstance(selected, (Catalog, Resource)):
+    if selector is not None and not isinstance(selected, (Catalog, Resource)):
         raise ValueError(f"{selector!r} must select a resource or catalog")
-    return document, selected
+    if recursive:
+        _recursive_scope(selected)
+    rows = list(walk(document, include_self=True))
+    if selected is not None:
+        pointer = next(row.json_pointer for row in rows if row.model is selected)
+        rows = [
+            row
+            for row in rows
+            if row.json_pointer == pointer or row.json_pointer.startswith(pointer + "/")
+        ]
+    return document, selected, rows
 
 
 def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
@@ -261,25 +270,9 @@ def plan_pull(
     not a download instruction. Targets are never used for retrieval.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected = _scope(descriptor, selector, "pull")
-    if recursive:
-        _recursive_scope(selected)
+    document, selected, rows = _scope(descriptor, selector, recursive)
     entries = []
-    pointer = next(
-        (
-            row.json_pointer
-            for row in walk(document, include_self=True)
-            if row.model is selected
-        ),
-        None,
-    )
-    for row in walk(document, include_self=True):
-        if (
-            pointer is not None
-            and row.json_pointer != pointer
-            and not row.json_pointer.startswith(pointer + "/")
-        ):
-            continue
+    for row in rows:
         entity = row.model
         if not isinstance(entity, Resource) and not (recursive and entity is selected):
             if (
@@ -851,25 +844,7 @@ def plan_push(
     directory targets without an entityType hint.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected = _scope(descriptor, selector, "push")
-    if recursive:
-        _recursive_scope(selected)
-    # Keep ancestors for inherited targets and path anchors, while skipping
-    # sibling branches before their locations or local artifacts are checked.
-    branch = None
-    if selected is not None:
-        pointer = next(
-            row.json_pointer
-            for row in walk(document, include_self=True)
-            if row.model is selected
-        )
-        branch = {
-            id(row.model)
-            for row in walk(document, include_self=True)
-            if pointer == row.json_pointer
-            or pointer.startswith(row.json_pointer + "/")
-            or row.json_pointer.startswith(pointer + "/")
-        }
+    document, selected, rows = _scope(descriptor, selector, recursive)
     entries: list[PushEntry] = []
     destinations: dict[str, tuple[Path, DocumentConversion | None, str | None]] = {}
 
@@ -972,7 +947,7 @@ def plan_push(
         destinations[key] = payload
         entries.append(entry)
 
-    for row in walk(document, include_self=True):
+    for row in rows:
         if recursive and row.model is selected:
             directory = _local_artifact_path(row.effective_path, root)
             if not directory.is_dir():
@@ -993,11 +968,7 @@ def plan_push(
                             row.name_path,
                             replace(route, relative=relative.as_posix()),
                         )
-        if (
-            not isinstance(row.model, Resource)
-            or branch is not None
-            and id(row.model) not in branch
-        ):
+        if not isinstance(row.model, Resource):
             continue
         for route in counterparts(document, row, "push").values():
             target = target_address(route.location)
