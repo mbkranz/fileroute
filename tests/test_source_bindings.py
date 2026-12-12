@@ -494,12 +494,12 @@ SELECTED_SOURCE = source(serviceId="file-a", locateBy="path")
         catalog(source(serviceId="file-a")),
         catalog({"path": "reports/presentation.qmd", "binding": {"by": ["serviceId"]}}),
         catalog(source(serviceId="file-a", binding={"by": ["path"]})),
-        {"targets": {"target": {"path": "target.txt", "locateBy": "path"}}},
+        {"targets": {"target": {"path": "target.txt", "locateBy": "uri"}}},
         {
             "resources": {
                 "report": {
                     "path": "local/current.txt",
-                    "targets": {"target": {"path": "target.txt", "locateBy": "path"}},
+                    "targets": {"target": {"path": "target.txt", "locateBy": "uri"}},
                 }
             }
         },

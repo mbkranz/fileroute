@@ -149,9 +149,8 @@ def test_template_does_not_expand_transfers(tmp_path):
       sharepoint:
         path: https://example.sharepoint.com/sites/dev/Shared%20Documents/output
 """)
-    entries = plan_push(descriptor, root=tmp_path, selector="output")
-    assert len(entries) == 1
-    assert entries[0].local.name == "actual.csv"
+    with pytest.raises(ValueError, match="at least one local file"):
+        plan_push(descriptor, root=tmp_path, selector="output")
 
 
 @pytest.mark.parametrize(

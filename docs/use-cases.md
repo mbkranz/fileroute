@@ -25,9 +25,9 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
       published_copy:
-        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
       retention_copy:
-        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
 ```
 <!-- example:sharepoint-two-targets:end -->
 
@@ -36,8 +36,8 @@ resources:
 flowchart LR
     n0["artifacts/monthly-report.csv"]
     n1["SharePoint: monthly-report.csv"]
-    n2["SharePoint: reports/monthly-report.csv"]
-    n3["SharePoint: archive/monthly-report.csv"]
+    n2["SharePoint: monthly-report.csv"]
+    n3["SharePoint: monthly-report.csv"]
     n1 --> n0
     n0 --> n2
     n0 --> n3
@@ -67,7 +67,7 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
       partner_review_copy:
-        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+        uri: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
 ```
 <!-- example:sharepoint-google-drive:end -->
 
@@ -98,9 +98,9 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/partner-report.csv
     targets:
       published_copy:
-        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
+        uri: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/partner-report.csv
       partner_review_copy:
-        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+        uri: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
 ```
 <!-- example:sharepoint-mixed-targets:end -->
 
@@ -109,7 +109,7 @@ resources:
 flowchart LR
     n0["artifacts/partner-report.csv"]
     n1["SharePoint: partner-report.csv"]
-    n2["SharePoint: reports/partner-report.csv"]
+    n2["SharePoint: partner-report.csv"]
     n3["Google Drive: GOOGLE_FILE_ID"]
     n1 --> n0
     n0 --> n2
@@ -133,11 +133,11 @@ resources:
         path: docs/guide.qmd
     targets:
       mirrored_guide_on_spo:
-        path: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
+        uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
       partner_review_copy:
-        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+        uri: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
       archived_guide:
-        path: s3://example-docs/guide.docx
+        uri: s3://example-docs/guide.docx
 ```
 <!-- example:local-three-targets:end -->
 
@@ -146,9 +146,9 @@ resources:
 flowchart LR
     n0["docs/_output/guide.docx"]
     n1["docs/guide.qmd"]
-    n2["SharePoint: docs/guide.docx"]
+    n2["SharePoint: guide.docx"]
     n3["Google Drive: GOOGLE_FILE_ID"]
-    n4["S3: example-docs/guide.docx"]
+    n4["S3: guide.docx"]
     n1 --> n0
     n0 --> n2
     n0 --> n3
@@ -182,7 +182,7 @@ resources:
         authProfile: work-reader
     targets:
       partner_dropoff:
-        path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
+        uri: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
         authProfile: partner-writer
   archive-report:
     path: artifacts/archive-report.csv

@@ -254,9 +254,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PullEntry, ...]`
+- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
   - Plan remote sources to local paths, offline.
-- `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PushEntry, ...]`
+- `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
 - `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, write: bool = False) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
@@ -278,6 +278,7 @@ Auto-generated from source signatures and docstrings.
   - `origin_descriptor: Path | None`
   - `source_pointer: str | None`
   - `reference_chain: tuple[Path, ...]`
+  - `route: Counterpart | None`
 
 #### `PullReceipt`
 - Observed input and output of one pull; absent metadata stays unknown.
@@ -313,6 +314,7 @@ Auto-generated from source signatures and docstrings.
   - `root: Path | None`
   - `resource: str | None`
   - `conversion: DocumentConversion | None`
+  - `route: Counterpart | None`
 - Methods:
   - `def destination(self) -> str`
 
@@ -342,6 +344,8 @@ Auto-generated from source signatures and docstrings.
   - Atomically save canonical metadata, including authored defaults/extensions.
 - `def walk(catalog: Catalog, *, include_self: bool = False) -> Iterator[EntityPath]`
   - Walk keyed metadata without I/O, retaining origins from load().
+- `def counterparts(catalog: Catalog, row: EntityPath, direction: Literal['pull', 'push']) -> dict[str, Counterpart]`
+  - Resolve named membership for one row, retaining enclosing scopes across opt-outs.
 - `def find(catalog: Catalog, name: str, *, kind: type[Catalog] | type[Resource] | type[Location] | None = None) -> Catalog | Resource | CatalogLink | Location`
   - Find one registered name, JSON Pointer, or exact JSONPath (optional $).
 - `def resolve(catalog: Catalog, *, direction: Literal['pull', 'push'] | None = None, online: bool = False, profile: str | None = None) -> Catalog`
@@ -354,6 +358,16 @@ Auto-generated from source signatures and docstrings.
   - Resolve a local artifact inside root; never accept URLs or escapes.
 
 ### Classes
+
+#### `Counterpart`
+- A selected location, its declaring catalog and any child-relative address.
+- Fields:
+  - `location: Location`
+  - `owner: str`
+  - `relative: str | None`
+  - `boundaries: tuple[Location, ...]`
+- Methods:
+  - `def as_dict(self) -> dict`
 
 #### `EntityPath`
 - Registered identity and editable physical origin of an expanded entry.
@@ -378,6 +392,8 @@ Auto-generated from source signatures and docstrings.
   - `origin_pointer: str`
   - `effective_targets: dict[str, Location]`
   - `requested_selector: str`
+  - `sources: dict[str, Counterpart]`
+  - `targets: dict[str, Counterpart]`
 - Methods:
   - `def effective_path(self) -> str | None`
     - Composed artifact path, including the selected entry's catalog ancestors.
@@ -889,6 +905,10 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharepointItem'`
   - `def download_content(self, drive_id = None, item_id = None, download_url = None)`
     - takes in the components needed to download content --
+  - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
+    - Read one retrievable historical version. Graph may reject the current version.
+  - `def create_file_verified(self, drive_id: str, folder_id: str, name: str, content: bytes) -> 'SharepointItem'`
+    - Ensure these binary bytes exist at this exact binding, without replacement.
   - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
     - Create or replace a file at a drive-relative folder path.
   - `def update_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
@@ -897,6 +917,8 @@ Auto-generated from source signatures and docstrings.
     - Update a file, optionally creating it when it does not exist.
   - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
     - Create or replace a file below an existing SharePoint folder URL.
+  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> 'SharepointItem'`
+    - Replace an exact file by ID within its verified drive.
   - `def upload_to_location(self, location: Location, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
     - Upload beneath a verified folder ID or a scoped provider path.
 

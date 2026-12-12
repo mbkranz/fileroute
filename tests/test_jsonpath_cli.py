@@ -250,7 +250,7 @@ def test_selected_online_write_reuses_verified_metadata(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         "fileroute.descriptor.resolve_online",
-        lambda location, client: calls.append(location.path),
+        lambda location, client: calls.append(location.path) or location,
     )
     resolve_selection(path, "file", online=True, write=True)
     assert calls == ["s3://bucket/x"]

@@ -13,7 +13,7 @@ from fileroute.models import Catalog, Location, Resource
 
 
 def test_metadata_and_target_origin_survive_projection():
-    target = Location(path="https://example.org/output", serviceId="folder-1")
+    target = Location(uri="https://example.org/output", serviceId="folder-1", serviceType="GoogleDrive", locateBy="serviceId")
     graph = build_graph(
         Catalog(
             title="root",

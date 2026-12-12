@@ -54,6 +54,10 @@ class GraphApiDriveError(GraphApiError):
     pass
 
 
+class SharepointWriteUnconfirmed(GraphApiDriveError):
+    """A possibly applied write could not be verified at the exact destination."""
+
+
 class GraphApiSiteError(GraphApiError):
     pass
 
@@ -69,4 +73,5 @@ __all__ = [
     "GraphApiSiteError",
     "GraphAuthError",
     "RemoteApiError",
+    "SharepointWriteUnconfirmed",
 ]

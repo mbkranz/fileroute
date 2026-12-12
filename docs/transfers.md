@@ -63,8 +63,7 @@ or validate remote access. See [Authentication](authentication.md).
 - An explicit child `targets` map replaces inherited targets. `targets: {}`
   disables publication for it and its descendants unless a descendant
   declares its own targets.
-- A catalog with children publishes only those children. A leaf catalog with
-  a path publishes the files in its directory tree.
+- An ordinary push publishes registered resources only. For a whole directory, select one childless catalog with an authored path and folder target using `--select NAME --recursive`. Preview it with `--dry-run`.
 - An explicit resource target is an exact file URL. SharePoint URLs can rename
   the file. Google Drive file URLs update that exact ID and keep its remote
   name; the target must already exist. Set `entityType: Directory` to append
@@ -102,7 +101,7 @@ resources:
     path: artifacts/v16.json
     targets:
       archive:
-        path: s3://example-bucket/schemas/v16.json
+        uri: s3://example-bucket/schemas/v16.json
         authProfile: archive-writer
 ```
 
@@ -137,7 +136,7 @@ catalogs:
     path: docs/_output
     targets:
       release_folder:
-        path: https://drive.google.com/drive/folders/FOLDER_ID
+        uri: https://drive.google.com/drive/folders/FOLDER_ID
     resources:
       summary:
         path: reports/summary.pdf
@@ -187,8 +186,7 @@ local paths declared in the catalog.
 
 ## Pull
 
-A leaf catalog can retrieve a remote directory; a catalog with children
-retrieves only those children. Targets never affect retrieval. Multiple
+An ordinary pull materializes registered resources. Use `--select NAME --recursive` for a deliberate whole-directory copy from a childless catalog with a declared path and source. Targets never affect retrieval. Multiple
 sources may describe a transformation, so `pull` refuses to choose among
 them. A local `.qmd` source is provenance, not a download request: build
 the artifact using its authoring tool, then push it.
@@ -259,3 +257,29 @@ name when no format hint is given. Provider-native exports still use the
 [provider's export formats](https://developers.google.com/workspace/drive/api/guides/ref-export-formats).
 
 See [Use cases](use-cases.md) for runnable and metadata-only examples.
+
+
+### Collection membership and provider checks
+
+Omitted and null mappings inherit the nearest named collection. An empty map
+opts out until a descendant redeclares a permitted name. A nonempty map
+replaces the inherited mapping. Every enclosing named folder remains a
+boundary. Child-relative paths start at the declaring catalog. Selection keeps
+that context. Discovery registers members separately from pull and push.
+Use `resolve --select NAME` to inspect the declaring route and child path.
+Inherited pulls return receipts. Observation write-back requires an explicit
+source on the resource. S3 publication requires an explicit object key.
+
+Offline plans check names, local paths and available namespace information.
+Online checks verify ancestry and existing parents before writes. Drive and
+SharePoint do not atomically lock an entire hierarchy against concurrent moves.
+
+### Verified SharePoint handoffs
+
+`SharepointClient.create_file_verified(drive_id, folder_id, name, content)`
+accepts immutable nonempty bytes. It returns the verified item, including on
+an exact-match retry. A conflict has HTTP status 409. An uncertain write raises
+`SharepointWriteUnconfirmed`. The caller owns the session and recovery decision.
+`download_version(drive_id, item_id, version_id)` returns the selected metadata
+and original bytes. Select a retrievable historical version when Graph refuses
+the current version. The method never reads latest content as a fallback.

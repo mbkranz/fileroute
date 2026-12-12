@@ -101,7 +101,10 @@ def _add_resource_to_descriptor(
         )
         kwargs.setdefault("sources", {"source": {field: source}})
     if "target" in kwargs:
-        kwargs.setdefault("targets", {"target": {"path": kwargs.pop("target")}})
+        value = kwargs.pop("target")
+        kwargs.setdefault(
+            "targets", {"target": {"uri" if "://" in value else "path": value}}
+        )
     from fileroute.models import validate_name
 
     validate_name(entity_name)
@@ -129,6 +132,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--select",
             help="Resource or catalog name or exact selector; use fileroute list.",
         ),
+        recursive: bool = typer.Option(
+            False,
+            "--recursive",
+            help="Copy one explicitly selected empty directory catalog.",
+        ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="List files without authenticating or writing."
         ),
@@ -148,7 +156,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from fileroute.transfer import plan_push, push
 
         try:
-            files = plan_push(prepare_descriptor_path(descriptor), selector=select)
+            files = plan_push(
+                prepare_descriptor_path(descriptor),
+                selector=select,
+                recursive=recursive,
+            )
             for file in files:
                 target = file.destination
                 conversion = f" ({file.conversion})" if file.conversion else ""
@@ -191,6 +203,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--select",
             help="Resource or catalog name or exact selector; use fileroute list.",
         ),
+        recursive: bool = typer.Option(
+            False,
+            "--recursive",
+            help="Copy one explicitly selected empty directory catalog.",
+        ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Plan without authenticating or writing."
         ),
@@ -217,7 +234,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from fileroute.transfer import plan_pull, pull
 
         try:
-            entries = plan_pull(prepare_descriptor_path(descriptor), selector=select)
+            entries = plan_pull(
+                prepare_descriptor_path(descriptor),
+                selector=select,
+                recursive=recursive,
+            )
             for entry in entries:
                 conversion = f" ({entry.conversion})" if entry.conversion else ""
                 typer.echo(

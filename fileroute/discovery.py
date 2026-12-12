@@ -233,12 +233,12 @@ def _prepare_discovery(
             )
         templates = [
             (key, source)
-            for key, source in entity.sources.items()
+            for key, source in (entity.sources or {}).items()
             if source.resource_path_template is not None
         ]
         if not templates:
             continue
-        if not isinstance(entity, Catalog) or len(entity.sources) != 1:
+        if not isinstance(entity, Catalog) or len(entity.sources or {}) != 1:
             raise ValueError(
                 f"{label}: discovery requires a Catalog with exactly one source"
             )
@@ -407,6 +407,14 @@ def _collect_discovery(
                 root / (parent_path or ".")
             ).as_posix()
             collection.resources = resources
+            collection.sources = {
+                source.source_key: location.model_copy(
+                    update={
+                        "resource_path_template": None,
+                        "match_path_segments": False,
+                    }
+                )
+            }
 
     for path, item_id in destinations.items():
         for parent in path.parents:
@@ -774,8 +782,8 @@ def _root_keys(owner: Catalog, scan: DiscoveryScan) -> set[_LocatorKey]:
     if scan.root is None:
         return set()
     keys = _observed_keys(scan.root)
-    if len(owner.sources) == 1:
-        (source,) = owner.sources.values()
+    if len(owner.sources or {}) == 1:
+        (source,) = (owner.sources or {}).values()
         address = source_address(source)
         if address is not None:
             keys.add(_locator_key(address))
@@ -816,7 +824,9 @@ def _covered_path(
     if address is None or not address.remote_path:
         return False
     template_source = (
-        next(iter(owner.sources.values())) if len(owner.sources) == 1 else None
+        next(iter((owner.sources or {}).values()))
+        if len(owner.sources or {}) == 1
+        else None
     )
     for root_service, _, root_namespace, prefix in roots:
         prefix = prefix.rstrip("/")
@@ -852,10 +862,10 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
             if not isinstance(row.model, Resource):
                 continue
             resource = row.model
-            if len(resource.sources) != 1:
+            if len(resource.sources or {}) != 1:
                 # Manually authored non-transfer products remain outside inventory.
                 continue
-            (source,) = resource.sources.values()
+            (source,) = (resource.sources or {}).values()
             address = source_address(source)
             if address is None:
                 continue
@@ -885,9 +895,9 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                 scan.error or f"Incomplete discovery scope: {scan.scope or 'root'}"
             )
         for key, observed in scan.resources.items():
-            if len(observed.sources) != 1:
+            if len(observed.sources or {}) != 1:
                 raise ValueError("Discovered resources require exactly one source")
-            (fresh,) = observed.sources.values()
+            (fresh,) = (observed.sources or {}).values()
             identity = _observed_identity(
                 fresh.service_type, fresh.drive_id, fresh.service_id
             )
@@ -931,7 +941,7 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
                 (locator,) = matching_keys
                 matched.add(locator)
                 parent, name, registered, resource = existing[locator]
-                ((source_key, source),) = resource.sources.items()
+                ((source_key, source),) = (resource.sources or {}).items()
                 prior = _recorded_observations(source)
                 statuses = _changed_observations(prior, metadata)
                 if (
@@ -999,7 +1009,7 @@ def reconcile_discovery(request: ReconcileDiscoveryRequest) -> DiscoveryResult:
     for locator, (_, _, registered, resource) in existing.items():
         if locator in matched:
             continue
-        (source,) = resource.sources.values()
+        (source,) = (resource.sources or {}).values()
         prior = _recorded_observations(source)
         scope = prior.get("scope")
         if scope is None:
@@ -1155,9 +1165,9 @@ def discover_report(
             (row.scope, row.resource): identity for identity, row in prior.items()
         }
         authored = {
-            row.name_path: next(iter(row.model.sources.values()))
+            row.name_path: next(iter((row.model.sources or {}).values()))
             for row in walk(before)
-            if isinstance(row.model, Resource) and len(row.model.sources) == 1
+            if isinstance(row.model, Resource) and len(row.model.sources or {}) == 1
         }
         for row in positives:
             identity = _observed_identity(

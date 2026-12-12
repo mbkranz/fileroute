@@ -428,7 +428,7 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
 
     renamed = drive_entry("report", "renamed.csv", parent="sub", drive=shared_drive)
     session.responses.extend(
-        DummyResponse(payload=payload) for payload in (renamed, nested, folder)
+        DummyResponse(payload=payload) for payload in (renamed, folder, nested, folder, nested, folder)
     )
     download = Mock()
     monkeypatch.setattr(client, "download_file", download)

@@ -29,7 +29,8 @@ from fileroute.descriptor import (
     find,
     load,
     walk,
-    resolve,
+    Counterpart,
+    counterparts,
     save,
     local_path,
     _local_artifact_path,
@@ -38,7 +39,7 @@ from fileroute.item import ServiceItem
 from fileroute.resolution import (
     ResolvedLocation,
     lookup_item,
-    parse_location,
+    target_address,
     refresh_source,
     source_address,
 )
@@ -202,7 +203,7 @@ def _scope(
     """Expand links and identify one transfer scope before parsing locations."""
     document = load(descriptor, resolve_references=True)
     if selector is None:
-        return resolve(document, direction=direction), None
+        return document, None
     selected = find(document, selector)
     if isinstance(selected, Location):
         raise ValueError(
@@ -211,6 +212,23 @@ def _scope(
     if not isinstance(selected, (Catalog, Resource)):
         raise ValueError(f"{selector!r} must select a resource or catalog")
     return document, selected
+
+
+def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
+    if (
+        not isinstance(selected, Catalog)
+        or not selected.path
+        or selected.catalogs
+        or selected.resources
+        or any(
+            source.resource_path_template
+            for source in (selected.sources or {}).values()
+        )
+    ):
+        raise ValueError(
+            "Recursive transfer requires --select for one registered empty catalog with an explicit directory and no discovery source"
+        )
+    return selected
 
 
 @dataclass(frozen=True)
@@ -226,10 +244,15 @@ class PullEntry:
     origin_descriptor: Path | None = None
     source_pointer: str | None = None
     reference_chain: tuple[Path, ...] = ()
+    route: Counterpart | None = field(default=None, compare=False, repr=False)
 
 
 def plan_pull(
-    descriptor: Path, *, root: Path | None = None, selector: str | None = None
+    descriptor: Path,
+    *,
+    root: Path | None = None,
+    selector: str | None = None,
+    recursive: bool = False,
 ) -> tuple[PullEntry, ...]:
     """Plan remote sources to local paths, offline.
 
@@ -239,6 +262,8 @@ def plan_pull(
     """
     root = (root or Path.cwd()).resolve()
     document, selected = _scope(descriptor, selector, "pull")
+    if recursive:
+        _recursive_scope(selected)
     entries = []
     pointer = next(
         (
@@ -256,18 +281,28 @@ def plan_pull(
         ):
             continue
         entity = row.model
-        if isinstance(entity, Catalog) and (entity.resources or entity.catalogs):
+        if not isinstance(entity, Resource) and not (recursive and entity is selected):
+            if (
+                isinstance(entity, Catalog)
+                and not entity.resources
+                and not entity.catalogs
+                and any(
+                    s.resource_path_template for s in (entity.sources or {}).values()
+                )
+            ):
+                raise ValueError(
+                    "run fileroute discover before pulling a templated source"
+                )
             continue
-        if isinstance(entity, (Catalog, Resource)) and any(
-            source.resource_path_template is not None
-            for source in entity.sources.values()
+        routes = counterparts(document, row, "pull")
+        if not routes:
+            continue
+        if recursive and (
+            not entity.sources
+            or any(route.owner != row.name_path for route in routes.values())
         ):
-            raise ValueError(
-                f"{row.name_path or 'root'}: run fileroute discover before pulling a templated source"
-            )
-        if not isinstance(entity, (Resource, Catalog)) or not entity.sources:
-            continue
-        if len(entity.sources) != 1:
+            raise ValueError("Recursive pull requires a source on the selected catalog")
+        if len(routes) != 1:
             raise ValueError(
                 f"{row.name_path or 'root'}: pull requires exactly one source; build derived artifacts separately"
             )
@@ -275,7 +310,8 @@ def plan_pull(
             raise ValueError(
                 f"{row.name_path or 'root'}: set path for the local artifact before pulling"
             )
-        ((source_name, source),) = entity.sources.items()
+        ((source_name, route),) = routes.items()
+        source = route.location
         field, locator = source.source_locator()
         address = source_address(source)
         if address is None or address.service_type is None:
@@ -291,8 +327,8 @@ def plan_pull(
         for previous in entries:
             if (
                 local == previous.local
-                or (directory and previous.local.is_relative_to(local))
-                or (previous.directory and local.is_relative_to(previous.local))
+                or previous.local.is_relative_to(local)
+                or local.is_relative_to(previous.local)
             ):
                 raise ValueError(
                     f"Overlapping pull destinations: {previous.local} and {local}"
@@ -304,7 +340,7 @@ def plan_pull(
         entries.append(
             PullEntry(
                 local,
-                locator,
+                f"{locator} :: {route.relative}" if route.relative else locator,
                 service,
                 directory,
                 source,
@@ -320,7 +356,10 @@ def plan_pull(
                     else None
                 ),
                 origin_descriptor=row.origin_descriptor,
-                source_pointer=f"{row.origin_pointer}/sources/{source_name}",
+                source_pointer=None
+                if route.relative
+                else f"{row.origin_pointer}/sources/{source_name}",
+                route=route,
                 reference_chain=row.reference_chain,
             )
         )
@@ -430,7 +469,23 @@ def _source_id(item: Any) -> str | None:
 def _pull_item(client: BaseClient, entry: PullEntry) -> ServiceItem:
     if entry.location is None:
         return client.get_from_weburl(entry.remote)
-    return lookup_item(client, entry.location)
+    item = lookup_item(client, entry.location)
+    if entry.route:
+        previous = None
+        for loc in entry.route.boundaries:
+            boundary = lookup_item(client, loc)
+            if not boundary.is_directory:
+                raise ValueError("Collection boundary must be a directory")
+            if previous is not None:
+                _require_descendant(client, boundary, previous)
+            previous = boundary
+        if previous is not None:
+            _require_descendant(client, item, previous)
+        if entry.route.relative:
+            root = item
+            item = root.get_path(entry.route.relative)
+            _require_descendant(client, item, root)
+    return item
 
 
 def _source_version(item: Any) -> str | None:
@@ -506,7 +561,9 @@ def pull(
         entry.origin_descriptor is None or entry.source_pointer is None
         for entry in entries
     ):
-        raise ValueError("Pull --write requires entries created by plan_pull")
+        raise ValueError(
+            "Pull --write requires entries created by plan_pull with explicit per-resource sources; use receipts for inherited sources"
+        )
     descriptors = {
         path
         for entry in entries
@@ -729,6 +786,8 @@ class PushEntry:
     resource: str | None = None
     conversion: DocumentConversion | None = None
 
+    route: Counterpart | None = field(default=None, compare=False, repr=False)
+
     @property
     def destination(self) -> str:
         if self.service_type is ServiceType.S3 and self.location is not None:
@@ -745,13 +804,29 @@ class PushEntry:
 
 def _destination_key(entry: PushEntry) -> str:
     """Remote identities stay independent of authentication and processing state."""
-    if entry.service_type is ServiceType.GOOGLE_DRIVE:
-        identity = entry.location.service_id if entry.location else None
-        return (
-            f"file:{identity or entry.remote}"
-            if entry.direct_file
-            else f"folder:{identity or entry.remote}:{entry.relative.as_posix()}"
-        )
+    loc = entry.location
+    if loc and loc.service_id and entry.service_type != ServiceType.S3:
+        return repr((
+            entry.service_type,
+            loc.drive_id,
+            loc.service_id,
+            None if entry.direct_file else entry.relative.as_posix(),
+        ))
+    if (
+        loc
+        and loc.remote_path
+        and loc.path
+        and "://" not in loc.path
+        and entry.service_type != ServiceType.S3
+    ):
+        return repr((
+            entry.service_type,
+            loc.site_id or loc.site,
+            loc.drive_id or loc.drive,
+            loc.root_id,
+            loc.remote_path,
+            None if entry.direct_file else entry.relative.as_posix(),
+        ))
     return (
         unquote(entry.destination).casefold()
         if entry.service_type is ServiceType.SHAREPOINT
@@ -760,20 +835,25 @@ def _destination_key(entry: PushEntry) -> str:
 
 
 def plan_push(
-    descriptor: Path, *, root: Path | None = None, selector: str | None = None
+    descriptor: Path,
+    *,
+    root: Path | None = None,
+    selector: str | None = None,
+    recursive: bool = False,
 ) -> tuple[PushEntry, ...]:
     """Publish path to targets, never sources; validate everything before auth.
 
     Paths compose through containing catalogs under root (cwd by default). Catalog targets are folders;
     children inherit them using paths relative to the declaring catalog's path,
     or root when absent. Explicit child targets replace inherited ones; {} opts
-    out. A catalog with children publishes only those children. A leaf catalog
-    publishes its directory tree. Explicit resource targets are file URLs unless
+    out. A catalog with children publishes only those children. Only explicit recursive selection copies a leaf directory. Explicit resource targets are file URLs unless
     entityType is Directory/Container. Google Drive folder URLs also identify
     directory targets without an entityType hint.
     """
     root = (root or Path.cwd()).resolve()
     document, selected = _scope(descriptor, selector, "push")
+    if recursive:
+        _recursive_scope(selected)
     # Keep ancestors for inherited targets and path anchors, while skipping
     # sibling branches before their locations or local artifacts are checked.
     branch = None
@@ -791,16 +871,20 @@ def plan_push(
             or row.json_pointer.startswith(pointer + "/")
         }
     entries: list[PushEntry] = []
-    destinations: dict[str, Path] = {}
+    destinations: dict[str, tuple[Path, DocumentConversion | None, str | None]] = {}
 
     def add(
-        local: Path, target: Location, relative: Path | None, resource: str | None
+        local: Path,
+        target: Location,
+        relative: Path | None,
+        resource: str | None,
+        route: Counterpart,
     ) -> None:
         service = target.service_type
         provider = get_provider(service)
         if not provider.capabilities.supports_upload:
             raise ValueError(f"Upload is not implemented for {service}")
-        target_path = target.target_path()
+        target_path = route.location.target_path()
         url = urlparse(target_path)
         if (url.query or url.fragment) and not (
             service is ServiceType.GOOGLE_DRIVE and provider.recognizes_url(target_path)
@@ -848,7 +932,7 @@ def plan_push(
             relative = Path(object_key.rsplit("/", 1)[-1])
         if direct:
             if service is ServiceType.GOOGLE_DRIVE:
-                if not target.service_id:
+                if not target.service_id and target.entity_type != "File":
                     raise ValueError(
                         f"Google Drive file target {target.path!r} needs an ID; "
                         "use a file URL or a folder target to create a file"
@@ -876,88 +960,207 @@ def plan_push(
             root,
             resource,
             conversion=conversion,
+            route=route,
         )
         # Decoding catches authored aliases for the same remote file.
         key = _destination_key(entry)
+        payload = (entry.local, conversion, target.format)
         if key in destinations:
-            if destinations[key] != entry.local:
+            if destinations[key] != payload:
                 raise ValueError(f"Multiple local files target {entry.destination}")
             return
-        destinations[key] = entry.local
+        destinations[key] = payload
         entries.append(entry)
 
-    def visit(
-        entity: Catalog | Resource,
-        inherited: dict[str, Location],
-        anchor: Path,
-        parent: str | None,
-    ) -> None:
-        if branch is not None and id(entity) not in branch:
-            return
-        explicit = entity.targets is not None
-        targets = entity.targets if entity.targets is not None else inherited
-        if any(
-            target.resource_path_template is not None for target in targets.values()
-        ):
-            raise ValueError(
-                "resourcePathTemplate is supported only on discovery sources"
-            )
-        if selected is not None and explicit:
-            for target in targets.values():
-                parse_location(target, required=True)
-        effective = entity.effective_path(parent)
-        local = _local_artifact_path(effective, root) if effective is not None else None
-        if isinstance(entity, Catalog):
-            if any(target.entity_type == "File" for target in targets.values()):
-                raise ValueError("Catalog targets must be folders, not files")
-            if explicit:
-                anchor = local or root
-            children = [*entity.resources.values(), *entity.catalogs.values()]
-            if children:
-                for child in children:
-                    visit(child, targets, anchor, effective)
-                return
-            if not targets:
-                return
-            if local is None or not local.is_dir():
-                raise ValueError(
-                    f"Upload directory missing or not a directory: {effective}"
-                )
-            for file in sorted(local.rglob("*")):
-                safe = local_path(str(file), root, reject_symlinks=True)
-                if safe.is_file():
-                    for target in targets.values():
-                        add(safe, target, safe.relative_to(anchor), None)
-        elif targets:
-            if local is None or not local.exists():
-                raise ValueError(f"Upload input missing: {effective}")
-            for target in targets.values():
-                relative = (
-                    (
-                        Path(local.name)
-                        if target.entity_type in {"Directory", "Container"}
-                        or (
-                            target.service_type is ServiceType.GOOGLE_DRIVE
-                            and "/folders/" in urlparse(target.target_path()).path
-                        )
-                        else None
+    for row in walk(document, include_self=True):
+        if recursive and row.model is selected:
+            directory = _local_artifact_path(row.effective_path, root)
+            if not directory.is_dir():
+                raise ValueError(f"Upload directory missing: {directory}")
+            for route in counterparts(document, row, "push").values():
+                if route.owner != row.name_path:
+                    raise ValueError(
+                        "Recursive push requires a folder target on the selected catalog"
                     )
-                    if explicit
-                    else local.relative_to(anchor)
+                for path in sorted(directory.rglob("*")):
+                    local = local_path(str(path), root, reject_symlinks=True)
+                    if local.is_file():
+                        relative = local.relative_to(directory)
+                        add(
+                            local,
+                            target_address(route.location),
+                            relative,
+                            row.name_path,
+                            replace(route, relative=relative.as_posix()),
+                        )
+        if (
+            not isinstance(row.model, Resource)
+            or branch is not None
+            and id(row.model) not in branch
+        ):
+            continue
+        for route in counterparts(document, row, "push").values():
+            target = target_address(route.location)
+            if route.location.resource_path_template:
+                raise ValueError(
+                    "resourcePathTemplate is supported only on discovery sources"
                 )
-                resource = next(
-                    row.name_path
-                    for row in walk(document, include_self=True)
-                    if row.model is entity
+            local = _local_artifact_path(row.effective_path, root)
+            if not local.exists():
+                raise ValueError(f"Upload input missing: {row.effective_path}")
+            if (
+                target.path is None
+                and target.service_id
+                and target.entity_type is None
+                and not route.relative
+            ):
+                raise ValueError(
+                    "A stable ID target requires entityType File or Directory"
                 )
-                add(local, target, relative, resource)
-
-    visit(document, {}, root, None)
+            folder = (
+                target.entity_type in {"Directory", "Container"}
+                or target.service_type is ServiceType.GOOGLE_DRIVE
+                and "/folders/" in (target.path or "")
+            )
+            relative = (
+                Path(route.relative)
+                if route.relative
+                else Path(local.name)
+                if folder
+                else None
+            )
+            add(local, target, relative, row.name_path, route)
     if not entries:
         raise ValueError(
             f"Upload needs at least one local file with targets{f' in {selector!r}' if selector else ''}"
         )
     return tuple(entries)
+
+
+def _require_descendant(
+    client: BaseClient, item: ServiceItem, root: ServiceItem
+) -> None:
+    if not root.is_directory or item.service_type != root.service_type:
+        raise ValueError("Collection root type or provider differs")
+    if root.service_type == ServiceType.S3:
+        if item.bucket == root.bucket and item.key.startswith(
+            root.key.rstrip("/") + "/" if root.key else ""
+        ):
+            return
+    else:
+        seen = set()
+        current = item
+        while current.id and current.id not in seen:
+            if (
+                root.service_type == ServiceType.SHAREPOINT
+                and current._drive_id != root._drive_id
+            ):
+                break
+            if current.id == root.id:
+                return
+            seen.add(current.id)
+            parent = current.parent_id
+            if not parent:
+                break
+            if root.service_type == ServiceType.SHAREPOINT:
+                current = client.get_from_id(parent, drive_id=root._drive_id)
+            else:
+                current = client.get_from_id(parent)
+            if current.id != parent or not current.is_directory:
+                break
+    raise ValueError("Could not verify item within its named collection")
+
+
+def _bound_target(
+    file: PushEntry, client: BaseClient, *, compare_aliases: bool = False
+) -> tuple[PushEntry, str]:
+    """Validate each scoped destination without creating folders or uploading bytes."""
+    route = file.route
+    if (
+        not route
+        or not (
+            route.relative
+            or route.boundaries
+            or (compare_aliases and not (file.direct_file and file.location.service_id))
+            or (
+                file.direct_file
+                and file.service_type == ServiceType.GOOGLE_DRIVE
+                and not file.location.service_id
+            )
+        )
+        or file.service_type == ServiceType.S3
+    ):
+        return file, _destination_key(file)
+    from fileroute.exceptions import GraphApiDriveError
+
+    address = file.location
+    assert address is not None
+    relative = file.relative
+    try:
+        item = client.get_from_location(address)
+    except (FileNotFoundError, GraphApiDriveError) as exc:
+        if isinstance(exc, GraphApiDriveError) and exc.status_code != 404:
+            raise
+        if not file.direct_file or address.service_id or not address.remote_path:
+            raise
+        parent, _, name = address.remote_path.rpartition("/")
+        relative = Path(name)
+        parent_address = address.model_copy(
+            update={"remote_path": parent, "entity_type": "Directory"}
+        )
+        item = client.get_from_location(parent_address)
+    else:
+        if (
+            file.direct_file
+            and item.is_directory
+            or not file.direct_file
+            and not item.is_directory
+        ):
+            raise ValueError("Target kind differs from the planned destination")
+    if address.service_id and item.id != address.service_id:
+        raise ValueError("Target item differs from the authored ID")
+    if item.service_type != file.service_type:
+        raise ValueError("Target provider differs from the authored location")
+    previous = None
+    for boundary in route.boundaries:
+        boundary_address = target_address(boundary)
+        root = client.get_from_location(boundary_address)
+        if not root.is_directory or (
+            boundary_address.service_id and root.id != boundary_address.service_id
+        ):
+            raise ValueError("Target collection identity or type differs")
+        if previous is not None:
+            _require_descendant(client, root, previous)
+        previous = root
+    if previous is not None:
+        _require_descendant(client, item, previous)
+    if item.is_directory:
+        for i, part in enumerate(relative.parts):
+            try:
+                child = item.get_path(part)
+            except FileNotFoundError:
+                relative = Path(*relative.parts[i:])
+                break
+            if child.parent_id != item.id:
+                raise ValueError("Provider child is outside its expected parent")
+            if child.is_directory != (i + 1 < len(relative.parts)):
+                raise ValueError(
+                    "Destination path is occupied by a different item type"
+                )
+            item = child
+    if not item.id:
+        raise ValueError("Cannot bind publication to an unidentified item")
+    binding = Location(
+        service_id=item.id,
+        service_type=file.service_type,
+        entity_type="Directory" if item.is_directory else "File",
+        drive_id=getattr(item, "_drive_id", None),
+        auth_profile=address.auth_profile,
+    )
+    bound = replace(
+        file, location=binding, relative=relative, direct_file=not item.is_directory
+    )
+    return bound, _destination_key(bound)
 
 
 def _push_conversion(file: PushEntry, client: BaseClient) -> DocumentConversion | None:
@@ -1008,7 +1211,8 @@ def push(
         TemporaryDirectory(prefix="fileroute-push-") as temporary,
     ):
         prepared: list[tuple[PushEntry, PushReceipt]] = []
-        destinations: set[str] = set()
+        destinations: dict[str, str] = {}
+        providers = [entry.service_type for entry in files]
         for index, file in enumerate(files):
             directory = execution / f"{index:04d}" if execution else None
             receipt = PushReceipt(
@@ -1057,12 +1261,18 @@ def push(
                     raise ValueError(
                         f"File exceeds Microsoft Graph's 250 MB PUT limit: {output}"
                     )
-                key = _destination_key(effective)
+                effective, key = _bound_target(
+                    effective,
+                    clients[(file.service_type, selected)],
+                    compare_aliases=providers.count(file.service_type) > 1,
+                )
                 if key in destinations:
+                    if destinations[key] == output_hash:
+                        continue
                     raise ValueError(
                         f"Multiple publications target {effective.destination}"
                     )
-                destinations.add(key)
+                destinations[key] = output_hash
                 retained = output
                 if directory:
                     retained = directory / "payload" / output.name
@@ -1075,7 +1285,6 @@ def push(
                     input_sha256=input_hash,
                     output=retained,
                     output_sha256=output_hash,
-                    destination=effective.destination,
                 )
             except Exception as exc:
                 _report(replace(receipt, error=str(exc)))
@@ -1091,9 +1300,10 @@ def push(
             receipt = replace(receipt, outcome="unknown", stage="upload")
             _report(receipt)
             try:
-                if (
+                if file.direct_file and (
                     file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
-                    and file.direct_file
+                    or file.location
+                    and file.location.service_id
                 ):
                     assert (
                         file.location is not None

@@ -35,7 +35,7 @@ def test_resolution_preserves_clickable_urls_and_local_provenance():
         list(result.resources.values())[0].targets["target"].service_type
         is ServiceType.SHAREPOINT
     )
-    assert list(result.resources.values())[0].targets["target"].path == url
+    assert list(result.resources.values())[0].targets["target"].uri == url
     assert list(result.resources.values())[0].sources["source"].service_type is None
     assert resolve(result) == result
 
@@ -64,7 +64,7 @@ def test_sharepoint_office_links_resolve_sources_and_targets(office_type):
     result = resolve(original)
     address = source_address(result.sources["source"])
     assert address is not None
-    for location in (address, result.targets["target"]):
+    for location in (address, source_address(result.targets["target"])):
         assert (location.site, location.drive, location.remote_path) == (
             "dev",
             "Shared Documents",
@@ -209,11 +209,12 @@ def test_resolve_cli_preview_write_and_idempotence(tmp_path, monkeypatch):
     assert preview.exit_code == 0, preview.output
     target = json.loads(preview.output)["resources"]["guide"]["targets"]["target"]
     assert target == {
-        "path": url,
+        "uri": url,
+        "locateBy": "uri",
         "serviceType": "SharePoint",
         "site": "dev",
         "drive": "Docs",
-        "remotePath": "guide one.docx",
+        "path": "guide one.docx",
     }
     assert path.read_bytes() == before
     written = runner.invoke(app, ["resolve", str(path), "--write"])
@@ -286,15 +287,15 @@ def test_offline_provider_paths_and_url_ids():
         )
     )
     sp, google, s3, google_url, s3_url = doc.targets.values()
-    assert (sp.site, sp.drive, sp.remote_path) == (
+    assert (sp.site, sp.drive, sp.path) == (
         "PPSC",
         "Shared Documents",
         "Reports/a.docx",
     )
-    assert (google.drive, google.remote_path) == ("PPSC Shared Drive", "Reports/a.docx")
-    assert (s3.bucket, s3.remote_path) == ("data-bucket", "reports/a.csv")
+    assert (google.drive, google.path) == ("PPSC Shared Drive", "Reports/a.docx")
+    assert (s3.bucket, s3.path) == ("data-bucket", "reports/a.csv")
     assert google_url.service_id == "abc_DEF-123"
-    assert (s3_url.bucket, s3_url.remote_path) == ("data-bucket", "reports/a.csv")
+    assert (s3_url.bucket, s3_url.path) == ("data-bucket", "reports/a.csv")
     assert resolve(doc) == doc
 
 
@@ -369,8 +370,8 @@ def test_online_sharepoint_populates_site_drive_item_ids(monkeypatch):
         "target"
     ]
     assert (result.site_id, result.drive_id, result.service_id, result.entity_type) == (
-        "site-id",
-        "drive-id",
+        None,
+        None,
         "item-id",
         "File",
     )
@@ -581,7 +582,7 @@ def test_online_cli_write_preserves_url_and_enriches_ids(tmp_path, monkeypatch):
     result = runner.invoke(app, ["resolve", str(path), "--online", "--write"])
     assert result.exit_code == 0, result.output
     target = yaml.safe_load(path.read_text())["targets"]["target"]
-    assert target["path"] == url
+    assert target["uri"] == url
     assert (
         target["siteId"],
         target["driveId"],

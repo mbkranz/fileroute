@@ -10,7 +10,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from fileroute.descriptor import load, resolve
+from fileroute.descriptor import counterparts, load, resolve, walk
 from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
 
 
@@ -67,6 +67,7 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
 
     nodes: list[DiagramNode] = []
     edges: list[DiagramEdge] = []
+    rows = {id(row.model): row for row in walk(catalog)}
     locations: dict[str, str] = {}
     anchor_counts: dict[str, int] = {}
 
@@ -90,10 +91,12 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
             metadata["name"] = name
         return {"anchor": anchor, "metadata": metadata}
 
-    def add_location(location: Location, kind: str) -> str:
+    def add_location(location: Location, kind: str, relative: str | None = None) -> str:
         identity = kind + json.dumps(
             location.model_dump(mode="json", by_alias=True), sort_keys=True
         )
+        if relative:
+            identity += ":" + relative
         if identity in locations:
             return locations[identity]
         key = f"{kind}:{len(locations) + 1}"
@@ -107,7 +110,9 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
                 key=key,
                 label=label,
                 kind=kind,
-                path=location.path or locator,
+                path=f"{locator} :: {relative}"
+                if relative
+                else location.path or locator,
                 uri=location.uri,
                 service_type=location.service_type,
                 entity_type=location.entity_type,
@@ -160,14 +165,14 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
         if parent_key is not None:
             edges.append(DiagramEdge(parent_key, key, "contains"))
         add_locations(
-            key, current.sources, effective_targets, owner if owner != key else None
+            key,
+            current.sources or {},
+            effective_targets,
+            owner if owner != key else None,
         )
 
         for name, resource in current.resources.items():
             resource_key = f"{key}/resource:{name}"
-            resource_targets = (
-                resource.targets if resource.targets is not None else effective_targets
-            )
             nodes.append(
                 DiagramNode(
                     key=resource_key,
@@ -179,12 +184,26 @@ def build_graph(catalog: Catalog) -> DescriptorGraph:
                 )
             )
             edges.append(DiagramEdge(key, resource_key, "contains"))
-            add_locations(
-                resource_key,
-                resource.sources,
-                resource_targets,
-                owner if resource.targets is None else None,
-            )
+            row = rows[id(resource)]
+            for direction in ("pull", "push"):
+                for route in counterparts(catalog, row, direction).values():
+                    if direction == "pull":
+                        location_key = add_location(
+                            route.location, "source", route.relative
+                        )
+                        edges.append(DiagramEdge(location_key, resource_key, "source"))
+                    else:
+                        location_key = add_location(
+                            route.location, "target", route.relative
+                        )
+                        edges.append(
+                            DiagramEdge(
+                                resource_key,
+                                location_key,
+                                "target",
+                                owner if route.relative else None,
+                            )
+                        )
 
         for name, child in current.catalogs.items():
             child_key = f"{key}/catalog:{name}"
