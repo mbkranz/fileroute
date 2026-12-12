@@ -474,6 +474,8 @@ def _pull_item(client: BaseClient, entry: PullEntry) -> ServiceItem:
         previous = None
         for loc in entry.route.boundaries:
             boundary = lookup_item(client, loc)
+            if not boundary.is_directory:
+                raise ValueError("Collection boundary must be a directory")
             if previous is not None:
                 _require_descendant(client, boundary, previous)
             previous = boundary
@@ -802,13 +804,29 @@ class PushEntry:
 
 def _destination_key(entry: PushEntry) -> str:
     """Remote identities stay independent of authentication and processing state."""
-    if entry.service_type is ServiceType.GOOGLE_DRIVE:
-        identity = entry.location.service_id if entry.location else None
-        return (
-            f"file:{identity or entry.remote}"
-            if entry.direct_file
-            else f"folder:{identity or entry.remote}:{entry.relative.as_posix()}"
-        )
+    loc = entry.location
+    if loc and loc.service_id and entry.service_type != ServiceType.S3:
+        return repr((
+            entry.service_type,
+            loc.drive_id,
+            loc.service_id,
+            None if entry.direct_file else entry.relative.as_posix(),
+        ))
+    if (
+        loc
+        and loc.remote_path
+        and loc.path
+        and "://" not in loc.path
+        and entry.service_type != ServiceType.S3
+    ):
+        return repr((
+            entry.service_type,
+            loc.site_id or loc.site,
+            loc.drive_id or loc.drive,
+            loc.root_id,
+            loc.remote_path,
+            None if entry.direct_file else entry.relative.as_posix(),
+        ))
     return (
         unquote(entry.destination).casefold()
         if entry.service_type is ServiceType.SHAREPOINT
@@ -914,7 +932,7 @@ def plan_push(
             relative = Path(object_key.rsplit("/", 1)[-1])
         if direct:
             if service is ServiceType.GOOGLE_DRIVE:
-                if not target.service_id:
+                if not target.service_id and target.entity_type != "File":
                     raise ValueError(
                         f"Google Drive file target {target.path!r} needs an ID; "
                         "use a file URL or a folder target to create a file"
@@ -1024,7 +1042,9 @@ def _require_descendant(
     if not root.is_directory or item.service_type != root.service_type:
         raise ValueError("Collection root type or provider differs")
     if root.service_type == ServiceType.S3:
-        if item.bucket == root.bucket and item.key.startswith(root.key):
+        if item.bucket == root.bucket and item.key.startswith(
+            root.key.rstrip("/") + "/" if root.key else ""
+        ):
             return
     else:
         seen = set()
@@ -1050,12 +1070,23 @@ def _require_descendant(
     raise ValueError("Could not verify item within its named collection")
 
 
-def _bound_target(file: PushEntry, client: BaseClient) -> tuple[PushEntry, str]:
+def _bound_target(
+    file: PushEntry, client: BaseClient, *, compare_aliases: bool = False
+) -> tuple[PushEntry, str]:
     """Validate each scoped destination without creating folders or uploading bytes."""
     route = file.route
     if (
         not route
-        or not (route.relative or route.boundaries)
+        or not (
+            route.relative
+            or route.boundaries
+            or (compare_aliases and not (file.direct_file and file.location.service_id))
+            or (
+                file.direct_file
+                and file.service_type == ServiceType.GOOGLE_DRIVE
+                and not file.location.service_id
+            )
+        )
         or file.service_type == ServiceType.S3
     ):
         return file, _destination_key(file)
@@ -1085,9 +1116,18 @@ def _bound_target(file: PushEntry, client: BaseClient) -> tuple[PushEntry, str]:
             and not item.is_directory
         ):
             raise ValueError("Target kind differs from the planned destination")
+    if address.service_id and item.id != address.service_id:
+        raise ValueError("Target item differs from the authored ID")
+    if item.service_type != file.service_type:
+        raise ValueError("Target provider differs from the authored location")
     previous = None
     for boundary in route.boundaries:
-        root = client.get_from_location(target_address(boundary))
+        boundary_address = target_address(boundary)
+        root = client.get_from_location(boundary_address)
+        if not root.is_directory or (
+            boundary_address.service_id and root.id != boundary_address.service_id
+        ):
+            raise ValueError("Target collection identity or type differs")
         if previous is not None:
             _require_descendant(client, root, previous)
         previous = root
@@ -1116,15 +1156,10 @@ def _bound_target(file: PushEntry, client: BaseClient) -> tuple[PushEntry, str]:
         drive_id=getattr(item, "_drive_id", None),
         auth_profile=address.auth_profile,
     )
-    key = (
-        str(file.service_type),
-        binding.drive_id,
-        item.id,
-        relative.as_posix() if item.is_directory else None,
-    )
-    return replace(
+    bound = replace(
         file, location=binding, relative=relative, direct_file=not item.is_directory
-    ), repr(key)
+    )
+    return bound, _destination_key(bound)
 
 
 def _push_conversion(file: PushEntry, client: BaseClient) -> DocumentConversion | None:
@@ -1175,7 +1210,8 @@ def push(
         TemporaryDirectory(prefix="fileroute-push-") as temporary,
     ):
         prepared: list[tuple[PushEntry, PushReceipt]] = []
-        destinations: set[str] = set()
+        destinations: dict[str, str] = {}
+        providers = [entry.service_type for entry in files]
         for index, file in enumerate(files):
             directory = execution / f"{index:04d}" if execution else None
             receipt = PushReceipt(
@@ -1225,13 +1261,17 @@ def push(
                         f"File exceeds Microsoft Graph's 250 MB PUT limit: {output}"
                     )
                 effective, key = _bound_target(
-                    effective, clients[(file.service_type, selected)]
+                    effective,
+                    clients[(file.service_type, selected)],
+                    compare_aliases=providers.count(file.service_type) > 1,
                 )
                 if key in destinations:
+                    if destinations[key] == output_hash:
+                        continue
                     raise ValueError(
                         f"Multiple publications target {effective.destination}"
                     )
-                destinations.add(key)
+                destinations[key] = output_hash
                 retained = output
                 if directory:
                     retained = directory / "payload" / output.name
@@ -1244,7 +1284,6 @@ def push(
                     input_sha256=input_hash,
                     output=retained,
                     output_sha256=output_hash,
-                    destination=effective.destination,
                 )
             except Exception as exc:
                 _report(replace(receipt, error=str(exc)))

@@ -31,6 +31,7 @@ from fileroute.models import (
 )
 from fileroute.resolution import (
     _infer_service,
+    _target_uri,
     parse_location,
     relative_path,
     source_address,
@@ -329,13 +330,7 @@ def _migrate_target(data: dict) -> Location:
             raise ValueError(
                 "Review the URL and cached target identity; select the intended locator explicitly"
             )
-        uri = loc.path
-        if _infer_service(uri) == ServiceType.S3:
-            from fileroute.clients.s3 import S3Client, _s3_uri
-
-            bucket, key = S3Client._target_bucket_key(loc, exact_file=True)
-            uri = _s3_uri(bucket, key)
-        _rename_key(data, "path", "uri", uri)
+        _rename_key(data, "path", "uri", _target_uri(loc))
     elif loc.path and loc.service_id:
         if not (
             loc.service_type == ServiceType.SHAREPOINT
@@ -602,8 +597,11 @@ def migrate(
             "source": str(item),
             "output": str(destination / item.relative_to(root)),
             "directoryReview": [
-                row.name_path or "$" for row in walk(Catalog.model_validate(data), include_self=True)
-                if isinstance(row.model, Catalog) and row.model.path and not (row.model.resources or row.model.catalogs)
+                row.name_path or "$"
+                for row in walk(Catalog.model_validate(data), include_self=True)
+                if isinstance(row.model, Catalog)
+                and row.model.path
+                and not (row.model.resources or row.model.catalogs)
                 and (row.model.sources or row.model.targets)
             ],
             "registeredNames": [

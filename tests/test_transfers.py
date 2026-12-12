@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 from fileroute.cli import app
 from fileroute.descriptor import save
-from fileroute.models import Catalog, Resource, Location
+from fileroute.models import Catalog, Resource, Location, ServiceType
 from fileroute.transfer import PushEntry, plan_push, push, plan_pull, pull
 
 REMOTE = "https://tenant.sharepoint.com/sites/dev/Docs"
@@ -683,6 +683,12 @@ def test_google_drive_folder_and_exact_file_targets(tmp_path, monkeypatch):
     )
     calls = []
     client = SimpleNamespace(
+        get_from_location=lambda location: SimpleNamespace(
+            id="folder-id",
+            service_type=ServiceType.GOOGLE_DRIVE,
+            is_directory=True,
+            get_path=lambda name: (_ for _ in ()).throw(FileNotFoundError(name)),
+        ),
         close=lambda: None,
         upload_to_location=lambda location, name, local: calls.append((
             "folder",

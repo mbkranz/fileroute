@@ -521,9 +521,7 @@ def resolve(
                             location, client_for(address.service_type, location)
                         )
                     else:
-                        row.model.targets[key] = preview_source(
-                            authored, address
-                        )
+                        row.model.targets[key] = preview_source(authored, address)
     return result
 
 
@@ -544,7 +542,7 @@ class Counterpart:
             "declaredAt": self.owner or "$",
             "relativePath": self.relative,
             "scopeVerification": "requires provider lookup"
-            if self.boundaries
+            if self.boundaries or self.relative
             else None,
         }
 
@@ -601,7 +599,9 @@ def counterparts(
                 if address.service_type == ServiceType.S3 and (
                     address.bucket != scope.bucket
                     or not (address.remote_path or "").startswith(
-                        scope.remote_path or ""
+                        (scope.remote_path.rstrip("/") + "/")
+                        if scope.remote_path
+                        else ""
                     )
                 ):
                     raise ValueError(f"{key}: S3 key is outside collection prefix")

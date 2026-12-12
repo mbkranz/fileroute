@@ -49,3 +49,66 @@ catalogs:
     assert load(path).catalogs["routes"].path is None
     with pytest.raises(ValueError, match="at least one"):
         plan_push(path, root=tmp_path)
+
+
+def test_preview_and_migration_keep_literal_s3_keys(tmp_path):
+    from fileroute.clients.s3 import S3Client
+    from fileroute.descriptor import resolve
+    from fileroute.migration import migrate
+    from fileroute.resolution import target_address
+
+    descriptor = tmp_path / "legacy.yaml"
+    descriptor.write_text("""targets: {archive: {path: 's3://bucket/reports%20v1/'}}
+resources:
+  report:
+    path: local.csv
+    targets: {archive: {path: 's3://bucket/reports%20v1/file%20a.csv'}}
+""")
+    (tmp_path / "local.csv").touch()
+    output = tmp_path / "converted.yaml"
+    migrate(descriptor, output)
+    for catalog in (resolve(load(descriptor)), load(output / descriptor.name)):
+        assert catalog.targets["archive"].uri == "s3://bucket/reports%2520v1/"
+        target = target_address(catalog.resources["report"].targets["archive"])
+        assert S3Client._target_bucket_key(target, exact_file=True) == (
+            "bucket",
+            "reports%20v1/file%20a.csv",
+        )
+
+
+def test_moved_drive_override_fails_before_upload(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from fileroute.clients.googledrive import GoogleDriveClient
+    from fileroute.models import ServiceType
+    from fileroute.transfer import push
+
+    descriptor = tmp_path / "catalog.yaml"
+    descriptor.write_text("""targets: {review: {uri: 'https://drive.google.com/drive/folders/root'}}
+resources:
+  report:
+    path: file.csv
+    targets: {review: {uri: 'https://drive.google.com/file/d/child/view'}}
+""")
+    (tmp_path / "file.csv").write_text("content")
+    client = Mock()
+
+    def item(id, directory, parent=None):
+        return SimpleNamespace(
+            id=id,
+            service_type=ServiceType.GOOGLE_DRIVE,
+            is_directory=directory,
+            parent_id=parent,
+        )
+
+    client.get_from_location.side_effect = lambda loc: item(
+        loc.service_id,
+        loc.service_id == "root",
+        "elsewhere" if loc.service_id == "child" else None,
+    )
+    client.get_from_id.return_value = item("elsewhere", True)
+    monkeypatch.setattr(GoogleDriveClient, "build_default", lambda: client)
+    with pytest.raises(ValueError, match="within its named collection"):
+        push(plan_push(descriptor, root=tmp_path))
+    client.upload_to_file.assert_not_called()
+    client.upload_to_location.assert_not_called()

@@ -253,6 +253,26 @@ def source_address(source: Location) -> Location | None:
     return address
 
 
+def _target_uri(target: Location) -> str:
+    """Spell a legacy URL as a URI without changing the provider's object identity."""
+    path = target.path
+    assert path is not None
+    if _infer_service(path) != ServiceType.S3:
+        return path
+    from fileroute.clients.s3 import S3Client, _s3_uri
+
+    bucket, key = S3Client._target_bucket_key(target, exact_file=False)
+    if (
+        key
+        and not key.endswith("/")
+        and target.entity_type not in {"Directory", "Container"}
+    ):
+        bucket, key = S3Client._target_bucket_key(target, exact_file=True)
+    elif key and not key.endswith("/"):
+        key += "/"
+    return _s3_uri(bucket, key)
+
+
 def _authored_target(target: Location) -> Location:
     if (
         target.path
@@ -263,7 +283,8 @@ def _authored_target(target: Location) -> Location:
         # Retain conflict checks for the transitional URL-in-path spelling.
         parse_location(target.model_copy(deep=True), required=True)
         data = target.model_dump(exclude_unset=True)
-        data["uri"] = data.pop("path")
+        data.pop("path")
+        data["uri"] = _target_uri(target)
         data.pop("remote_path", None)
         if target.service_id:
             data["locate_by"] = "uri"

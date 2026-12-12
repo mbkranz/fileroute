@@ -182,6 +182,19 @@ class S3Client(BaseClient):
         cls, location: Location, *, exact_file: bool
     ) -> tuple[str, str]:
         """Resolve the literal target key used by both the offline plan and the SDK."""
+        if (
+            location.bucket
+            and location.path == location.remote_path
+            and location.remote_path is not None
+        ):
+            key = location.remote_path
+            if exact_file and (
+                not key
+                or key.endswith("/")
+                or location.entity_type in {"Directory", "Container"}
+            ):
+                raise ValueError("S3 upload requires an exact object key")
+            return location.bucket, key
         path = location.target_path()
         parsed = urlsplit(path)
         if cls.recognizes_url(path):
@@ -257,8 +270,18 @@ class S3Client(BaseClient):
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         """Resolve target metadata using the unchanged target key rules."""
-        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+        if (
+            location.uri
+            or location.locate_by
+            or (
+                location.path
+                and not location.remote_path
+                and "://" not in location.path
+                and not location.service_id
+            )
+        ):
             from fileroute.resolution import target_address
+
             location = target_address(location)
         if location.service_id:
             bucket, key = _s3_id(location.service_id)
@@ -268,10 +291,9 @@ class S3Client(BaseClient):
             bucket, key = _parse_s3_source_url(
                 location.target_path(), allow_empty_key=True, legacy=True
             )
-        normalized = key.strip("/")
-        if normalized and key.endswith("/"):
-            normalized += "/"
-        item = self.get_from_path(bucket=bucket, key=normalized)
+        item = self.get_from_path(
+            bucket=bucket, key=key, entity_type=location.entity_type
+        )
         if item.is_directory:
             item._verify_directory()
         return ResolvedLocation(
