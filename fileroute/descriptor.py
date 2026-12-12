@@ -14,7 +14,7 @@ import tempfile
 from io import StringIO
 from collections.abc import Iterator
 from dataclasses import dataclass, field as dataclass_field
-from pathlib import Path, PureWindowsPath
+from pathlib import PurePosixPath, Path, PureWindowsPath
 from typing import Literal
 
 from pydantic import ValidationError
@@ -35,7 +35,8 @@ from fileroute.clients.base import BaseClient
 from fileroute.schemas import schema_url
 from fileroute.resolution import (
     lookup_item,
-    parse_location,
+    target_address,
+    _authored_target,
     preview_source,
     refresh_source,
     resolve_online,
@@ -212,7 +213,7 @@ def save(catalog: Catalog, path: Path | str) -> None:
             if getattr(row.model, field, None):
                 row.model.model_fields_set.add(field)
         for locations in (
-            getattr(row.model, "sources", {}),
+            getattr(row.model, "sources", None) or {},
             getattr(row.model, "targets", None) or {},
         ):
             for location in locations.values():
@@ -498,7 +499,7 @@ def resolve(
             if isinstance(row.model, CatalogLink):
                 continue
             if direction != "push":
-                for key, location in row.model.sources.items():
+                for key, location in (row.model.sources or {}).items():
                     address = source_address(location)
                     if address is None:
                         continue
@@ -512,12 +513,130 @@ def resolve(
                         location, item.source_metadata(location)
                     )
             if direction != "pull":
-                for location in (row.model.targets or {}).values():
-                    parse_location(location, required=True)
+                for key, location in (row.model.targets or {}).items():
+                    authored = _authored_target(location)
+                    address = target_address(authored)
                     if online:
-                        service = location.service_type
-                        assert service is not None
-                        resolve_online(location, client_for(service, location))
+                        row.model.targets[key] = resolve_online(
+                            location, client_for(address.service_type, location)
+                        )
+                    else:
+                        row.model.targets[key] = preview_source(
+                            authored, address
+                        )
+    return result
+
+
+@dataclass(frozen=True)
+class Counterpart:
+    """A selected location, its declaring catalog and any child-relative address."""
+
+    location: Location
+    owner: str
+    relative: str | None
+    boundaries: tuple[Location, ...]
+
+    def as_dict(self) -> dict:
+        return {
+            "location": self.location.model_dump(
+                mode="json", by_alias=True, exclude_unset=True
+            ),
+            "declaredAt": self.owner or "$",
+            "relativePath": self.relative,
+            "scopeVerification": "requires provider lookup"
+            if self.boundaries
+            else None,
+        }
+
+
+def counterparts(
+    catalog: Catalog, row: EntityPath, direction: Literal["pull", "push"]
+) -> dict[str, Counterpart]:
+    """Resolve named membership for one row, retaining enclosing scopes across opt-outs."""
+    field = {"pull": "sources", "push": "targets"}[direction]
+    roots: dict[str, tuple[Location, ...]] = {}
+    selected = {}
+    for ancestor in walk(catalog, include_self=True):
+        if (
+            ancestor.json_pointer != row.json_pointer
+            and not row.json_pointer.startswith(ancestor.json_pointer + "/")
+        ):
+            continue
+        node = ancestor.model
+        if isinstance(node, CatalogLink):
+            continue
+        mapping = getattr(node, field)
+        if mapping is None or (not mapping and field not in node.model_fields_set):
+            continue
+        selected = {}
+        collection = isinstance(node, Catalog)
+        next_roots = {}
+        for key, loc in mapping.items():
+            address = (
+                target_address(loc) if direction == "push" else source_address(loc)
+            )
+            if address is None and collection:
+                continue
+            if roots and (key not in roots or address is None):
+                raise ValueError(
+                    f"{ancestor.name_path}: {field}.{key} is outside the enclosing named collection"
+                )
+            enclosing = roots.get(key, ())
+            for boundary in enclosing:
+                scope = (
+                    target_address(boundary)
+                    if direction == "push"
+                    else source_address(boundary)
+                )
+                if address.service_type != scope.service_type:
+                    raise ValueError(
+                        f"{key}: provider differs from enclosing collection"
+                    )
+                if (
+                    address.drive_id
+                    and scope.drive_id
+                    and address.drive_id != scope.drive_id
+                ):
+                    raise ValueError(f"{key}: drive differs from enclosing collection")
+                if address.service_type == ServiceType.S3 and (
+                    address.bucket != scope.bucket
+                    or not (address.remote_path or "").startswith(
+                        scope.remote_path or ""
+                    )
+                ):
+                    raise ValueError(f"{key}: S3 key is outside collection prefix")
+            if collection and address and address.entity_type == "File":
+                raise ValueError(f"{key}: catalog locations must identify folders")
+            if collection:
+                next_roots[key] = (*enclosing, loc)
+            selected[key] = (ancestor, loc, enclosing)
+        if next_roots:
+            roots = next_roots
+    result = {}
+    for key, (owner, loc, enclosing) in selected.items():
+        rel = None
+        if isinstance(row.model, Resource) and isinstance(owner.model, Catalog):
+            if loc.resource_path_template:
+                raise ValueError(
+                    f"{owner.name_path or 'root'}: run fileroute discover before pulling a templated source"
+                )
+            base = PurePosixPath(owner.effective_path or ".")
+            child = PurePosixPath(row.effective_path)
+            if (
+                ".." in child.parts
+                or child.is_absolute()
+                or not child.is_relative_to(base)
+            ):
+                raise ValueError("Resource path escapes the declaring catalog")
+            relative = child.relative_to(base)
+            if (
+                loc.format
+                and relative.suffix.lower() in {".md", ".docx"}
+                and loc.format.lower() in {"md", "docx"}
+            ):
+                relative = relative.with_suffix("." + loc.format.lower())
+            rel = relative.as_posix()
+        result[key] = Counterpart(loc, owner.name_path, rel, enclosing)
     return result
 
 
@@ -530,6 +649,8 @@ class Selection:
     origin_pointer: str
     effective_targets: dict[str, Location] = dataclass_field(default_factory=dict)
     requested_selector: str = "$"
+    sources: dict[str, Counterpart] = dataclass_field(default_factory=dict)
+    targets: dict[str, Counterpart] = dataclass_field(default_factory=dict)
 
     @property
     def effective_path(self) -> str | None:
@@ -560,6 +681,12 @@ class Selection:
                 else getattr(entity, "descriptor", None)
             ),
             "entity": entity.model_dump(mode="json", by_alias=True, exclude_unset=True),
+            "sourceCounterparts": {
+                key: route.as_dict() for key, route in self.sources.items()
+            },
+            "targetCounterparts": {
+                key: route.as_dict() for key, route in self.targets.items()
+            },
             "effectiveTargets": {
                 key: item.model_dump(mode="json", by_alias=True, exclude_unset=True)
                 for key, item in self.effective_targets.items()
@@ -590,22 +717,19 @@ def select(catalog: Catalog, selector: str) -> Selection:
             break
     else:
         raise ValueError(f"No origin for {selector}")
-    targets = {}
-    for ancestor in rows:
-        if ancestor.json_pointer == row.json_pointer or row.json_pointer.startswith(
-            ancestor.json_pointer + "/"
-        ):
-            if (
-                isinstance(ancestor.model, (Catalog, Resource))
-                and ancestor.model.targets is not None
-            ):
-                targets = ancestor.model.targets
+    sources, targets = (
+        ({}, {})
+        if isinstance(selected, Location)
+        else (counterparts(catalog, row, "pull"), counterparts(catalog, row, "push"))
+    )
     return Selection(
         selected,
         row,
         pointer,
-        {} if isinstance(selected, Location) else dict(targets),
+        {key: route.location for key, route in targets.items()},
         selector,
+        sources,
+        targets,
     )
 
 
@@ -733,6 +857,8 @@ __all__ = [
     "load",
     "save",
     "walk",
+    "counterparts",
+    "Counterpart",
     "find",
     "resolve",
     "EntityPath",

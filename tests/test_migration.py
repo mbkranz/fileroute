@@ -280,7 +280,7 @@ def test_migration_preserves_name_and_link_comments(tmp_path):
         "uri: s3://bucket/x" in line and "# source URI comment" in line
         for line in child.splitlines()
     )
-    assert "path: s3://other/x" in child
+    assert "uri: s3://other/x" in child
 
 
 @pytest.mark.parametrize(

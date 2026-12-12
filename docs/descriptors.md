@@ -12,7 +12,7 @@ catalogs:
     path: docs/_output
     targets:
       published_guides:
-        path: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
+        uri: https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs
         serviceType: SharePoint
     resources:
       guide:
@@ -44,7 +44,7 @@ name. Root descriptors may have a `title` for display.
 | `meta` | Optional custom metadata object with string keys and nested JSON values |
 | Source `path` | Local provenance or a human-readable path within the provider namespace |
 | Source `uri` | Absolute provider URI or external provenance link |
-| Target `path` | Required target address, still a URL or scoped remote path |
+| Target `uri`, `path`, `serviceId` | Absolute address, scoped provider path, or stable identity. Use `locateBy` to select among multiple locators. |
 | `serviceType` | Location provider: `GoogleDrive`, `SharePoint`, or `S3` |
 | `authProfile` | Optional named authentication profile for this location; overrides the invocation's `--profile` |
 | `serviceId`, `entityType` | Provider-native item ID and file/directory/container type |
@@ -192,7 +192,7 @@ drive: Shared Documents
 
 For Google Drive use `drive`, `driveId`, or a source-specific `rootId`; for S3
 use `bucket`. Offline resolution can infer observations from the address, but
-does not verify that a remote item exists. Targets still derive `remotePath`.
+does not verify that a remote item exists. Resolved targets preserve the authored locator.
 Local file provenance and ordinary web citations may be provider-less sources;
 they cannot be pulled. Resolution never searches all sites or drives to guess
 which location you meant.
@@ -213,7 +213,7 @@ resources:
         authProfile: work-reader
     targets:
       partner_dropoff:
-        path: https://drive.google.com/drive/folders/FOLDER_ID
+        uri: https://drive.google.com/drive/folders/FOLDER_ID
         authProfile: partner-writer
 ```
 
@@ -313,9 +313,9 @@ or give an unrecognized location an explicit name. For example:
 ```yaml
 targets:
   - name: monthly
-    path: https://drive.google.com/drive/folders/MONTHLY
+    uri: https://drive.google.com/drive/folders/MONTHLY
   - name: archive
-    path: https://drive.google.com/drive/folders/ARCHIVE
+    uri: https://drive.google.com/drive/folders/ARCHIVE
 ```
 
 These targets become `targets.monthly` and `targets.archive`. An empty legacy

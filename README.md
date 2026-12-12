@@ -64,9 +64,9 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
       published_copy:
-        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
       retention_copy:
-        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
   annual-report:
     path: artifacts/annual-report.csv
     sources:
@@ -74,7 +74,7 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/annual-report.csv
     targets:
       published_copy:
-        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
+        uri: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/annual-report.csv
 ```
 
 `published_copy` and `retention_copy` name two different destinations on SharePoint.
@@ -142,9 +142,9 @@ resources:
     path: artifacts/report.csv
     targets:
       team_folder:
-        path: https://drive.google.com/drive/folders/FOLDER_ID
+        uri: https://drive.google.com/drive/folders/FOLDER_ID
       existing_report:
-        path: https://drive.google.com/file/d/EXISTING_FILE_ID/view
+        uri: https://drive.google.com/file/d/EXISTING_FILE_ID/view
 ```
 
 The two targets receive separate copies. See [Transfers](docs/transfers.md)

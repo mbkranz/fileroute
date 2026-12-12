@@ -63,7 +63,7 @@ def test_nearest_target_mapping_replaces_ancestors_and_meta_is_inert(tmp_path):
         resources={"default": Resource(path="default.csv", targets=None)},
         catalogs={
             "nearest": Catalog(
-                targets={"children": Location(path=REMOTE + "/child")},
+                targets={"publish": Location(path=REMOTE + "/parent/child")},
                 resources={"file": Resource(path="nearest.csv", meta={"targets": {}})},
             ),
             "disabled": Catalog(
@@ -72,7 +72,9 @@ def test_nearest_target_mapping_replaces_ancestors_and_meta_is_inert(tmp_path):
                     "hidden": Resource(path="hidden.csv", targets=None),
                     "override": Resource(
                         path="override.csv",
-                        targets={"explicit": Location(path=REMOTE + "/other.csv")},
+                        targets={
+                            "publish": Location(path=REMOTE + "/parent/other.csv")
+                        },
                     ),
                 },
             ),
@@ -81,8 +83,8 @@ def test_nearest_target_mapping_replaces_ancestors_and_meta_is_inert(tmp_path):
     entries = plan_push(path, root=tmp_path)
     assert {entry.local.name: entry.destination for entry in entries} == {
         "default.csv": REMOTE + "/parent/default.csv",
-        "nearest.csv": REMOTE + "/child/nearest.csv",
-        "override.csv": REMOTE + "/other.csv",
+        "nearest.csv": REMOTE + "/parent/child/nearest.csv",
+        "override.csv": REMOTE + "/parent/other.csv",
     }
 
 
@@ -341,7 +343,7 @@ def test_selected_push_inherits_targets_and_skips_unsupported_sibling(
     result = CliRunner().invoke(app, ["push", str(path), "--select", "batch"])
     assert result.exit_code == 0, result.output
     assert calls == list(selected)
-    with pytest.raises(ValueError, match="S3 push requires explicit file targets"):
+    with pytest.raises(ValueError, match="provider differs"):
         plan_push(path, root=tmp_path, selector="other")
 
 
@@ -427,7 +429,7 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
         ),
     )
     with pytest.raises(ValueError, match="outside"):
-        pull(plan_pull(path, root=tmp_path))
+        pull(plan_pull(path, root=tmp_path, recursive=True, selector="entry0"))
     assert calls == []
 
 
@@ -466,7 +468,12 @@ def test_planning_before_and_after_resolve_write_is_identical(tmp_path):
 
     (tmp_path / "out").mkdir()
     (tmp_path / "out/guide.docx").write_text("doc")
-    path = descriptor(tmp_path, path="out", targets={"target": Location(path=REMOTE)})
+    path = descriptor(
+        tmp_path,
+        path="out",
+        targets={"target": Location(path=REMOTE)},
+        resources={"guide": Resource(path="guide.docx")},
+    )
     before = plan_push(path, root=tmp_path)
     save(resolve(load(path)), path)
     assert plan_push(path, root=tmp_path) == before
@@ -520,12 +527,14 @@ def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
                 path="file.csv",
                 targets={
                     "target": Location(
-                        path=REMOTE,
+                        uri=REMOTE,
+                        serviceType="SharePoint",
                         site="dev",
                         drive="Docs",
                         siteId="site-id",
                         driveId="drive-id",
                         serviceId="folder-id",
+                        locateBy="serviceId",
                         entityType="Directory",
                     )
                 },
@@ -572,7 +581,9 @@ def test_plan_nested_and_dry_run_does_not_authenticate(tmp_path, monkeypatch):
     (directory / "surveys").mkdir(parents=True)
     (directory / "index.docx").write_bytes(b"doc")
     (directory / "surveys" / "catalog.xlsx").write_bytes(b"xls")
-    files = plan_push(descriptor, root=tmp_path)
+    files = plan_push(
+        descriptor, root=tmp_path, recursive=True, selector="documentation"
+    )
     assert [f.relative.as_posix() for f in files] == [
         "index.docx",
         "surveys/catalog.xlsx",
@@ -582,7 +593,17 @@ def test_plan_nested_and_dry_run_does_not_authenticate(tmp_path, monkeypatch):
         "fileroute.clients.sharepoint.SharepointClient.build_default",
         lambda: pytest.fail("authenticated on dry run"),
     )
-    result = CliRunner().invoke(app, ["push", str(descriptor), "--dry-run"])
+    result = CliRunner().invoke(
+        app,
+        [
+            "push",
+            str(descriptor),
+            "--dry-run",
+            "--recursive",
+            "--select",
+            "documentation",
+        ],
+    )
     assert result.exit_code == 0, result.output
     assert "surveys/catalog.xlsx" in result.output
 
@@ -590,13 +611,13 @@ def test_plan_nested_and_dry_run_does_not_authenticate(tmp_path, monkeypatch):
 def test_missing_or_symlink_fails_before_transfer(tmp_path):
     descriptor = _descriptor(tmp_path)
     with pytest.raises(ValueError, match="missing"):
-        plan_push(descriptor, root=tmp_path)
+        plan_push(descriptor, root=tmp_path, recursive=True, selector="documentation")
     directory = tmp_path / "docs" / "_output"
     directory.mkdir(parents=True)
     (directory / "ok.docx").write_bytes(b"ok")
     (directory / "escape").symlink_to(tmp_path / "docs", target_is_directory=True)
     with pytest.raises(ValueError, match="symlink"):
-        plan_push(descriptor, root=tmp_path)
+        plan_push(descriptor, root=tmp_path, recursive=True, selector="documentation")
 
 
 def test_placeholder_cannot_trigger_authentication(tmp_path, monkeypatch):
@@ -694,6 +715,7 @@ def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monke
     path = descriptor(
         tmp_path,
         path="out",
+        resources={"report": Resource(path="report.csv")},
         targets={
             "primary": Location(
                 path="reports",

@@ -179,173 +179,181 @@
           "type": "object"
         },
         "sources": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Location",
-            "if": {
-              "properties": {
-                "rootId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "rootId"
-              ]
-            },
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "remotePath"
-                  ]
-                },
-                {
-                  "required": [
-                    "remote_path"
-                  ]
-                }
-              ]
-            },
-            "oneOf": [
-              {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/Location",
                 "if": {
                   "properties": {
-                    "serviceId": {
+                    "rootId": {
                       "type": "string"
                     }
                   },
                   "required": [
-                    "serviceId"
+                    "rootId"
+                  ]
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "remotePath"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "remote_path"
+                      ]
+                    }
                   ]
                 },
                 "oneOf": [
                   {
+                    "if": {
+                      "properties": {
+                        "serviceId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "serviceId"
+                      ]
+                    },
+                    "oneOf": [
+                      {
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "uri": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uri"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "serviceId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "serviceId"
+                        ]
+                      }
+                    ],
                     "properties": {
-                      "path": {
-                        "type": "string"
+                      "locateBy": {
+                        "type": "null"
                       }
                     },
-                    "required": [
-                      "path"
-                    ]
+                    "then": {
+                      "properties": {
+                        "serviceType": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "serviceType"
+                      ]
+                    }
                   },
                   {
-                    "properties": {
-                      "uri": {
-                        "type": "string"
+                    "oneOf": [
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "path"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "uri"
+                          },
+                          "uri": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uri"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "serviceId"
+                          },
+                          "serviceId": {
+                            "type": "string"
+                          },
+                          "serviceType": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "serviceId",
+                          "serviceType"
+                        ]
                       }
-                    },
+                    ],
                     "required": [
-                      "uri"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "serviceId": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "serviceId"
+                      "locateBy"
                     ]
                   }
                 ],
                 "properties": {
-                  "locateBy": {
-                    "type": "null"
+                  "path": {
+                    "not": {
+                      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                      "type": "string"
+                    }
+                  },
+                  "serviceId": {
+                    "anyOf": [
+                      {
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "then": {
                   "properties": {
                     "serviceType": {
-                      "type": "string"
+                      "enum": [
+                        "GoogleDrive",
+                        null
+                      ]
                     }
-                  },
-                  "required": [
-                    "serviceType"
-                  ]
+                  }
                 }
               },
-              {
-                "oneOf": [
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "path"
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "uri"
-                      },
-                      "uri": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "uri"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "serviceId"
-                      },
-                      "serviceId": {
-                        "type": "string"
-                      },
-                      "serviceType": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "serviceId",
-                      "serviceType"
-                    ]
-                  }
-                ],
-                "required": [
-                  "locateBy"
-                ]
-              }
-            ],
-            "properties": {
-              "path": {
-                "not": {
-                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
-                  "type": "string"
-                }
-              },
-              "serviceId": {
-                "anyOf": [
-                  {
-                    "pattern": "\\S",
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
+              "type": "object"
             },
-            "then": {
-              "properties": {
-                "serviceType": {
-                  "enum": [
-                    "GoogleDrive",
-                    null
-                  ]
-                }
-              }
+            {
+              "type": "null"
             }
-          },
+          ],
           "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
           "examples": [
             {
@@ -358,33 +366,214 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
-          "title": "Sources",
-          "type": "object"
+          "title": "Sources"
         },
         "targets": {
           "anyOf": [
             {
               "additionalProperties": {
                 "$ref": "#/$defs/Location",
-                "properties": {
-                  "lastPullDateTime": {
-                    "type": "null"
+                "allOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "rootId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "rootId"
+                          ]
+                        },
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "remotePath"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "remote_path"
+                              ]
+                            }
+                          ]
+                        },
+                        "oneOf": [
+                          {
+                            "if": {
+                              "properties": {
+                                "serviceId": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "serviceId"
+                              ]
+                            },
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "uri": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "uri"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "serviceId": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "serviceId"
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "locateBy": {
+                                "type": "null"
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "serviceType": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "serviceType"
+                              ]
+                            }
+                          },
+                          {
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "path"
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "uri"
+                                  },
+                                  "uri": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "uri"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "serviceId"
+                                  },
+                                  "serviceId": {
+                                    "type": "string"
+                                  },
+                                  "serviceType": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "serviceId",
+                                  "serviceType"
+                                ]
+                              }
+                            ],
+                            "required": [
+                              "locateBy"
+                            ]
+                          }
+                        ],
+                        "properties": {
+                          "path": {
+                            "not": {
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                              "type": "string"
+                            }
+                          },
+                          "serviceId": {
+                            "anyOf": [
+                              {
+                                "pattern": "\\S",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "serviceType": {
+                              "enum": [
+                                "GoogleDrive",
+                                null
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "type": "null"
+                          },
+                          "path": {
+                            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                            "type": "string"
+                          },
+                          "serviceId": {
+                            "type": "null"
+                          },
+                          "uri": {
+                            "type": "null"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      }
+                    ]
                   },
-                  "locateBy": {
-                    "type": "null"
-                  },
-                  "path": {
-                    "type": "string"
-                  },
-                  "rootId": {
-                    "type": "null"
-                  },
-                  "uri": {
-                    "type": "null"
+                  {
+                    "properties": {
+                      "discovery": {
+                        "type": "null"
+                      },
+                      "lastPullDateTime": {
+                        "type": "null"
+                      }
+                    }
                   }
-                },
-                "required": [
-                  "path"
                 ]
               },
               "type": "object"
@@ -400,7 +589,7 @@
             {
               "partner_dropoff": {
                 "authProfile": "partner-writer",
-                "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
+                "uri": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
               }
             }
           ],
@@ -460,7 +649,7 @@
     "JsonValue": {},
     "Location": {
       "additionalProperties": false,
-      "description": "Upstream input or downstream destination, with optional provider metadata.\n\nSources distinguish paths from provider URIs. Targets retain their historic\n``path`` and ``remotePath`` fields. Catalog validation enforces these roles.",
+      "description": "Upstream input or downstream destination, with optional provider metadata.\n\nBoth directions select an authoritative URI, scoped path or stable ID.",
       "properties": {
         "authProfile": {
           "anyOf": [
@@ -604,7 +793,7 @@
             }
           ],
           "default": null,
-          "description": "Select the authoritative source locator. Required when multiple locator fields are present.",
+          "description": "Select the authoritative locator. Required when multiple locator fields are present.",
           "examples": [
             "path",
             "uri",
@@ -637,7 +826,7 @@
             }
           ],
           "default": null,
-          "description": "Provider-scoped source path or local provenance. For targets this is required and may also be a remote URL.",
+          "description": "Provider-scoped path, or local provenance for a source.",
           "examples": [
             "monthly/report.csv",
             "docs/report.qmd"
@@ -704,7 +893,7 @@
             }
           ],
           "default": null,
-          "description": "Provider item identifier; S3 uses bucket:key. Authoritative on a source when it is the sole locator or locateBy selects it.",
+          "description": "Provider item identifier; S3 uses bucket:key. Authoritative when it is the sole locator or locateBy selects it.",
           "examples": [
             "example-reports:monthly/report.csv"
           ],
@@ -767,7 +956,7 @@
             }
           ],
           "default": null,
-          "description": "Provider locator or external provenance link. Use only on sources.",
+          "description": "Provider locator or external provenance link. Shared by sources and targets.",
           "examples": [
             "s3://example-reports/monthly/report.csv"
           ],
@@ -863,173 +1052,181 @@
           "type": "object"
         },
         "sources": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Location",
-            "if": {
-              "properties": {
-                "rootId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "rootId"
-              ]
-            },
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "remotePath"
-                  ]
-                },
-                {
-                  "required": [
-                    "remote_path"
-                  ]
-                }
-              ]
-            },
-            "oneOf": [
-              {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/Location",
                 "if": {
                   "properties": {
-                    "serviceId": {
+                    "rootId": {
                       "type": "string"
                     }
                   },
                   "required": [
-                    "serviceId"
+                    "rootId"
+                  ]
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "remotePath"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "remote_path"
+                      ]
+                    }
                   ]
                 },
                 "oneOf": [
                   {
+                    "if": {
+                      "properties": {
+                        "serviceId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "serviceId"
+                      ]
+                    },
+                    "oneOf": [
+                      {
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "uri": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uri"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "serviceId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "serviceId"
+                        ]
+                      }
+                    ],
                     "properties": {
-                      "path": {
-                        "type": "string"
+                      "locateBy": {
+                        "type": "null"
                       }
                     },
-                    "required": [
-                      "path"
-                    ]
+                    "then": {
+                      "properties": {
+                        "serviceType": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "serviceType"
+                      ]
+                    }
                   },
                   {
-                    "properties": {
-                      "uri": {
-                        "type": "string"
+                    "oneOf": [
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "path"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "uri"
+                          },
+                          "uri": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uri"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "const": "serviceId"
+                          },
+                          "serviceId": {
+                            "type": "string"
+                          },
+                          "serviceType": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "serviceId",
+                          "serviceType"
+                        ]
                       }
-                    },
+                    ],
                     "required": [
-                      "uri"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "serviceId": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "serviceId"
+                      "locateBy"
                     ]
                   }
                 ],
                 "properties": {
-                  "locateBy": {
-                    "type": "null"
+                  "path": {
+                    "not": {
+                      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                      "type": "string"
+                    }
+                  },
+                  "serviceId": {
+                    "anyOf": [
+                      {
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "then": {
                   "properties": {
                     "serviceType": {
-                      "type": "string"
+                      "enum": [
+                        "GoogleDrive",
+                        null
+                      ]
                     }
-                  },
-                  "required": [
-                    "serviceType"
-                  ]
+                  }
                 }
               },
-              {
-                "oneOf": [
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "path"
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "uri"
-                      },
-                      "uri": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "uri"
-                    ]
-                  },
-                  {
-                    "properties": {
-                      "locateBy": {
-                        "const": "serviceId"
-                      },
-                      "serviceId": {
-                        "type": "string"
-                      },
-                      "serviceType": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "serviceId",
-                      "serviceType"
-                    ]
-                  }
-                ],
-                "required": [
-                  "locateBy"
-                ]
-              }
-            ],
-            "properties": {
-              "path": {
-                "not": {
-                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
-                  "type": "string"
-                }
-              },
-              "serviceId": {
-                "anyOf": [
-                  {
-                    "pattern": "\\S",
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
+              "type": "object"
             },
-            "then": {
-              "properties": {
-                "serviceType": {
-                  "enum": [
-                    "GoogleDrive",
-                    null
-                  ]
-                }
-              }
+            {
+              "type": "null"
             }
-          },
+          ],
           "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
           "examples": [
             {
@@ -1042,33 +1239,214 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
           },
-          "title": "Sources",
-          "type": "object"
+          "title": "Sources"
         },
         "targets": {
           "anyOf": [
             {
               "additionalProperties": {
                 "$ref": "#/$defs/Location",
-                "properties": {
-                  "lastPullDateTime": {
-                    "type": "null"
+                "allOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "rootId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "rootId"
+                          ]
+                        },
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "remotePath"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "remote_path"
+                              ]
+                            }
+                          ]
+                        },
+                        "oneOf": [
+                          {
+                            "if": {
+                              "properties": {
+                                "serviceId": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "serviceId"
+                              ]
+                            },
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "uri": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "uri"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "serviceId": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "serviceId"
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "locateBy": {
+                                "type": "null"
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "serviceType": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "serviceType"
+                              ]
+                            }
+                          },
+                          {
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "path"
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "uri"
+                                  },
+                                  "uri": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "uri"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "locateBy": {
+                                    "const": "serviceId"
+                                  },
+                                  "serviceId": {
+                                    "type": "string"
+                                  },
+                                  "serviceType": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "serviceId",
+                                  "serviceType"
+                                ]
+                              }
+                            ],
+                            "required": [
+                              "locateBy"
+                            ]
+                          }
+                        ],
+                        "properties": {
+                          "path": {
+                            "not": {
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                              "type": "string"
+                            }
+                          },
+                          "serviceId": {
+                            "anyOf": [
+                              {
+                                "pattern": "\\S",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "serviceType": {
+                              "enum": [
+                                "GoogleDrive",
+                                null
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "properties": {
+                          "locateBy": {
+                            "type": "null"
+                          },
+                          "path": {
+                            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+                            "type": "string"
+                          },
+                          "serviceId": {
+                            "type": "null"
+                          },
+                          "uri": {
+                            "type": "null"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      }
+                    ]
                   },
-                  "locateBy": {
-                    "type": "null"
-                  },
-                  "path": {
-                    "type": "string"
-                  },
-                  "rootId": {
-                    "type": "null"
-                  },
-                  "uri": {
-                    "type": "null"
+                  {
+                    "properties": {
+                      "discovery": {
+                        "type": "null"
+                      },
+                      "lastPullDateTime": {
+                        "type": "null"
+                      }
+                    }
                   }
-                },
-                "required": [
-                  "path"
                 ]
               },
               "type": "object"
@@ -1084,7 +1462,7 @@
             {
               "partner_dropoff": {
                 "authProfile": "partner-writer",
-                "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
+                "uri": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER"
               }
             }
           ],

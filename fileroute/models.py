@@ -136,8 +136,7 @@ class _DiscoveryMetadata(_Metadata):
 class Location(_Metadata):
     """Upstream input or downstream destination, with optional provider metadata.
 
-    Sources distinguish paths from provider URIs. Targets retain their historic
-    ``path`` and ``remotePath`` fields. Catalog validation enforces these roles.
+    Both directions select an authoritative URI, scoped path or stable ID.
     """
 
     model_config = ConfigDict(title="Source or target location")
@@ -145,13 +144,13 @@ class Location(_Metadata):
     path: str | None = Field(
         default=None,
         min_length=1,
-        description="Provider-scoped source path or local provenance. For targets this is required and may also be a remote URL.",
+        description="Provider-scoped path, or local provenance for a source.",
         examples=["monthly/report.csv", "docs/report.qmd"],
     )
     uri: str | None = Field(
         default=None,
         pattern=_SOURCE_URI_PATTERN,
-        description="Provider locator or external provenance link. Use only on sources.",
+        description="Provider locator or external provenance link. Shared by sources and targets.",
         examples=["s3://example-reports/monthly/report.csv"],
     )
     format: str | None = Field(
@@ -191,13 +190,13 @@ class Location(_Metadata):
     service_id: str | None = Field(
         default=None,
         alias="serviceId",
-        description="Provider item identifier; S3 uses bucket:key. Authoritative on a source when it is the sole locator or locateBy selects it.",
+        description="Provider item identifier; S3 uses bucket:key. Authoritative when it is the sole locator or locateBy selects it.",
         examples=["example-reports:monthly/report.csv"],
     )
     locate_by: LocatorField | None = Field(
         default=None,
         alias="locateBy",
-        description="Select the authoritative source locator. Required when multiple locator fields are present.",
+        description="Select the authoritative locator. Required when multiple locator fields are present.",
         examples=["path", "uri", "serviceId"],
     )
     entity_type: EntityTypeValue | None = Field(
@@ -306,9 +305,9 @@ class Location(_Metadata):
 
     def target_path(self) -> str:
         """Return the required target address."""
-        if self.path is None:
-            raise ValueError("A target requires path")
-        return self.path
+        if self.path is not None and self.locate_by is None and self.uri is None:
+            return self.path
+        return self.source_locator()[1]
 
 
 def _validate_source(location: Location) -> Location:
@@ -332,14 +331,20 @@ def _validate_source(location: Location) -> Location:
 
 
 def _validate_target(location: Location) -> Location:
-    location.target_path()
-    if location.locate_by is not None:
-        raise ValueError("locateBy is supported only on sources")
-    if location.uri is not None or location.root_id is not None:
-        raise ValueError("uri and rootId are supported only on sources")
-    if location.last_pull_date_time is not None:
-        raise ValueError("lastPullDateTime is supported only on sources")
-    return location
+    if location.last_pull_date_time is not None or location.discovery is not None:
+        raise ValueError(
+            "lastPullDateTime and discovery observations are supported only on sources"
+        )
+    # Accept the single URL-valued path from 0.4.1 during migration.
+    if (
+        location.path
+        and re.match(_URI_PATTERN, location.path)
+        and not location.uri
+        and not location.locate_by
+        and not location.service_id
+    ):
+        return location
+    return _validate_source(location)
 
 
 def _populated(field: str) -> dict[str, Any]:
@@ -355,67 +360,81 @@ def _serialize_source(
     return data
 
 
+_LOCATOR_SCHEMA = {
+    "oneOf": [
+        {
+            "properties": {"locateBy": {"type": "null"}},
+            "oneOf": [_populated(field) for field in _LOCATOR_FIELDS],
+            "if": _populated("serviceId"),
+            "then": _populated("serviceType"),
+        },
+        {
+            "required": ["locateBy"],
+            "oneOf": [
+                {
+                    "required": [field, "serviceType"]
+                    if field == "serviceId"
+                    else [field],
+                    "properties": {
+                        field: {"type": "string"},
+                        "locateBy": {"const": field},
+                        **(
+                            {"serviceType": {"type": "string"}}
+                            if field == "serviceId"
+                            else {}
+                        ),
+                    },
+                }
+                for field in _LOCATOR_FIELDS
+            ],
+        },
+    ],
+    "not": {"anyOf": [{"required": [key]} for key in ("remotePath", "remote_path")]},
+    "properties": {
+        "path": {"not": {"pattern": _URI_PATTERN, "type": "string"}},
+        "serviceId": {
+            "anyOf": [{"type": "string", "pattern": r"\S"}, {"type": "null"}]
+        },
+    },
+    "if": _populated("rootId"),
+    "then": {"properties": {"serviceType": {"enum": ["GoogleDrive", None]}}},
+}
+
 _SourceLocation = Annotated[
     Location,
     AfterValidator(_validate_source),
     WrapSerializer(_serialize_source),
-    Field(
-        json_schema_extra={
-            "oneOf": [
-                {
-                    "properties": {"locateBy": {"type": "null"}},
-                    "oneOf": [_populated(field) for field in _LOCATOR_FIELDS],
-                    "if": _populated("serviceId"),
-                    "then": _populated("serviceType"),
-                },
-                {
-                    "required": ["locateBy"],
-                    "oneOf": [
-                        {
-                            "required": [field, "serviceType"]
-                            if field == "serviceId"
-                            else [field],
-                            "properties": {
-                                field: {"type": "string"},
-                                "locateBy": {"const": field},
-                                **(
-                                    {"serviceType": {"type": "string"}}
-                                    if field == "serviceId"
-                                    else {}
-                                ),
-                            },
-                        }
-                        for field in _LOCATOR_FIELDS
-                    ],
-                },
-            ],
-            "not": {
-                "anyOf": [{"required": [key]} for key in ("remotePath", "remote_path")]
-            },
-            "properties": {
-                "path": {"not": {"pattern": _URI_PATTERN, "type": "string"}},
-                "serviceId": {
-                    "anyOf": [{"type": "string", "pattern": r"\S"}, {"type": "null"}]
-                },
-            },
-            "if": _populated("rootId"),
-            "then": {"properties": {"serviceType": {"enum": ["GoogleDrive", None]}}},
-        }
-    ),
+    Field(json_schema_extra=_LOCATOR_SCHEMA),
 ]
 _TargetLocation = Annotated[
     Location,
     AfterValidator(_validate_target),
+    WrapSerializer(_serialize_source),
     Field(
         json_schema_extra={
-            "required": ["path"],
-            "properties": {
-                "path": {"type": "string"},
-                **{
-                    field: {"type": "null"}
-                    for field in ("locateBy", "uri", "rootId", "lastPullDateTime")
+            "allOf": [
+                {
+                    "anyOf": [
+                        _LOCATOR_SCHEMA,
+                        {
+                            "required": ["path"],
+                            "properties": {
+                                "path": {"type": "string", "pattern": _URI_PATTERN},
+                                **{
+                                    key: {"type": "null"}
+                                    for key in ("uri", "serviceId", "locateBy")
+                                },
+                            },
+                        },
+                    ]
                 },
-            },
+                {
+                    "properties": {
+                        key: {"type": "null"}
+                        for key in ("lastPullDateTime", "discovery")
+                    }
+                },
+            ]
         }
     ),
 ]
@@ -461,7 +480,7 @@ class _Artifact(_Metadata):
         description="Directory relative to the containing catalog. Omit to inherit its directory. The root catalog is relative to the transfer working root.",
         examples=["artifacts"],
     )
-    sources: dict[str, _SourceLocation] = Field(
+    sources: dict[str, _SourceLocation] | None = Field(
         default_factory=dict,
         description="Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
         examples=[
@@ -481,7 +500,7 @@ class _Artifact(_Metadata):
             {},
             {
                 "partner_dropoff": {
-                    "path": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER",
+                    "uri": "https://drive.google.com/drive/folders/EXAMPLE_FOLDER",
                     "authProfile": "partner-writer",
                 }
             },
@@ -531,7 +550,7 @@ class _Artifact(_Metadata):
     )
     @classmethod
     def _require_mapping(cls, children: Any, info: ValidationInfo) -> Any:
-        if info.field_name == "targets" and children is None:
+        if info.field_name in {"sources", "targets"} and children is None:
             return children
         if not isinstance(children, dict):
             raise ValueError(

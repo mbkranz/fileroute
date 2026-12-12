@@ -80,7 +80,8 @@ def resolve_path_properties(catalog: Catalog) -> None:
             template, base, parser = context
             for resource in current.resources.values():
                 if any(
-                    source.discovery is not None for source in resource.sources.values()
+                    source.discovery is not None
+                    for source in (resource.sources or {}).values()
                 ):
                     continue
                 effective = resource.effective_path(directory)
@@ -176,6 +177,13 @@ def _infer_service(uri: str) -> ServiceType | None:
 
 def parse_location(location: Location, *, required: bool = False) -> Location:
     """Parse a target address without constructing clients or authenticating."""
+    if (
+        location.uri
+        or location.locate_by
+        or (location.service_id and not location.path)
+    ):
+        return target_address(location)
+    location = location.model_copy(deep=True)
     path = location.target_path()
     inferred = _infer_service(path)
     if inferred is not None and location.service_type not in (None, inferred):
@@ -242,6 +250,67 @@ def source_address(source: Location) -> Location | None:
         address.site, address.site_id = source.site, source.site_id
         address.drive, address.drive_id = source.drive, source.drive_id
     _provider_class(service).parse_location(address, source=True).apply(address)
+    return address
+
+
+def _authored_target(target: Location) -> Location:
+    if (
+        target.path
+        and re.match(_URI_PATTERN, target.path)
+        and not target.uri
+        and not target.locate_by
+    ):
+        # Retain conflict checks for the transitional URL-in-path spelling.
+        parse_location(target.model_copy(deep=True), required=True)
+        data = target.model_dump(exclude_unset=True)
+        data["uri"] = data.pop("path")
+        data.pop("remote_path", None)
+        if target.service_id:
+            data["locate_by"] = "uri"
+        return Location.model_validate(data)
+    return target
+
+
+def target_address(target: Location) -> Location:
+    """Resolve only the authored binding into a private provider execution address."""
+    if (
+        target.path
+        and re.match(_URI_PATTERN, target.path)
+        and not target.uri
+        and not target.locate_by
+    ):
+        address = parse_location(target.model_copy(deep=True), required=True)
+    elif (
+        target.uri
+        and target.service_type
+        and _infer_service(target.uri) is None
+        and target.source_locator()[0] == "uri"
+    ):
+        address = parse_location(
+            Location(
+                path=target.uri,
+                service_type=target.service_type,
+                entity_type=target.entity_type,
+            ),
+            required=True,
+        )
+    else:
+        address = source_address(target)
+        if address is None:
+            raise ValueError(
+                "Cannot resolve target; set serviceType and provider namespace fields"
+            )
+    if target.format is not None:
+        address.format = target.format
+    if target.auth_profile is not None:
+        address.auth_profile = target.auth_profile
+    if (
+        address.service_type == ServiceType.S3
+        and address.remote_path is not None
+        and (target.uri or target.locate_by or not target.path)
+    ):
+        # The SDK receives the resolved bucket and literal key.
+        address.path = address.remote_path
     return address
 
 
@@ -326,15 +395,22 @@ def lookup_item(client: BaseClient, location: Location) -> ServiceItem:
 
 def resolve_online(location: Location, client: BaseClient) -> Location:
     """Verify a target's metadata without transfer side effects."""
-    parsed = parse_location(location)
-    client.resolve_location(parsed).apply(parsed)
-    return parsed
+    parsed = target_address(location)
+    metadata = client.resolve_location(parsed)
+    if (
+        parsed.service_type != metadata.service_type
+        or (parsed.service_id and parsed.service_id != metadata.service_id)
+        or (parsed.entity_type and parsed.entity_type != metadata.entity_type)
+    ):
+        raise ValueError("Provider returned a different target identity or type")
+    return refresh_source(_authored_target(location), metadata)
 
 
 __all__ = [
     "resolve_path_properties",
     "ResolvedLocation",
     "parse_location",
+    "target_address",
     "resolve_online",
     "lookup_item",
     "relative_path",

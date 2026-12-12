@@ -17,7 +17,7 @@ def test_build_graph_applies_catalog_targets_to_resources():
             targets={"target": target},
             resources={
                 "guide": Resource(
-                    path="docs/_output/guide.docx",
+                    path="guide.docx",
                     sources={"source": Location(path="docs/guide.qmd")},
                 )
             },
@@ -25,7 +25,11 @@ def test_build_graph_applies_catalog_targets_to_resources():
     )
     nodes = {node.key: node for node in graph.nodes}
     guide = next((node for node in graph.nodes if node.label == "guide"))
-    target_node = next((node for node in graph.nodes if node.kind == "target"))
+    target_node = next(
+        node
+        for node in graph.nodes
+        if node.kind == "target" and node.path.endswith(" :: guide.docx")
+    )
     source_node = next((node for node in graph.nodes if node.kind == "source"))
     assert nodes["catalog:root"].path == "docs/_output"
     assert target_node.service_type is ServiceType.SHAREPOINT

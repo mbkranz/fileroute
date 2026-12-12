@@ -8,7 +8,7 @@ resources:
         authProfile: work-reader
     targets:
       partner_dropoff:
-        path: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
+        uri: https://drive.google.com/drive/folders/GOOGLE_FOLDER_ID
         authProfile: partner-writer
   archive-report:
     path: artifacts/archive-report.csv

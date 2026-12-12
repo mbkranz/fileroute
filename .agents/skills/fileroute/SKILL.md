@@ -34,7 +34,7 @@ A descriptor is local YAML or JSON metadata describing artifacts and their relat
 - `path`: the artifact's local file or directory used for transfers.
 - `sources`: upstream inputs or provenance. These may be remote download locations or local authoring inputs such as a `.qmd` file.
 - A source needs one locator: `uri` for a URL, `path` for local provenance or a scoped remote path, or `serviceId` for a provider-native ID. Set `locateBy` to one of these fields if you include more than one. Companions describe observations and are never fallbacks.
-- `targets`: downstream publication destinations. Targets still use `path` for URLs or scoped paths.
+- `targets`: downstream publication destinations. Targets use the same locator vocabulary as sources.
 - `serviceType`: optional provider metadata. Canonical saved values are `GoogleDrive`, `SharePoint`, and `S3`.
 - `catalogs`, `resources`, `sources`, and `targets`: keyed maps whose keys are registered names. Do not repeat a child `name` field.
 - `meta`: optional custom JSON metadata that survives saves. Structured descriptor objects reject unknown fields.

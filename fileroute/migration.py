@@ -320,10 +320,45 @@ def _location_name(location: Location, *, source: bool) -> str | None:
     return None
 
 
+def _migrate_target(data: dict) -> Location:
+    loc = Location.model_validate(data)
+    if loc.locate_by or loc.uri:
+        return loc
+    if loc.path and re.match(_URI_PATTERN, loc.path):
+        if loc.remote_path or loc.service_id or loc.drive_id or loc.site_id:
+            raise ValueError(
+                "Review the URL and cached target identity; select the intended locator explicitly"
+            )
+        uri = loc.path
+        if _infer_service(uri) == ServiceType.S3:
+            from fileroute.clients.s3 import S3Client, _s3_uri
+
+            bucket, key = S3Client._target_bucket_key(loc, exact_file=True)
+            uri = _s3_uri(bucket, key)
+        _rename_key(data, "path", "uri", uri)
+    elif loc.path and loc.service_id:
+        if not (
+            loc.service_type == ServiceType.SHAREPOINT
+            and loc.drive_id
+            and loc.entity_type == "Directory"
+            or loc.service_type == ServiceType.GOOGLE_DRIVE
+        ):
+            raise ValueError(
+                "Review the target path and ID; select the intended locator explicitly"
+            )
+        data["locateBy"] = "serviceId"
+    if loc.remote_path:
+        if loc.remote_path != loc.path and data.get("locateBy") != "serviceId":
+            raise ValueError("Review conflicting target path and remotePath")
+        data.pop("remotePath", None)
+        data.pop("remote_path", None)
+    return Location.model_validate(data)
+
+
 def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
     for field in ("sources", "targets"):
         locations = data.get(field)
-        if field not in data or field == "targets" and locations is None:
+        if field not in data or locations is None:
             continue
         if not isinstance(locations, (list, dict)):
             raise ValueError(
@@ -353,7 +388,7 @@ def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
                 validated = (
                     _migrate_source(location, directory=directory)
                     if source
-                    else Location.model_validate(location)
+                    else _migrate_target(location)
                 )
                 if is_list and not explicit:
                     name = _location_name(validated, source=source)
@@ -449,6 +484,12 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
                 if "descriptor" in child:
                     raise ValueError(f"{selector}: both $ref and descriptor")
                 _rename_key(child, "$ref", "descriptor", child["$ref"])
+            if data.get("sources") and child.get("sources") is None:
+                if "descriptor" in child:
+                    raise ValueError(
+                        f"{selector}: review linked membership before inheriting a source"
+                    )
+                child["sources"] = CommentedMap()
             if field == "catalogs" and "descriptor" not in child:
                 _keyed_document(child, label=selector)
             elif field == "resources":
@@ -489,7 +530,10 @@ def migrate(
             raise ValueError(f"Cyclic catalog reference: {target}")
         if (target, parent, parent_relative) in visited:
             return
-        data = _keyed_document(_read_document(target), label=str(target))
+        raw = _read_document(target)
+        if re.search(r"/v0\.4\.1(?:/|$)", str(raw.get("$schema", ""))):
+            parent_relative = True
+        data = _keyed_document(raw, label=str(target))
         try:
             model = Catalog.model_validate(data)
         except ValueError as exc:
@@ -557,6 +601,11 @@ def migrate(
         {
             "source": str(item),
             "output": str(destination / item.relative_to(root)),
+            "directoryReview": [
+                row.name_path or "$" for row in walk(Catalog.model_validate(data), include_self=True)
+                if isinstance(row.model, Catalog) and row.model.path and not (row.model.resources or row.model.catalogs)
+                and (row.model.sources or row.model.targets)
+            ],
             "registeredNames": [
                 row.name_path for row in walk(Catalog.model_validate(data))
             ],

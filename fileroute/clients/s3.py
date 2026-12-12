@@ -257,6 +257,9 @@ class S3Client(BaseClient):
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         """Resolve target metadata using the unchanged target key rules."""
+        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+            from fileroute.resolution import target_address
+            location = target_address(location)
         if location.service_id:
             bucket, key = _s3_id(location.service_id)
         elif location.bucket:

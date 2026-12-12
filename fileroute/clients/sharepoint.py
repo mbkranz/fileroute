@@ -2,6 +2,7 @@ from __future__ import annotations
 from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
+from hashlib import sha256
 import json
 import mimetypes
 import re
@@ -16,11 +17,29 @@ import requests
 
 from fileroute.clients.base import ClientCapabilities, BaseClient
 from fileroute.clients._http import is_transient_status, retry_delay
-from fileroute.exceptions import GraphApiDriveError, GraphApiSiteError, GraphApiError
+from fileroute.exceptions import (
+    GraphApiDriveError,
+    GraphApiSiteError,
+    GraphApiError,
+    SharepointWriteUnconfirmed,
+)
 from fileroute.item import ServiceItem
 
 if TYPE_CHECKING:
     from fileroute.auth.microsoft import MicrosoftAuth
+
+
+def _segment(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value in (".", "..")
+        or "/" in value
+        or chr(92) in value
+        or any(ord(c) < 32 for c in value)
+    ):
+        raise ValueError("Expected a single nonempty provider ID or filename segment")
+    return quote(value, safe="")
 
 
 class SharepointClient(BaseClient):
@@ -120,6 +139,8 @@ class SharepointClient(BaseClient):
         error_cls: type[GraphApiError] = GraphApiDriveError,
         authenticated: bool = True,
         retry: bool = False,
+        sensitive: bool = False,
+        accept_redirect: bool = False,
         **kwargs: Any,
     ) -> requests.Response:
         """Translate transport errors; replay only explicitly safe operations.
@@ -128,6 +149,24 @@ class SharepointClient(BaseClient):
         Folder-creation POSTs are never replayed on ambiguous failures.
         """
         headers = kwargs.pop("headers", {})
+        sensitive = sensitive or not authenticated
+        if not authenticated:
+            parsed = urlparse(url)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise GraphApiDriveError("Invalid preauthenticated provider address")
+            if getattr(self.session, "headers", {}).get("Authorization"):
+                headers = {**headers, "Authorization": None}
+            if getattr(self.session, "cookies", None) or getattr(
+                self.session, "headers", {}
+            ).get("Cookie"):
+                headers = {**headers, "Cookie": ""}
+            kwargs["auth"] = lambda request: request
+            kwargs["allow_redirects"] = False
         for attempt in range(4):
             request_headers = headers
             if authenticated:
@@ -140,13 +179,32 @@ class SharepointClient(BaseClient):
                     method, url, headers=request_headers, timeout=self.timeout, **kwargs
                 )
             except requests.RequestException as exc:
-                error = error_cls(f"Request error when calling {url}: {exc}")
+                error = error_cls(
+                    "Microsoft Graph transport error"
+                    if sensitive
+                    else f"Request error when calling {url}: {exc}"
+                )
                 if retry and attempt < 3:
                     time.sleep(retry_delay(attempt + 1))
                     continue
-                raise error from exc
+                if not sensitive:
+                    raise error from exc
+            else:
+                error = None
+            if error is not None:
+                raise error
+            if accept_redirect and response.status_code == 302:
+                return response
             if 200 <= response.status_code < 300:
                 return response
+            if sensitive:
+                if retry and attempt < 3 and is_transient_status(response.status_code):
+                    time.sleep(retry_delay(attempt + 1))
+                    continue
+                raise error_cls(
+                    f"Microsoft Graph returned HTTP {response.status_code}",
+                    status_code=response.status_code,
+                )
             try:
                 payload = response.json()
             except ValueError:
@@ -503,6 +561,9 @@ class SharepointClient(BaseClient):
         return self.get_from_weburl(location.target_path())
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
+        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+            from fileroute.resolution import target_address
+            location = target_address(location)
         site_id, drive_id = self._location_ids(location, need_site_id=True)
         item = self.get_from_location(
             location.model_copy(update={"drive_id": drive_id})
@@ -579,6 +640,192 @@ class SharepointClient(BaseClient):
                 "Need drive_id and item_id if not using download_url"
             )
         return response.content
+
+    def _content_bytes(self, endpoint: str) -> bytes:
+        """Follow Graph's download redirect without forwarding Graph credentials."""
+        response = self._request(
+            "GET",
+            endpoint,
+            sensitive=True,
+            allow_redirects=False,
+            accept_redirect=True,
+            retry=True,
+        )
+        if response.status_code == 302:
+            response = self._request(
+                "GET",
+                response.headers.get("Location", ""),
+                authenticated=False,
+                allow_redirects=False,
+                retry=True,
+            )
+        if response.status_code != 200:
+            raise GraphApiDriveError("Graph did not return complete file content")
+        return response.content
+
+    def download_version(
+        self, drive_id: str, item_id: str, version_id: str
+    ) -> tuple[dict[str, Any], bytes]:
+        """Read one retrievable historical version. Graph may reject the current version."""
+        endpoint = (
+            self._item_endpoint(drive_id, item_id) + "/versions/" + _segment(version_id)
+        )
+        metadata = self._request(
+            "GET", endpoint, sensitive=True, retry=True, allow_redirects=False
+        ).json()
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("id") != version_id
+            or not isinstance(metadata.get("lastModifiedDateTime"), str)
+            or not metadata["lastModifiedDateTime"].strip()
+        ):
+            raise GraphApiDriveError(
+                "Incomplete or mismatched SharePoint version metadata"
+            )
+        return {
+            key: metadata[key] for key in ("id", "lastModifiedDateTime")
+        }, self._content_bytes(endpoint + "/content")
+
+    @staticmethod
+    def _item_endpoint(drive_id: str, item_id: str) -> str:
+        return f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/items/{_segment(item_id)}"
+
+    def create_file_verified(
+        self, drive_id: str, folder_id: str, name: str, content: bytes
+    ) -> "SharepointItem":
+        """Ensure these binary bytes exist at this exact binding, without replacement.
+
+        An existing exact match is reusable. Read-back proves equality at observation
+        time. Ownership, authorization and subsequent edits belong to the caller.
+        """
+        if not isinstance(content, bytes) or not content:
+            raise ValueError("Expected nonempty immutable binary content")
+        if any(char in name for char in '"*:<>?|') or name.endswith((" ", ".")):
+            raise ValueError("Expected a single SharePoint filename")
+        folder = self._item_endpoint(drive_id, folder_id)
+        target = folder + ":/" + _segment(name)
+        expected = sha256(content).digest()
+
+        def read(endpoint: str) -> dict:
+            data = self._request(
+                "GET", endpoint, sensitive=True, retry=True, allow_redirects=False
+            ).json()
+            if not isinstance(data, dict):
+                raise GraphApiDriveError("Invalid SharePoint item metadata")
+            return data
+
+        parent = read(folder)
+        if (
+            parent.get("id") != folder_id
+            or "folder" not in parent
+            or "remoteItem" in parent
+            or parent.get("parentReference", {}).get("driveId") != drive_id
+        ):
+            raise GraphApiDriveError(
+                "SharePoint folder binding differs", status_code=409
+            )
+
+        def verified(before: dict, uploaded_id: str | None = None) -> SharepointItem:
+            item_id = before.get("id")
+            binding = before.get("parentReference") or {}
+            if (
+                not isinstance(item_id, str)
+                or not item_id
+                or not before.get("eTag")
+                or before.get("name") != name
+                or "file" not in before
+                or "remoteItem" in before
+                or "folder" in before
+                or binding.get("id") != folder_id
+                or binding.get("driveId") != drive_id
+                or (uploaded_id is not None and uploaded_id != item_id)
+            ):
+                raise GraphApiDriveError(
+                    "SharePoint file binding differs", status_code=409
+                )
+            endpoint = self._item_endpoint(drive_id, item_id)
+            digest = sha256(self._content_bytes(endpoint + "/content")).digest()
+            after = read(target)
+            fields = (
+                "id",
+                "eTag",
+                "name",
+                "parentReference",
+                "file",
+                "folder",
+                "remoteItem",
+            )
+            if digest != expected or any(after.get(k) != before.get(k) for k in fields):
+                raise GraphApiDriveError(
+                    "Existing SharePoint content or identity differs", status_code=409
+                )
+            return SharepointItem._from_api_response(after, self, drive_id=drive_id)
+
+        try:
+            existing = read(target)
+        except GraphApiDriveError as exc:
+            if exc.status_code != 404:
+                raise
+        else:
+            return verified(existing)
+
+        uploaded_id = None
+        try:
+            response = self._request(
+                "POST",
+                target + ":/createUploadSession",
+                sensitive=True,
+                allow_redirects=False,
+                json={
+                    "item": {"@microsoft.graph.conflictBehavior": "fail", "name": name}
+                },
+            )
+            url = response.json()["uploadUrl"]
+            chunk_size = 10 * 320 * 1024
+            for offset in range(0, len(content), chunk_size):
+                end = min(offset + chunk_size, len(content))
+                response = self._request(
+                    "PUT",
+                    url,
+                    authenticated=False,
+                    allow_redirects=False,
+                    headers={
+                        "Content-Range": f"bytes {offset}-{end - 1}/{len(content)}"
+                    },
+                    data=content[offset:end],
+                )
+                if end < len(content):
+                    if response.status_code != 202 or response.json().get(
+                        "nextExpectedRanges"
+                    ) != [f"{end}-"]:
+                        raise GraphApiDriveError(
+                            "Unexpected SharePoint fragment acknowledgement"
+                        )
+                elif response.status_code in (200, 201):
+                    uploaded_id = response.json()["id"]
+                else:
+                    raise GraphApiDriveError(
+                        "Unexpected SharePoint upload acknowledgement"
+                    )
+        except (GraphApiDriveError, KeyError, ValueError, TypeError) as exc:
+            if isinstance(exc, GraphApiDriveError) and exc.status_code in (
+                400,
+                401,
+                403,
+                413,
+                415,
+                422,
+            ):
+                raise
+            # The provider may have applied the write. Observe once, never replay.
+        try:
+            return verified(read(target), uploaded_id)
+        except GraphApiDriveError as exc:
+            if exc.status_code == 409:
+                raise
+        raise SharepointWriteUnconfirmed(
+            "Could not confirm the SharePoint file after upload"
+        )
 
     def _put_file(self, url: str, local_file_path: str | Path) -> dict[str, Any]:
         local_path = Path(local_file_path)
@@ -696,6 +943,23 @@ class SharepointClient(BaseClient):
             relative,
             local,
         )
+
+    def upload_to_file(
+        self, location: Location, local_file_path: str | Path
+    ) -> "SharepointItem":
+        """Replace an exact file by ID within its verified drive."""
+        item = self.get_from_location(location)
+        if (
+            not location.service_id
+            or item.id != location.service_id
+            or item.is_directory
+            or not item._drive_id
+        ):
+            raise ValueError("SharePoint file binding differs from the selected target")
+        payload = self._put_file(
+            self._item_endpoint(item._drive_id, item.id) + "/content", local_file_path
+        )
+        return SharepointItem._from_api_response(payload, self, drive_id=item._drive_id)
 
     def upload_to_location(
         self, location: Location, relative_path: Path, local_file_path: str | Path
@@ -987,9 +1251,13 @@ class SharepointItem(ServiceItem):
         if not self._drive_id:
             return super()._resolve_children(name)
         try:
-            payload = self.client.resolve_descendant(
-                drive_id=self._drive_id, parent_path=self.path, name=name
+            payload = self.client._request_json(
+                self.client._item_endpoint(self._drive_id, self.id)
+                + ":/"
+                + _segment(name)
             )
+            if payload.get("parentReference", {}).get("id") != self.id:
+                raise ValueError("SharePoint child differs from its expected parent")
         except GraphApiDriveError as exc:
             if exc.status_code == 404:
                 return []
