@@ -34,7 +34,7 @@ A descriptor is local YAML or JSON metadata describing artifacts and their relat
 - `path`: the artifact's local file or directory used for transfers.
 - `sources`: upstream inputs or provenance. These may be remote download locations or local authoring inputs such as a `.qmd` file.
 - A source needs one locator: `uri` for a URL, `path` for local provenance or a scoped remote path, or `serviceId` for a provider-native ID. Set `locateBy` to one of these fields if you include more than one. Companions describe observations and are never fallbacks.
-- `targets`: downstream publication destinations. Targets still use `path` for URLs or scoped paths.
+- `targets`: downstream publication destinations. Targets use the same locator vocabulary as sources.
 - `serviceType`: optional provider metadata. Canonical saved values are `GoogleDrive`, `SharePoint`, and `S3`.
 - `catalogs`, `resources`, `sources`, and `targets`: keyed maps whose keys are registered names. Do not repeat a child `name` field.
 - `meta`: optional custom JSON metadata that survives saves. Structured descriptor objects reject unknown fields.
@@ -57,11 +57,11 @@ Use registered names or qualified names with `--select`. Use `fileroute list`
 to discover names, exact JSONPath/Pointer addresses, and physical origin files.
 The positional argument remains a descriptor file. `activate` selects a file.
 Names match `[A-Za-z_][A-Za-z0-9_-]*`; put display text in `title`.
-For legacy source or target lists, custom properties outside `meta`, source URLs in `path`, source `remotePath`, or `$ref` links, run `fileroute migrate INPUT OUTPUT_DIR --dry-run`, then repeat without `--dry-run` to convert the linked descriptor graph into a new output directory. Do not silently accept or rewrite legacy descriptors while performing another task.
+For legacy source or target lists, custom properties outside `meta`, source URLs in `path`, source `remotePath`, or `$ref` links, run `fileroute migrate INPUT OUTPUT_DIR --dry-run`, then repeat without `--dry-run` to convert the linked descriptor graph into a new output directory. For ambiguous nested paths, supply `--input-paths working-root` or `--input-paths parent-relative` according to the original convention. Do not silently accept or rewrite legacy descriptors while performing another task.
 
 Descriptor fields are camelCase. Python attributes are snake_case.
 
-Preserve the authored binding. An ID binding follows the same item; a path binding follows the item at the same path. Pull reports updated metadata without editing the descriptor. Use `resolve --online --write` to persist refreshed observations when requested.
+Preserve the authored binding. An ID binding follows the same item; a path binding follows the item at the same path. Plain pull reports metadata without editing descriptors. Use `pull --write` only for explicit sources when recording a successful acquisition. Use `resolve --online --write` to persist refreshed observations when requested.
 
 ## Current transfer capabilities
 
@@ -108,7 +108,7 @@ Run a dry run before an agent initiates a remote write unless the user explicitl
 | Persist inferred provider metadata | `fileroute resolve [descriptor] --write` |
 | Select a descriptor for later commands | `fileroute activate <descriptor>` |
 | Inspect registered names, origins, and paths | `fileroute list [descriptor]` |
-| Explain one entry, including inherited targets | `fileroute resolve [descriptor] --select NAME` |
+| Explain one entry, including inherited routes | `fileroute resolve [descriptor] --select NAME` |
 | Verify provider metadata online | `fileroute resolve [descriptor] --online` |
 | Add a resource or catalog | `fileroute add ...` |
 | Edit descriptor/root properties | `fileroute update ...` |
@@ -130,8 +130,10 @@ For exact flags, use `fileroute <command> --help` rather than guessing.
 - Prefer `add`, `update`, and `resolve --write` for ordinary descriptor edits when they express the requested change clearly.
 - Direct YAML/JSON edits are acceptable for larger structural changes; preserve existing comments, style, `descriptor` links, and unknown metadata where practical.
 - `update` and `add --parent` edit one physical file. Use the origin descriptor shown by `list` when an entry belongs to a linked child.
-- Whole-descriptor `resolve --write` changes only the selected file; `resolve --select NAME --write` changes the entry's reported origin file. Preserve deeper links and never copy inherited targets onto a child.
-- Use explicit `targets: {}` when an artifact must opt out of inherited publication targets.
+- Whole-descriptor `resolve --write` changes only the selected file; `resolve --select NAME --write` changes the entry's reported origin file. Preserve deeper links and never copy inherited routes onto a child.
+- Omitted or null routes inherit. Use `sources: {}` or `targets: {}` to opt out in one direction. Keep overrides inside enclosing named folders.
+- Transfer registered files by default. Whole-directory copies require an explicitly selected childless catalog with its own path and folder route, no source template and `--recursive`.
+- Reassign ownership explicitly when a discovered file crosses a collection boundary. Keep approvals and durable recovery state in the application.
 - Do not reinterpret a local provenance source as a download operation. For example, a `.qmd` source usually means "build this artifact from the Quarto source," not `pull` it.
 - Multiple sources can describe transformation/provenance. Do not arbitrarily choose one for `pull`; Fileroute intentionally refuses ambiguous retrieval.
 - Keep credentials and tenant secrets out of descriptors and committed files.

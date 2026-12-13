@@ -99,6 +99,17 @@ locations under registered keys such as `sources.archived_report` and put custom
 in `meta`. After upgrading a descriptor, point your editor at the schema for
 the same Fileroute version. See the [migration guide](descriptors.md#migrate-the-old-format).
 
+For a project pinned to a Git commit, associate each physical descriptor
+with the same revision of the schema. For example, replace `COMMIT` in
+`https://raw.githubusercontent.com/mbkranz/fileroute/COMMIT/schemas/fileroute-catalog.schema.json`
+with the full package commit. Review linked files as well as the root. A save
+preserves an existing association. Before sharing a descriptor generated in a
+checkout, replace machine-specific `file:` associations with a portable URL.
+
+Editor validation checks the structure of a route. Use `resolve --select NAME`
+to inspect inherited locations and `pull` or `push` with `--dry-run` to check
+the selected plan. Provider ancestry and permissions require online access.
+
 ## JSON completion and validation
 
 The repository's `.vscode/settings.json` associates catalog and profile

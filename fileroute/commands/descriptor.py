@@ -101,7 +101,10 @@ def _add_resource_to_descriptor(
         )
         kwargs.setdefault("sources", {"source": {field: source}})
     if "target" in kwargs:
-        kwargs.setdefault("targets", {"target": {"path": kwargs.pop("target")}})
+        value = kwargs.pop("target")
+        kwargs.setdefault(
+            "targets", {"target": {"uri" if "://" in value else "path": value}}
+        )
     from fileroute.models import validate_name
 
     validate_name(entity_name)
@@ -129,6 +132,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--select",
             help="Resource or catalog name or exact selector; use fileroute list.",
         ),
+        recursive: bool = typer.Option(
+            False,
+            "--recursive",
+            help="Copy one explicitly selected empty directory catalog.",
+        ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="List files without authenticating or writing."
         ),
@@ -148,7 +156,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from fileroute.transfer import plan_push, push
 
         try:
-            files = plan_push(prepare_descriptor_path(descriptor), selector=select)
+            files = plan_push(
+                prepare_descriptor_path(descriptor),
+                selector=select,
+                recursive=recursive,
+            )
             for file in files:
                 target = file.destination
                 conversion = f" ({file.conversion})" if file.conversion else ""
@@ -191,6 +203,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             "--select",
             help="Resource or catalog name or exact selector; use fileroute list.",
         ),
+        recursive: bool = typer.Option(
+            False,
+            "--recursive",
+            help="Copy one explicitly selected empty directory catalog.",
+        ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Plan without authenticating or writing."
         ),
@@ -217,7 +234,11 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         from fileroute.transfer import plan_pull, pull
 
         try:
-            entries = plan_pull(prepare_descriptor_path(descriptor), selector=select)
+            entries = plan_pull(
+                prepare_descriptor_path(descriptor),
+                selector=select,
+                recursive=recursive,
+            )
             for entry in entries:
                 conversion = f" ({entry.conversion})" if entry.conversion else ""
                 typer.echo(
@@ -307,9 +328,8 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                 raise ValueError("Use either --write or --output")
             root = Path.cwd()
             descriptor_path = prepare_descriptor_path(descriptor)
-            sources = _prepare_discovery(descriptor_path, root, select, output=output)
             if dry_run:
-                for source in sources:
+                for source in _prepare_discovery(descriptor_path, root, select):
                     typer.echo(
                         f"{source.name or 'root'}: {source.location.source_locator()[1]} "
                         f"with {source.location.resource_path_template!r} -> {source.local}"
@@ -342,10 +362,10 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                             f"{observation.resource}: {', '.join(observation.statuses)} {observation.local_path or ''}"
                         )
                 return
+            sources = _prepare_discovery(descriptor_path, root, select, output=output)
             result = _collect_discovery(sources, root, profile)
-            if output is not None:
-                _check_discovery_output(result, output, root)
-                save(result, output)
+            _check_discovery_output(result, output, root)
+            save(result, output)
             if format == OutputFormat.JSON:
                 echo_json(
                     result.model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -435,12 +455,19 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Validate and report outputs without writing."
         ),
+        input_paths: Optional[str] = typer.Option(
+            None,
+            "--input-paths",
+            help="Interpret nested input paths as working-root or parent-relative.",
+        ),
     ) -> None:
         """Convert the complete linked descriptor graph without overwriting inputs."""
         from fileroute.migration import migrate
 
         try:
-            echo_json(migrate(descriptor, output, dry_run=dry_run))
+            echo_json(
+                migrate(descriptor, output, dry_run=dry_run, input_paths=input_paths)
+            )
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc)) from exc
 

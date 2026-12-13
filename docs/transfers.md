@@ -17,7 +17,7 @@ and its descendants. Names, qualified names, JSON Pointers, and exact JSONPaths
 shown by `fileroute list` work. Select the owning resource or catalog rather
 than a source or target location. Without `--select`, all eligible entries are
 planned. A selected plan checks only its relevant entries before authentication;
-inherited targets and relative paths still apply. `--dry-run` checks the same
+inherited routes and relative paths still apply. All linked descriptor files remain protected from pull outputs. `--dry-run` checks the same
 selected plan without transferring files.
 
 See the exact [`pull`](cli.md#fileroute-pull) and
@@ -50,7 +50,7 @@ uv run fileroute resolve config/fileroute.yaml --online --profile work-reader
 
 For mixed providers or different accounts, set `authProfile` on each relevant
 location. Clients are isolated by provider and profile, including inherited
-targets. Named-profile transfers use saved credentials without opening a
+routes. Named-profile transfers use saved credentials without opening a
 browser; run the provider's `auth login` command when sign-in is required.
 Offline resolution, diagrams, and dry runs do not read profile configuration
 or validate remote access. See [Authentication](authentication.md).
@@ -63,9 +63,8 @@ or validate remote access. See [Authentication](authentication.md).
 - An explicit child `targets` map replaces inherited targets. `targets: {}`
   disables publication for it and its descendants unless a descendant
   declares its own targets.
-- A catalog with children publishes only those children. A leaf catalog with
-  a path publishes the files in its directory tree.
-- An explicit resource target is an exact file URL. SharePoint URLs can rename
+- An ordinary push publishes registered resources only. For a whole directory, select one childless catalog with an authored path and folder target using `--select NAME --recursive`. Preview it with `--dry-run`.
+- A resource target normally identifies a file by URI, scoped path or ID. For an ID alone, declare `entityType: File` or `entityType: Directory` and the provider namespace. SharePoint URLs can rename
   the file. Google Drive file URLs update that exact ID and keep its remote
   name; the target must already exist. Set `entityType: Directory` to append
   the local filename to a folder target. Google Drive `/folders/ID` URLs are
@@ -73,8 +72,9 @@ or validate remote access. See [Authentication](authentication.md).
 - A DOCX target for a Markdown resource prepares DOCX from the review profile.
   A folder target with `format: docx` also changes the published `.md` suffix to
   `.docx`; without a format hint it retains the local filename and bytes.
-- Multiple targets receive independently prepared copies. Conflicting files aimed at one
-  destination fail before transfer.
+- When two routes reach one destination, all applicable folder checks must
+  pass. Conflicting profiles or payloads stop the batch before upload.
+  Equivalent uploads can share one receipt.
 
 The planner validates local inputs and target support before authentication.
 SharePoint execution creates missing child folders and creates/replaces files;
@@ -86,9 +86,10 @@ identifies the bytes supplied to the provider, including when the input changes
 during the batch. Use `--run-dir` to retain prepared outputs and per-target
 receipts. Otherwise the staging paths expire when the run ends. A lost response
 records an unknown outcome for that upload and preserves completed receipts.
-For a folder target enriched by `resolve --online --write`, push uses its
-`driveId` and `serviceId` directly. An exact file target uses its parent folder
-path on SharePoint. Google Drive instead updates the saved file ID directly.
+A target with several locators follows `locateBy`. Select `serviceId` to
+keep an exact item binding, or `path` to publish at the scoped path. A path
+can identify a replacement item on a later run. For an archive that must
+never replace content, see [verified handoffs](#verified-sharepoint-handoffs).
 
 ### S3 publication
 
@@ -102,7 +103,7 @@ resources:
     path: artifacts/v16.json
     targets:
       archive:
-        path: s3://example-bucket/schemas/v16.json
+        uri: s3://example-bucket/schemas/v16.json
         authProfile: archive-writer
 ```
 
@@ -115,8 +116,9 @@ uv run fileroute push config/publish.yaml --dry-run
 uv run fileroute push config/publish.yaml
 ```
 
-The dry run shows the exact bucket and key offline. A target ending in `v%20.json`
-uses the literal key suffix `v%20.json`. Each push writes the prepared bytes to that key
+The dry run shows the bucket and key offline. In a target `uri`, `v%20.json`
+means `v .json` (one space). Use `v%2520.json` for the literal key
+`v%20.json`. A scoped S3 `path` with `bucket` uses the literal key. Each push writes the prepared bytes to that key
 and sets the content type from the key's filename. If the key already exists,
 the upload replaces its current contents. See [S3 authentication](authentication.md#s3-and-aws-profiles)
 for configuring the named profile.
@@ -137,7 +139,7 @@ catalogs:
     path: docs/_output
     targets:
       release_folder:
-        path: https://drive.google.com/drive/folders/FOLDER_ID
+        uri: https://drive.google.com/drive/folders/FOLDER_ID
     resources:
       summary:
         path: reports/summary.pdf
@@ -157,8 +159,14 @@ the configured `drive` scope covers arbitrary accessible files, while
 
 | Command | Use it when | Result |
 | --- | --- | --- |
-| `fileroute discover` | You know a remote root and a `resourcePathTemplate`. | Finds remote files and builds a catalog. With `--output`, it saves a catalog of sources and local destinations. Does not download file contents. |
-| `fileroute pull` | You have a catalog with concrete sources and local paths. | Downloads the listed artifacts to those paths. |
+| `discover --dry-run` | Inspect the scope offline. | Lists configured roots, patterns and local folders. |
+| `discover` | Compare remote metadata with registrations. | Reports observations. A complete scan may be empty. |
+| `discover --write` | Update the owning descriptors. | Applies a complete reconciliation. Missing observations do not delete entries. |
+| `discover --output matches.yaml` | Build a separate input catalog. | Requires a match in each selected root and preserves folder boundaries. |
+| `pull` | Materialize registered files. | Downloads to the planned local paths. |
+
+Only the dry run is offline among these discovery modes. No discovery mode
+downloads file content. Use either `--write` or `--output` per invocation.
 
 Pull an authored catalog directly when the sources are already known. For a
 catalog with a templated source, run
@@ -187,8 +195,7 @@ local paths declared in the catalog.
 
 ## Pull
 
-A leaf catalog can retrieve a remote directory; a catalog with children
-retrieves only those children. Targets never affect retrieval. Multiple
+An ordinary pull materializes registered resources. Targets never affect retrieval. Multiple
 sources may describe a transformation, so `pull` refuses to choose among
 them. A local `.qmd` source is provenance, not a download request: build
 the artifact using its authoring tool, then push it.
@@ -207,6 +214,11 @@ retained run receipts include `source_id`, `source_url`, and, when confirmed,
 `source_path` with its provider namespace in `source_scope`. A replacement at a
 bound path reports the new ID. An ID-based read can report a moved path, or no
 path if the provider cannot verify it.
+
+For resources that inherit a folder source, use plain `pull` and keep the
+receipts. A shared folder cannot store a distinct observation for each child.
+A batch containing an inherited source will fail with `--write` at execution,
+even if the transfer preview succeeded. Select explicit sources separately.
 
 Use `pull --write` to acquire files and save the observations from that
 acquisition, without a separate metadata-only lookup:
@@ -259,3 +271,90 @@ name when no format hint is given. Provider-native exports still use the
 [provider's export formats](https://developers.google.com/workspace/drive/api/guides/ref-export-formats).
 
 See [Use cases](use-cases.md) for runnable and metadata-only examples.
+
+
+### Collection membership and provider checks
+
+Omitted and null mappings inherit the nearest named collection. An empty map
+opts out until a descendant redeclares a permitted name. A nonempty map
+replaces the inherited mapping. Every enclosing named folder remains a
+boundary. Child-relative paths start at the declaring catalog. Selection keeps
+that context. Discovery registers members separately from pull and push.
+Use `resolve --select NAME` to inspect the declaring route and child path.
+Inherited pulls return receipts. Observation write-back requires an explicit
+source on the resource. S3 publication requires an explicit object key.
+
+To copy **all** files under one folder, select a catalog with its own local
+path and folder route. It must have no child catalogs, registered resources
+or source template. Use a separate local directory outside the descriptor
+files. For example, save this as `snapshot.yaml` and inspect the plan.
+
+```yaml
+catalogs:
+  snapshot:
+    path: downloads/snapshot
+    sources:
+      export:
+        uri: s3://example-input/snapshot/
+```
+
+```bash
+fileroute pull snapshot.yaml --select snapshot --recursive --dry-run
+```
+
+The offline preview shows the directory. Execution lists remote files. For
+a recursive push, the preview enumerates local files, including unregistered
+ones. Use a registered manifest for selective publication.
+
+Offline plans check names, local paths and available namespace information.
+Online checks verify ancestry and existing parents before writes. Drive and
+SharePoint do not atomically lock an entire hierarchy against concurrent moves.
+
+### Verified SharePoint handoffs
+
+`SharepointClient.create_file_verified(drive_id, folder_id, name, content)`
+accepts immutable nonempty bytes. It returns the verified item, including on
+an exact-match retry. A conflict has HTTP status 409. An uncertain write raises
+`SharepointWriteUnconfirmed`. The caller owns the session and recovery decision.
+`download_version(drive_id, item_id, version_id)` returns the selected metadata
+and original bytes. Select a retrievable historical version when Graph refuses
+the current version. The method never reads latest content as a fallback.
+
+### Approval and recovery
+
+A governed workflow can register an intake folder as a childless catalog
+and use its target as a location lookup. Leave it out of ordinary product
+transfers. For example, this helper takes an authenticated client and an
+approved folder binding with `driveId`, `serviceId` and `entityType: Directory`.
+
+```python
+from fileroute import ServiceType
+from fileroute.resolution import target_address
+
+def archive(client, target, filename, approved_bytes):
+    folder = target_address(target)
+    if (
+        folder.service_type != ServiceType.SHAREPOINT
+        or folder.entity_type != "Directory"
+        or not folder.drive_id
+        or not folder.service_id
+    ):
+        raise ValueError("Expected a SharePoint folder ID and drive ID")
+    return client.create_file_verified(
+        folder.drive_id, folder.service_id, filename, approved_bytes
+    )
+```
+
+The caller checks authorization and folder ownership first. On an unconfirmed
+result, retry only the same binding and bytes. Investigate an existing-content
+conflict. To read an approved historical Word revision, use
+`metadata, content = client.download_version(drive_id, item_id, version_id)`
+and compare with the approved evidence. Stop if that version is unavailable.
+
+For Drive staging, record the reserved binary ID before calling
+`ensure_reserved_binary` from `fileroute.clients.googledrive`. Reuse that ID
+after an interrupted response. Check the observed parent and application
+properties, then use `fileroute.acquisition.acquire_verified` to acquire the
+binary and compare its SHA-256 with the approved digest. Recheck staging
+before a separate production decision. A push receipt identifies the submitted
+payload. It cannot establish approval or remote byte equality.

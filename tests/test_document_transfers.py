@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from fileroute.cli import app
 from fileroute.descriptor import save
-from fileroute.models import Catalog, Location, Resource
+from fileroute.models import ServiceType, Catalog, Location, Resource
 from fileroute.transfer import plan_pull, plan_push, pull, push
 
 REMOTE = "https://tenant.sharepoint.com/sites/review/Docs/report.docx"
@@ -64,6 +64,7 @@ def provider(monkeypatch, data, *, name="report.docx", mime_type=None):
 
     item = SimpleNamespace(
         name=name,
+        service_type=ServiceType.SHAREPOINT,
         mime_type=mime_type,
         id="source-id",
         version="revision-7",

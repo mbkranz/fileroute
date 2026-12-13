@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=../../schemas/fileroute-catalog.schema.json
+catalogs:
+  reports:
+    path: build/reports
+    sources:
+      intake:
+        uri: s3://example-input/ready/
+    targets:
+      release:
+        uri: https://drive.google.com/drive/folders/EXAMPLE_FOLDER_ID
+    resources:
+      monthly:
+        path: public/monthly.csv
+      notes:
+        path: internal/notes.txt
+        targets: {}
+      index:
+        path: index.csv
+        sources: {}

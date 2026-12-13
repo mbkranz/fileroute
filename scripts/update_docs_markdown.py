@@ -19,6 +19,9 @@ API_MODULES = [
     },
     {"module": "fileroute.transfer", "path": ROOT / "fileroute" / "transfer.py"},
     {"module": "fileroute.descriptor", "path": ROOT / "fileroute" / "descriptor.py"},
+    {"module": "fileroute.resolution", "path": ROOT / "fileroute" / "resolution.py"},
+    {"module": "fileroute.migration", "path": ROOT / "fileroute" / "migration.py"},
+    {"module": "fileroute.exceptions", "path": ROOT / "fileroute" / "exceptions.py"},
     {"module": "fileroute.diagram", "path": ROOT / "fileroute" / "diagram.py"},
     {
         "module": "fileroute.diagram_reports",

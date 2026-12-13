@@ -585,3 +585,55 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
         second.catalog.catalogs["first"].resources["authored"].sources["source"].path
         == "new.docx"
     )
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_move_between_bound_collections_requires_reassignment(tmp_path, selected):
+    catalog = Catalog(
+        catalogs={
+            name: Catalog(
+                sources={
+                    "source": Location(
+                        uri=f"https://drive.google.com/drive/folders/{name}",
+                        resourcePathTemplate="{filename}",
+                    )
+                }
+            )
+            for name in ("left", "right")
+        }
+    )
+    catalog.catalogs["left"].resources["stable"] = observed(scope="left")
+    scans = [
+        DiscoveryScan(
+            scope="right", resources={"copy": observed(scope="right", parent="right")}
+        )
+    ]
+    if not selected:
+        scans.append(DiscoveryScan(scope="left"))
+    with pytest.raises(ValueError, match="outside"):
+        reconcile(tmp_path, catalog, scans)
+    assert not catalog.catalogs["right"].resources
+
+
+@pytest.mark.parametrize("persist", [True, False])
+def test_narrowed_template_has_same_coverage_after_write(
+    tmp_path, monkeypatch, persist
+):
+    path = tmp_path / "catalog.yaml"
+    path.write_text("""path: local
+sources:
+  source:
+    uri: https://drive.google.com/drive/folders/root
+    resourcePathTemplate: '{stage}/{filename}'
+""")
+    scans = iter([
+        [DiscoveryScan(scope="", resources={"file": observed("Review/term.docx")})],
+        [DiscoveryScan(scope="")],
+    ])
+    monkeypatch.setattr("fileroute.discovery._scan_sources", lambda *args: next(scans))
+    first = discover_report(path, root=tmp_path)
+    if persist:
+        save(first.writes[path], path)
+    path.write_text(path.read_text().replace("{stage}", "Ready"))
+    second = discover_report(path, root=tmp_path, previous=first.inventory)
+    assert second.observations[0].statuses == ["unknown"]

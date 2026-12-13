@@ -93,7 +93,7 @@ def test_add_catalog_with_target(tmp_path: Path) -> None:
         target="https://tenant.sharepoint.com/sites/dev/Docs",
     )
     assert catalog["path"] == "docs/_output"
-    assert catalog["targets"]["target"]["path"].endswith("/Docs")
+    assert catalog["targets"]["target"]["uri"].endswith("/Docs")
     assert yaml.safe_load(descriptor.read_text())["catalogs"]["docs"] == catalog
 
 

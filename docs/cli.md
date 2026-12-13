@@ -46,6 +46,7 @@ $ fileroute push [OPTIONS] [DESCRIPTOR]
 **Options**:
 
 * `--select TEXT`: Resource or catalog name or exact selector; use fileroute list.
+* `--recursive`: Copy one explicitly selected empty directory catalog.
 * `--dry-run`: List files without authenticating or writing.
 * `--profile TEXT`: Authentication profile default; each target's authProfile takes precedence.
 * `--run-dir PATH`: Retain publication receipts here.
@@ -69,6 +70,7 @@ $ fileroute pull [OPTIONS] [DESCRIPTOR]
 **Options**:
 
 * `--select TEXT`: Resource or catalog name or exact selector; use fileroute list.
+* `--recursive`: Copy one explicitly selected empty directory catalog.
 * `--dry-run`: Plan without authenticating or writing.
 * `--profile TEXT`: Authentication profile default; each source's authProfile takes precedence.
 * `--run-dir PATH`: Retain acquired originals and transfer receipts here.
@@ -140,6 +142,7 @@ $ fileroute migrate [OPTIONS] DESCRIPTOR OUTPUT
 **Options**:
 
 * `--dry-run`: Validate and report outputs without writing.
+* `--input-paths TEXT`: Interpret nested input paths as working-root or parent-relative.
 * `--help`: Show this message and exit.
 
 ## `fileroute update`

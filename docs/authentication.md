@@ -100,12 +100,13 @@ resources:
         authProfile: work-reader
     targets:
       partner_dropoff:
-        path: https://drive.google.com/drive/folders/FOLDER_ID
+        uri: https://drive.google.com/drive/folders/FOLDER_ID
         authProfile: partner-writer
 ```
 
 The two locations can use different providers or different accounts of the
-same provider. Inherited targets retain their profile. An explicitly selected
+same provider. Inherited sources and targets retain their profile.
+Two target aliases for the same file must agree on the publishing identity. An explicitly selected
 profile must exist and match the provider; failure never silently selects
 another identity. A single `--profile` applies to all locations without their
 own `authProfile`, so mixed-provider catalogs should select profiles per location.

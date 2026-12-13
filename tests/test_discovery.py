@@ -123,6 +123,55 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
     download.close.assert_called_once()
 
 
+@pytest.mark.parametrize("mode", ["report", "output", "write"])
+def test_discovery_modes_share_one_scan_and_preserve_observations(
+    tmp_path, monkeypatch, mode
+):
+    path = save_catalog(
+        tmp_path, collection(template="{name}.json", authProfile="reader")
+    )
+    before = path.read_bytes()
+    sdk = Mock()
+    sdk.list_objects_v2.return_value = {
+        "Contents": [{"Key": "definitions/report.json"}]
+    }
+    factory = Mock(return_value=S3Client(client=sdk, owns_client=True))
+    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", factory)
+    read = Mock(wraps=load)
+    monkeypatch.setattr("fileroute.discovery.load", read)
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "discovered.yaml"
+    args = ["discover", str(path), "--format", "json"]
+    if mode == "output":
+        args.extend(["--output", str(output)])
+    elif mode == "write":
+        args.append("--write")
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    catalog = document if mode == "output" else document["catalog"]
+    assert set(catalog["resources"]) == {"report-json"}
+    resource = catalog["resources"]["report-json"]
+    observation = resource["sources"]["source"]["discovery"]
+    assert observation["relativePath"] == "report.json"
+    assert resource["pathProperties"] == {"name": "report"}
+    assert "targets" not in resource
+    factory.assert_called_once_with("reader", ServiceType.S3)
+    sdk.list_objects_v2.assert_called_once()
+    sdk.download_file.assert_not_called()
+    sdk.close.assert_called_once()
+    assert sum(
+        call.kwargs.get("resolve_references") is True for call in read.call_args_list
+    ) == 1
+    if mode == "write":
+        assert path.read_bytes() != before
+    else:
+        assert path.read_bytes() == before
+    assert output.exists() == (mode == "output")
+
+
 def test_item_matches_use_strict_paths_and_keep_anonymous_captures_out():
     sdk = Mock()
     pages = {
@@ -428,7 +477,7 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
 
     renamed = drive_entry("report", "renamed.csv", parent="sub", drive=shared_drive)
     session.responses.extend(
-        DummyResponse(payload=payload) for payload in (renamed, nested, folder)
+        DummyResponse(payload=payload) for payload in (renamed, folder, nested, folder, nested, folder)
     )
     download = Mock()
     monkeypatch.setattr(client, "download_file", download)

@@ -267,10 +267,16 @@ def test_directory_metadata_is_saved_only_after_every_file_succeeds(
     hook.download = check_unstamped
     if failure:
         with pytest.raises(OSError, match="second file failed"):
-            pull(plan_pull(descriptor, root=tmp_path), write=True)
+            pull(
+                plan_pull(descriptor, root=tmp_path, recursive=True, selector="report"),
+                write=True,
+            )
         assert descriptor.read_bytes() == before
     else:
-        receipts = pull(plan_pull(descriptor, root=tmp_path), write=True)
+        receipts = pull(
+            plan_pull(descriptor, root=tmp_path, recursive=True, selector="report"),
+            write=True,
+        )
         source = load(descriptor).catalogs["report"].sources["source"]
         assert source.service_id == folder.id  # Never save a child's identity here.
         assert source.last_pull_date_time.isoformat().replace("+00:00", "Z") == (
@@ -290,7 +296,15 @@ def test_empty_directory_acquisition_can_record_completion(
     descriptor = catalog(tmp_path, key="folder", directory=True)
     if root_catalog:
         save(load(descriptor).catalogs["report"], descriptor)
-    (receipt,) = pull(plan_pull(descriptor, root=tmp_path), write=True)
+    (receipt,) = pull(
+        plan_pull(
+            descriptor,
+            root=tmp_path,
+            recursive=True,
+            selector="$" if root_catalog else "report",
+        ),
+        write=True,
+    )
     assert receipt.output.is_dir() and receipt.outcome == "complete"
     assert receipt.metadata_written and receipt.completed_at is not None
     restored = load(descriptor)

@@ -93,6 +93,10 @@ def test_push_inherits_profile_and_keeps_two_account_destinations(
     def build(name, service_type):
         built.append((name, service_type))
         return SimpleNamespace(
+            get_from_location=lambda address: SimpleNamespace(
+                id="same-folder", is_directory=True, service_type=service_type,
+                get_path=lambda part: (_ for _ in ()).throw(FileNotFoundError(part)),
+            ),
             close=lambda: None,
             upload_to_location=lambda location, relative, local: uploaded.append((
                 name,
