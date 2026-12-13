@@ -21,6 +21,7 @@ from pydantic import (
     ValidationInfo,
     WrapSerializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -482,7 +483,7 @@ class _Artifact(_Metadata):
     )
     sources: dict[str, _SourceLocation] | None = Field(
         default_factory=dict,
-        description="Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
+        description="Omitted or null inherits sources. An empty mapping opts out. Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
         examples=[
             {
                 "archived_report": {
@@ -513,6 +514,14 @@ class _Artifact(_Metadata):
         description="Optional artifact entity kind using OpenMetadata-style names; commonly File, Directory, or Container.",
         examples=["File", "Directory", "Container"],
     )
+
+    @model_serializer(mode="wrap")
+    def _serialize_artifact(self, handler: SerializerFunctionWrapHandler):
+        """Preserve inheritance while keeping the mutable Python sources default."""
+        data = handler(self)
+        if not self.sources and "sources" not in self.model_fields_set:
+            data.pop("sources", None)
+        return data
 
     def effective_path(self, parent: str | None = None) -> str | None:
         """Compose an artifact path without I/O. Absolute metadata paths and URIs stand alone for template matching."""

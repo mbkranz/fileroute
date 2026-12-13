@@ -455,12 +455,19 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Validate and report outputs without writing."
         ),
+        input_paths: Optional[str] = typer.Option(
+            None,
+            "--input-paths",
+            help="Interpret nested input paths as working-root or parent-relative.",
+        ),
     ) -> None:
         """Convert the complete linked descriptor graph without overwriting inputs."""
         from fileroute.migration import migrate
 
         try:
-            echo_json(migrate(descriptor, output, dry_run=dry_run))
+            echo_json(
+                migrate(descriptor, output, dry_run=dry_run, input_paths=input_paths)
+            )
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc)) from exc
 

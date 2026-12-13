@@ -72,6 +72,10 @@ commands.
   describe the local artifact. A named collection scope applies only to registered members in
   that direction. Keep discovery separate. Verify provider hierarchy by identity.
   Empty catalogs never authorize a directory scan during ordinary transfer.
+- Keep qualified resource names stable. Discovery updates observations and
+  checks the full graph for existing bindings. Require explicit reassignment
+  across collection boundaries. Validate every selected route before combining
+  uploads. Protect every linked descriptor from pull outputs.
 - Use URI, scoped path or stable identity consistently across both directions.
   Keep the authored binding across resolution and distinguish observations from
   verified outcomes and caller-owned decisions. Keep provider-specific guarantees

@@ -354,7 +354,7 @@
               "type": "null"
             }
           ],
-          "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
+          "description": "Omitted or null inherits sources. An empty mapping opts out. Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
           "examples": [
             {
               "archived_report": {
@@ -1227,7 +1227,7 @@
               "type": "null"
             }
           ],
-          "description": "Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
+          "description": "Omitted or null inherits sources. An empty mapping opts out. Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
           "examples": [
             {
               "archived_report": {

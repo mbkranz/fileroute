@@ -142,6 +142,7 @@ $ fileroute migrate [OPTIONS] DESCRIPTOR OUTPUT
 **Options**:
 
 * `--dry-run`: Validate and report outputs without writing.
+* `--input-paths TEXT`: Interpret nested input paths as working-root or parent-relative.
 * `--help`: Show this message and exit.
 
 ## `fileroute update`

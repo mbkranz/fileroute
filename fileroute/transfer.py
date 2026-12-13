@@ -268,6 +268,9 @@ def plan_pull(
     """
     root = (root or Path.cwd()).resolve()
     document, selected, rows = _scope(descriptor, selector, recursive)
+    descriptors = {
+        row.origin_descriptor for row in walk(document, include_self=True)
+    } - {None}
     entries = []
     for row in rows:
         entity = row.model
@@ -314,6 +317,13 @@ def plan_pull(
             raise ValueError(f"Pull is not implemented for {service}")
         local = _local_artifact_path(row.effective_path, root)
         directory = isinstance(entity, Catalog)
+        if any(
+            local == path
+            or (directory and path.is_relative_to(local))
+            or (local.exists() and local.samefile(path))
+            for path in descriptors
+        ):
+            raise ValueError("Pull output overlaps a descriptor")
         for previous in entries:
             if (
                 local == previous.local
@@ -456,21 +466,21 @@ def _source_id(item: Any) -> str | None:
     return str(identifier) if identifier is not None else None
 
 
+def _check_source_boundaries(
+    client: BaseClient, item: ServiceItem, boundaries: tuple[Location, ...]
+) -> None:
+    for loc in reversed(boundaries):
+        boundary = lookup_item(client, loc)
+        _require_descendant(client, item, boundary)
+        item = boundary
+
+
 def _pull_item(client: BaseClient, entry: PullEntry) -> ServiceItem:
     if entry.location is None:
         return client.get_from_weburl(entry.remote)
     item = lookup_item(client, entry.location)
     if entry.route:
-        previous = None
-        for loc in entry.route.boundaries:
-            boundary = lookup_item(client, loc)
-            if not boundary.is_directory:
-                raise ValueError("Collection boundary must be a directory")
-            if previous is not None:
-                _require_descendant(client, boundary, previous)
-            previous = boundary
-        if previous is not None:
-            _require_descendant(client, item, previous)
+        _check_source_boundaries(client, item, entry.route.boundaries)
         if entry.route.relative:
             root = item
             item = root.get_path(entry.route.relative)
@@ -562,12 +572,12 @@ def pull(
             *((entry.origin_descriptor,) if entry.origin_descriptor else ()),
         )
     }
-    if write and any(
+    if any(
         entry.local == path or (entry.directory and path.is_relative_to(entry.local))
         for entry in entries
         for path in descriptors
     ):
-        raise ValueError("Pull --write output overlaps a descriptor")
+        raise ValueError("Pull output overlaps a descriptor")
     execution = _run_directory(run_dir, "pull")
     receipts = []
     with _transfer_clients(entries, profile=profile) as clients, ExitStack() as staging:
@@ -616,7 +626,7 @@ def pull(
             ):
                 raise ValueError(f"Conflicting pull destination: {target}")
             destinations.add(target)
-            if write and target in descriptors:
+            if target in descriptors:
                 raise ValueError(f"Pull output would overwrite a descriptor: {target}")
         for target in destinations:
             if any(parent in destinations for parent in target.parents):
@@ -843,7 +853,7 @@ def plan_push(
     root = (root or Path.cwd()).resolve()
     document, selected, rows = _scope(descriptor, selector, recursive)
     entries: list[PushEntry] = []
-    destinations: dict[str, tuple[Path, DocumentConversion | None, str | None]] = {}
+    destinations: dict[str, PushEntry] = {}
 
     def add(
         local: Path,
@@ -936,12 +946,22 @@ def plan_push(
         )
         # Decoding catches authored aliases for the same remote file.
         key = _destination_key(entry)
-        payload = (entry.local, conversion, target.format)
         if key in destinations:
-            if destinations[key] != payload:
+            prior = destinations[key]
+            if (
+                prior.local != local
+                or prior.conversion != conversion
+                or prior.location.format != target.format
+            ):
                 raise ValueError(f"Multiple local files target {entry.destination}")
-            return
-        destinations[key] = payload
+            if prior.location.auth_profile != target.auth_profile:
+                raise ValueError(
+                    "Conflicting authentication profiles for one destination"
+                )
+            if prior.route.boundaries == route.boundaries:
+                return
+            # Keep both until execution has verified both sets of ancestors.
+        destinations[key] = entry
         entries.append(entry)
 
     for row in rows:
@@ -1179,7 +1199,7 @@ def push(
         TemporaryDirectory(prefix="fileroute-push-") as temporary,
     ):
         prepared: list[tuple[PushEntry, PushReceipt]] = []
-        destinations: dict[str, str] = {}
+        destinations: dict[str, tuple[str, str | None]] = {}
         providers = [entry.service_type for entry in files]
         for index, file in enumerate(files):
             directory = execution / f"{index:04d}" if execution else None
@@ -1235,12 +1255,12 @@ def push(
                     compare_aliases=providers.count(file.service_type) > 1,
                 )
                 if key in destinations:
-                    if destinations[key] == output_hash:
+                    if destinations[key] == (output_hash, selected):
                         continue
                     raise ValueError(
                         f"Multiple publications target {effective.destination}"
                     )
-                destinations[key] = output_hash
+                destinations[key] = (output_hash, selected)
                 retained = output
                 if directory:
                     retained = directory / "payload" / output.name

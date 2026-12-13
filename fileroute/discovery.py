@@ -17,7 +17,14 @@ from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import FOLDER_MIME, GDriveItem, GoogleMimeTypes
 from fileroute.clients.s3 import S3Item
 from fileroute.clients.sharepoint import SharepointItem
-from fileroute.descriptor import _local_artifact_path, find, load, local_path, walk
+from fileroute.descriptor import (
+    _local_artifact_path,
+    counterparts,
+    find,
+    load,
+    local_path,
+    walk,
+)
 from fileroute.exceptions import GoogleRefreshError, RemoteApiError
 from fileroute.item import FileMatch, ServiceItem, _registered_name
 from fileroute.models import (
@@ -35,7 +42,7 @@ from fileroute.resolution import (
     refresh_source,
     source_address,
 )
-from fileroute.transfer import _location_clients
+from fileroute.transfer import _check_source_boundaries, _location_clients
 
 
 def _compile_source_template(template: str) -> Parser:
@@ -108,7 +115,8 @@ def _iter_file_matches(
                     )
                 seen.add(child.id)
                 if isinstance(child, GDriveItem) and (
-                    child.mime_type == GoogleMimeTypes.SHORT.value or child._file.trashed
+                    child.mime_type == GoogleMimeTypes.SHORT.value
+                    or child._file.trashed
                 ):
                     continue
                 if isinstance(child, SharepointItem) and child._api_payload.get(
@@ -176,6 +184,7 @@ class _DiscoverySource:
     address: Location
     service: ServiceType
     parser: Parser
+    boundaries: dict[str, Location]
 
     def matches(self, root: ServiceItem) -> Iterator[FileMatch]:
         template = self.location.resource_path_template or ""
@@ -300,9 +309,25 @@ def _prepare_discovery(
                     )
         except ValueError as exc:
             raise ValueError(f"{label} ({locator}): {exc}") from exc
+        route = counterparts(document, row, "pull")[source_key]
+        boundaries = {
+            ancestor.name_path: loc
+            for ancestor in rows
+            if isinstance(ancestor.model, Catalog)
+            and row.json_pointer.startswith(ancestor.json_pointer + "/")
+            for loc in [(ancestor.model.sources or {}).get(source_key)]
+            if loc is not None and loc in route.boundaries
+        }
         sources.append(
             _DiscoverySource(
-                row.name_path, source_key, local, source, address, service, parser
+                row.name_path,
+                source_key,
+                local,
+                source,
+                address,
+                service,
+                parser,
+                boundaries,
             )
         )
     if not sources:
@@ -332,6 +357,14 @@ def _collect_discovery(
     sources: list[_DiscoverySource], root: Path, profile: str | None
 ) -> Catalog:
     """Project the shared metadata scan into a separate concrete catalog."""
+
+    def concrete(location: Location) -> Location:
+        if not location.resource_path_template:
+            return location
+        return location.model_copy(
+            update={"resource_path_template": None, "match_path_segments": False}
+        )
+
     result = Catalog(targets={})
     for source, scan in zip(sources, _scan_sources(sources, profile), strict=True):
         if not scan.complete:
@@ -345,7 +378,14 @@ def _collect_discovery(
         collection = result
         parent_path = None
         if source.name:
+            parent_name = ""
             for part in source.name.split("."):
+                if parent_name in source.boundaries:
+                    collection.sources = {
+                        **(collection.sources or {}),
+                        source.source_key: concrete(source.boundaries[parent_name]),
+                    }
+                parent_name = ".".join(filter(None, (parent_name, part)))
                 parent_path = collection.effective_path(parent_path)
                 if part not in collection.catalogs:
                     collection.catalogs[part] = Catalog(targets={})
@@ -359,17 +399,11 @@ def _collect_discovery(
         collection.resources = dict(
             sorted(scan.resources.items(), key=lambda entry: entry[1].path or "")
         )
-        collection.sources = {
-            source.source_key: source.location.model_copy(
-                update={
-                    "resource_path_template": None,
-                    "match_path_segments": False,
-                }
-            )
-        }
+        collection.sources = {source.source_key: concrete(source.location)}
 
     _discovery_destinations(result, root)
     return Catalog.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
+
 
 def discover_resources(
     descriptor: Path,
@@ -504,6 +538,7 @@ def _scan_source(
             raise ValueError(
                 "Resolved root differs from the configured provider or identity"
             )
+        _check_source_boundaries(client, item, tuple(source.boundaries.values()))
         scan.root = item._catalog_source()
         for match in source.matches(item):
             local = local_path(match.relative_path, source.local, reject_symlinks=True)
@@ -770,6 +805,17 @@ def _observed_identity(
     return service, drive_id if service == ServiceType.SHAREPOINT else None, item_id
 
 
+def _covers_observation(owner: Catalog, metadata: dict) -> bool:
+    relative = metadata.get("relativePath")
+    if len(owner.sources or {}) != 1 or not isinstance(relative, str):
+        return True
+    template = next(iter(owner.sources.values()))
+    return (
+        not template.resource_path_template
+        or match_source_path(template, relative) is not None
+    )
+
+
 def _covered_path(
     source: Location, locator: _LocatorKey, owner: Catalog, roots: set[_LocatorKey]
 ) -> bool:
@@ -816,30 +862,36 @@ def _reconcile(
     existing: dict[_LocatorKey, tuple[Catalog, str, str, Resource]] = {}
     existing_scopes: dict[_LocatorKey, str] = {}
     scopes = {scan.scope for scan in scans}
-    for scope in sorted(scopes):
-        owner = _catalog_at(catalog, scope)
-        for row in walk(owner):
-            if not isinstance(row.model, Resource):
-                continue
-            resource = row.model
-            if len(resource.sources or {}) != 1:
-                # Manually authored non-transfer products remain outside inventory.
-                continue
-            (source,) = (resource.sources or {}).values()
-            address = source_address(source)
-            if address is None:
-                continue
-            locator = _locator_key(address)
-            parent_scope = (
-                row.name_path.rsplit(".", 1)[0] if "." in row.name_path else ""
-            )
-            parent = _catalog_at(owner, parent_scope)
-            name = row.name_path.rsplit(".", 1)[-1]
-            registered = ".".join(filter(None, (scope, row.name_path)))
-            if locator in existing and existing[locator][2] != registered:
-                raise ValueError(f"Duplicate source locator {locator}: {registered}")
-            existing[locator] = parent, name, registered, resource
-            existing_scopes[locator] = scope
+    # Selection limits writes, never the uniqueness of registered bindings.
+    outside = {}
+    for row in walk(catalog):
+        resource = row.model
+        if not isinstance(resource, Resource) or len(resource.sources or {}) != 1:
+            continue
+        (source,) = resource.sources.values()
+        address = source_address(source)
+        if address is None:
+            continue
+        locator = _locator_key(address)
+        registered = row.name_path
+        scope = max(
+            (s for s in scopes if not s or registered.startswith(s + ".")),
+            key=len,
+            default=None,
+        )
+        if scope is None:
+            outside[locator] = registered
+            continue
+        if locator in existing:
+            raise ValueError(f"Duplicate source locator {locator}: {registered}")
+        parent_scope, _, name = registered.rpartition(".")
+        existing[locator] = (
+            _catalog_at(catalog, parent_scope),
+            name,
+            registered,
+            resource,
+        )
+        existing_scopes[locator] = scope
 
     result = DiscoveryResult(catalog=catalog)
     seen: set[_Identity] = set()
@@ -894,6 +946,10 @@ def _reconcile(
                         for service, _, scope, _ in roots
                         if service == identity[0]
                     )
+            for locator in keys & outside.keys():
+                raise ValueError(
+                    f"Already registered outside selection as {outside[locator]}"
+                )
             matching_keys = keys & existing.keys()
             if len(matching_keys) > 1 or matching_keys & matched:
                 raise ValueError(f"Ambiguous discovery match for {identity}")
@@ -903,6 +959,13 @@ def _reconcile(
                 parent, name, registered, resource = existing[locator]
                 ((source_key, source),) = (resource.sources or {}).items()
                 prior = _recorded_observations(source)
+                if (
+                    existing_scopes[locator] != scan.scope
+                    and _catalog_at(catalog, existing_scopes[locator]).sources
+                ):
+                    raise ValueError(
+                        f"{registered} moved outside its collection. Reassign explicitly before reconciliation"
+                    )
                 statuses = _changed_observations(prior, metadata)
                 if (
                     source.service_id not in (None, identity[2])
@@ -990,6 +1053,9 @@ def _reconcile(
                         for root_service, _, root_namespace, _ in roots
                     )
                 )
+            )
+            covered = covered and _covers_observation(
+                _catalog_at(catalog, scope), prior
             )
         else:
             covered = _covered_path(source, locator, _catalog_at(catalog, scope), roots)
@@ -1153,7 +1219,6 @@ def discover_report(
             and (row.service_type != ServiceType.SHAREPOINT or row.drive_id)
         }
         by_scope = {scan.scope: scan for scan in scans}
-        templates = {source.name: source.location for source in sources}
         for identity, old in prior.items():
             if identity not in existing:
                 scan = by_scope.get(old.scope)
@@ -1161,9 +1226,8 @@ def discover_report(
                     raise ValueError(
                         f"Unknown scope in previous discovery inventory: {old.scope!r}"
                     )
-                relative = old.metadata.get("relativePath")
-                covered = not isinstance(relative, str) or (
-                    match_source_path(templates[old.scope], relative) is not None
+                covered = _covers_observation(
+                    _catalog_at(before, old.scope), old.metadata
                 )
                 result.observations.append(
                     old.model_copy(

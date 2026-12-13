@@ -40,7 +40,7 @@ name. Root descriptors may have a `title` for display.
 | `catalogs`, `resources` | Maps of registered names to catalogs/links or resources |
 | `descriptor` | Link to another **local catalog document**, relative to the containing file |
 | Catalog/resource `path` | Artifact or directory relative to the containing catalog. The root catalog starts at the transfer working root. |
-| `sources`, `targets` | Maps of registered location identifiers. Omitted or null targets inherit, while `{}` opts out. |
+| `sources`, `targets` | Maps of registered location identifiers. In either direction omitted or null mappings inherit, while `{}` opts out. |
 | `meta` | Optional custom metadata object with string keys and nested JSON values |
 | Source `path` | Local provenance or a human-readable path within the provider namespace |
 | Source `uri` | Absolute provider URI or external provenance link |
@@ -333,6 +333,12 @@ conflicting S3 key/ID or an unscoped SharePoint ID) report the physical file and
 source selector. Correct them before rerunning. Root `name` becomes `title`
 when no title was supplied and moves into `meta` otherwise.
 
+For ambiguous nested paths, pass `--input-paths working-root` for a legacy
+graph or `--input-paths parent-relative` to preserve current paths, including
+repeated directory names. Python callers pass `input_paths` to `migrate`.
+The choice applies across links. A versioned v0.4.1 schema identifies
+parent-relative input automatically.
+
 Migration converts working-root-relative paths from 0.3.0 and earlier to paths
 relative to each containing catalog, including linked documents. If a child
 artifact lies outside its catalog directory, move the entry to a common parent
@@ -430,6 +436,20 @@ Discovery binds generated sources by scoped ID and records the observed path and
 URI when available. Reconciliation follows the selected locator. A rename or
 move can refresh a source located by ID, while a replacement refreshes the ID
 for a source located by path. Registered names and local artifact paths are preserved.
+
+A qualified resource key identifies its registration. A catalog declares
+shared routes. A resource may replace inherited routes within the enclosing
+named folders. An empty mapping stops inheritance without removing those
+boundaries. Keep inherited locations on the declaring catalog. A discovered
+provider ID identifies the remote file, and a transfer receipt records the
+outcome for its bytes.
+
+Discovery checks enclosing folders before listing a selected root. A selected
+scan cannot claim another catalog's registered binding. To move a registration
+across collection boundaries, explicitly move the entry and review its local
+path and source binding before rescanning. Within a collection a rename keeps
+the registered key and local path. If a narrower template excludes a previous
+path, the observation is `unknown`, even after a prior write.
 
 Concrete output and reconciliation use the same metadata scan. Concrete output
 requires at least one match per selected scope; reconciliation can report a

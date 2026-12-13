@@ -107,7 +107,7 @@ resources:
     sources: {draft: {path: drafts/report.csv}}
 """)
     out = tmp_path / "migrated"
-    migrate(root, out)
+    migrate(root, out, input_paths="working-root")
     migrated = load(out / root.name, resolve_references=True)
     row = select(migrated, "linked.report")
     assert row.model.path == "2026.csv"
@@ -117,7 +117,7 @@ resources:
     assert load(child).resources["report"].path == "build/survey/2026.csv"
     child.write_text("resources:\n  report: {path: outside.csv}\n")
     with pytest.raises(ValueError, match="outside parent catalog"):
-        migrate(root, tmp_path / "invalid")
+        migrate(root, tmp_path / "invalid", input_paths="working-root")
     assert not (tmp_path / "invalid").exists()
 
 
@@ -182,3 +182,17 @@ resources: {report: {path: 2026.csv}}
         assert selection.model.path_properties == {"year": 2026}
     assert "basePath" not in (out / root.name).read_text()
     assert load(out / child.name).resources["report"].path == "2026.csv"
+
+
+def test_migration_requires_explicit_ambiguous_path_semantics(tmp_path):
+    root = tmp_path / "catalog.yaml"
+    root.write_text("path: docs\nresources: {r: {path: docs/report.csv}}\n")
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="--input-paths"):
+        migrate(root, out, dry_run=True)
+    migrate(root, out, input_paths="parent-relative")
+    assert (
+        select(load(out / root.name), "r").effective_path
+        == select(load(root), "r").effective_path
+        == "docs/docs/report.csv"
+    )

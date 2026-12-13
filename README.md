@@ -198,8 +198,10 @@ types and expose `status_code`, `response_text`, `response_json`, and
 `fileroute pull catalog.yaml --write` downloads artifacts and records verified
 source observations, including SharePoint `serviceId` and `driveId`, plus
 `lastPullDateTime` in UTC after successful acquisition. It preserves source
-bindings and writes only the pulled sources' physical origin files. Plain pull
-and dry runs do not edit descriptors. Descriptor-save failures are reported
+bindings and writes only the pulled sources' physical origin files. Pull protects the root and all linked descriptor files, even outside the selected subtree.
+Publication checks all folder boundaries before combining duplicate destinations
+and rejects conflicting profiles. Discovery requires explicit reassignment for
+moves between bound collections. See [descriptor rules](docs/descriptors.md). Descriptor-save failures are reported
 separately from successful downloads. See [Pull writeback](docs/transfers.md#pull).
 
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.
@@ -213,6 +215,8 @@ child with `path: surveys`, and a resource with `path: schema.json` resolve to
 `build/surveys/schema.json`. A linked catalog inherits the same directory as an
 inline child. Use `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to
 preview conversion of working-root-relative paths from 0.3.0 and earlier.
+For ambiguous nested paths specify `--input-paths working-root` for those
+legacy files or `--input-paths parent-relative` for current files.
 Catalogs also accept `basePath` as an input alias for `path`. If both appear,
 their values must agree. Saving a descriptor writes the canonical `path` field.
 

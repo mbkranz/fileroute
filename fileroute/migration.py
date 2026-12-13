@@ -496,7 +496,11 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
 
 
 def migrate(
-    path: Path | str, output: Path | str, *, dry_run: bool = False
+    path: Path | str,
+    output: Path | str,
+    *,
+    dry_run: bool = False,
+    input_paths: str | None = None,
 ) -> list[dict[str, Any]]:
     """Convert legacy locators, location lists, custom metadata and links atomically.
 
@@ -509,6 +513,8 @@ def migrate(
     import tempfile
     from fileroute.descriptor import _read_document, _yaml, load
 
+    if input_paths not in (None, "working-root", "parent-relative"):
+        raise ValueError("--input-paths must be working-root or parent-relative")
     source = Path(path).resolve()
     destination = Path(output).absolute()
     if destination.exists():
@@ -526,7 +532,9 @@ def migrate(
         if (target, parent, parent_relative) in visited:
             return
         raw = _read_document(target)
-        if re.search(r"/v0\.4\.1(?:/|$)", str(raw.get("$schema", ""))):
+        if parent_relative is None and re.search(
+            r"/v0\.4\.1(?:/|$)", str(raw.get("$schema", ""))
+        ):
             parent_relative = True
         data = _keyed_document(raw, label=str(target))
         try:
@@ -535,7 +543,7 @@ def migrate(
             raise ValueError(f"Invalid migrated descriptor '{target}': {exc}") from exc
         previous = documents.setdefault(target, data)
 
-        def rebase(authored, base):
+        def rebase(authored, base, parent_relative):
             path = authored.get("path")
             if path is None:
                 return base
@@ -544,6 +552,10 @@ def migrate(
             if PureWindowsPath(path).anchor or re.match(_URI_PATTERN, path):
                 return path
             if base:
+                if parent_relative is None:
+                    raise ValueError(
+                        f"{target}: ambiguous nested path {path!r}. Specify --input-paths working-root or parent-relative"
+                    )
                 try:
                     relative = PurePosixPath(path).relative_to(base)
                     if ".." in relative.parts:
@@ -567,9 +579,9 @@ def migrate(
                     _rename_key(authored, "basePath", "path", authored["basePath"])
             directory = None
             if not parent_relative:
-                directory = rebase(authored, base)
+                directory = rebase(authored, base, parent_relative)
                 for value in authored.get("resources", {}).values():
-                    rebase(value, directory)
+                    rebase(value, directory, parent_relative)
             for name, child in current.catalogs.items():
                 if isinstance(child, CatalogLink):
                     linked = local_path(child.descriptor, target.parent)
@@ -589,7 +601,12 @@ def migrate(
             )
         visited.add((target, parent, parent_relative))
 
-    visit(source, (), None, False)
+    visit(
+        source,
+        (),
+        None,
+        None if input_paths is None else input_paths == "parent-relative",
+    )
     from fileroute.descriptor import walk
 
     report = [
