@@ -218,3 +218,31 @@ def test_alias_profiles_cannot_depend_on_order(tmp_path):
 """)
         with pytest.raises(ValueError, match="Conflicting authentication"):
             plan_push(descriptor, root=tmp_path)
+
+
+def test_registered_members_example_matches_both_transfer_plans(tmp_path):
+    from pathlib import Path
+
+    descriptor = (
+        Path(__file__).parents[1] / "examples/use-cases/registered-members.yaml"
+    )
+    reports = tmp_path / "build/reports"
+    for name in ("public/monthly.csv", "internal/notes.txt", "index.csv", "debug.log"):
+        path = reports / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def routes(planner):
+        return {
+            file.resource: file.route.relative
+            for file in planner(descriptor, root=tmp_path, selector="reports")
+        }
+
+    assert routes(plan_pull) == {
+        "reports.monthly": "public/monthly.csv",
+        "reports.notes": "internal/notes.txt",
+    }
+    assert routes(plan_push) == {
+        "reports.monthly": "public/monthly.csv",
+        "reports.index": "index.csv",
+    }

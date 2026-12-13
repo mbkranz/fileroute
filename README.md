@@ -10,13 +10,23 @@ supported targets through the CLI or Python API. Python 3.11+ is required.
 SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
-## Descriptor format in 0.3
+## Catalogs and resources
 
-Catalogs, resources, sources, and targets use maps keyed by registered names.
-Custom properties go in `meta`, an optional object that survives round trips
-and has no effect on transfers. Unknown fields fail validation. Use `path` for
-the catalog directory. Omit targets or set them to null to inherit the nearest
-catalog's targets. Use `targets: {}` to opt out.
+A catalog groups registered files and can declare shared source and target
+folders. Each resource has a local file path relative to its catalog. The
+qualified key identifies the resource, even when its remote file is renamed.
+Use a local `descriptor` link to maintain part of the catalog in another file.
+
+For either direction, omit the mapping or use null to inherit. Set
+`sources: {}` to skip retrieval or `targets: {}` to skip publication.
+An explicit mapping replaces the inherited one within the enclosing named
+folders. Put custom metadata in `meta`. See the
+[worked example](docs/use-cases.md#transfer-only-registered-files).
+
+Ordinary transfers use registered files. To copy a directory tree, explicitly
+select a childless catalog with a path and its own folder route and pass
+`--recursive`. Preview with `--dry-run`. For a template, run
+[`discover`](docs/transfers.md#discover-and-pull) to register matching files first.
 
 Run `fileroute migrate OLD_DESCRIPTOR NEW_DIRECTORY --dry-run` to check an
 older descriptor and its links, then run it without `--dry-run` to write the
@@ -25,7 +35,11 @@ older source locators. See the [migration guide](docs/descriptors.md#migrate-the
 
 ## Get started
 
-The examples use Fileroute 0.3. Push stages each payload before the first upload.
+This page describes the code in this checkout. Run `uv run --frozen fileroute --help`
+here to try the [unreleased changes](docs/release-notes.md#unreleased).
+The package index may have an earlier version.
+
+Push stages each payload before the first upload.
 Use `--run-dir` to keep those exact bytes and their SHA-256 receipts.
 
 For a repeatable project workflow, add Fileroute as a dependency and commit the
@@ -101,7 +115,8 @@ SharePoint path-bearing Office links such as `/:w:/r/sites/...` are parsed like
 direct `/sites/...` URLs, preserving the original link and excluding its query
 string and fragment from the remote path. Opaque sharing links such as
 `/:w:/s/...` are not supported by the offline parser.
-`pull` reports the location it read and never edits the descriptor itself. `diagram` and
+Plain `pull` reports the location it read. Add `--write` to save observations
+for explicit sources. `diagram` and
 dry runs also work without provider access; `--online` and actual transfers
 require credentials. Configure a reusable authentication profile, then select it
 for a transfer or set `authProfile` on individual source/target locations:
@@ -147,7 +162,8 @@ resources:
         uri: https://drive.google.com/file/d/EXISTING_FILE_ID/view
 ```
 
-The two targets receive separate copies. See [Transfers](docs/transfers.md)
+These targets request two copies. If both resolve to the same file,
+Fileroute checks both routes before combining equivalent uploads. See [Transfers](docs/transfers.md)
 for nested folders, shared drives, and ambiguous names.
 
 ## Documentation
@@ -159,7 +175,7 @@ you wrote or discovered.
 See [discovery and pull](docs/transfers.md#discover-and-pull) and the
 [discovery walkthrough](docs/use-cases.md#discover-files-and-pull-a-concrete-catalog).
 
-A source needs only one locator: a scoped `path`, a `uri`, or a provider
+For a source or target, use a scoped `path`, a `uri`, or a provider
 `serviceId`. If you record more than one, `locateBy` selects the authoritative
 locator. `locateBy: serviceId` follows the item. `locateBy: path` follows the item
 currently at the declared path. Lookup uses only the selected locator.
@@ -193,16 +209,20 @@ the server. Network and HTTP failures retain their provider-specific exception
 types and expose `status_code`, `response_text`, `response_json`, and
 `response_headers` for callers that need details.
 
-## Root catalogs and profile schemas
+## Transfer outcomes
 
-`fileroute pull catalog.yaml --write` downloads artifacts and records verified
-source observations, including SharePoint `serviceId` and `driveId`, plus
-`lastPullDateTime` in UTC after successful acquisition. It preserves source
-bindings and writes only the pulled sources' physical origin files. Pull protects the root and all linked descriptor files, even outside the selected subtree.
-Publication checks all folder boundaries before combining duplicate destinations
-and rejects conflicting profiles. Discovery requires explicit reassignment for
-moves between bound collections. See [descriptor rules](docs/descriptors.md). Descriptor-save failures are reported
-separately from successful downloads. See [Pull writeback](docs/transfers.md#pull).
+`pull --write` records observed source metadata and a UTC `lastPullDateTime`
+in the physical descriptor after successful acquisition. Inherited resource
+sources require plain pull. Inspect receipts for completed downloads and
+metadata save errors. A pull cannot overwrite the catalog or a linked descriptor
+with downloaded content. [Pull writeback](docs/transfers.md#pull)
+
+Publication checks folder boundaries before combining equivalent destinations
+and rejects conflicting profiles. Use the [verified handoff operations](docs/transfers.md#verified-sharepoint-handoffs)
+when archives require exact bytes or a historical version. The application
+decides which revisions are approved.
+
+## Root catalogs and profile schemas
 
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.
 Discovery checks an explicit argument, then the activated descriptor, then a root
@@ -314,17 +334,15 @@ bundle under `dist/schemas/` alongside distributions. PyPI receives only
 distributions. Retries reuse the saved release artifact and refuse to replace an
 existing GitHub schema asset with different bytes.
 
-## License
-
-Fileroute's code and generated profile schemas are covered by the MIT license
-in `LICENSE`. Resources referenced by user catalogs retain their own terms.
+## Recurring discovery and verified acquisition
 
 For a recurring source inventory, pass the last complete `DiscoveryInventory`
-to `fileroute.discovery.discover_report(previous=...)`. Each observed resource's
+to `fileroute.discovery.discover_report(path, previous=inventory)`. Each observed resource's
 `pathProperties` reflects its current remote path, including a renamed ancestor.
 Set `matchPathSegments: true` on the catalog source to constrain template depth.
 The report retains the provider ID and distinguishes an incomplete scan from a
-file missing within a complete scope. Persist the inventory separately from pull receipts.
+file missing within a complete scope. Moving between bound collections requires
+explicit reassignment. Persist the inventory separately from pull receipts.
 
 Use `fileroute.acquisition.plan_incremental_pull` with selected observations and
 `VerifiedContent` records. A SharePoint receipt needs the library's `drive_id`
@@ -342,3 +360,8 @@ observation, local file, digest and time after promoting the verified bytes.
 properties. Callers check the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.
+
+## License
+
+Fileroute's code and generated profile schemas are covered by the MIT license
+in `LICENSE`. Resources referenced by user catalogs retain their own terms.

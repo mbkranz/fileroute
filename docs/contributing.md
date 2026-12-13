@@ -31,14 +31,14 @@ Field names draw on [Data Resource](https://datapackage.org/standard/data-resour
 [DCAT](https://www.w3.org/TR/vocab-dcat-3/), and
 [OpenMetadata Drive Service](https://docs.open-metadata.org/latest/main-concepts/metadata-standard/schemas/entity/services/driveservice).
 
-## Keyed descriptor transition (0.2)
+## Descriptor migrations
 
 The keyed format is a breaking change. Use `fileroute migrate INPUT OUTPUT_DIR`
 for the preceding named-list format and `$ref` links; see the
 [descriptor migration guide](descriptors.md#migrate-the-old-format).
 The normal loader has one canonical representation. Legacy interpretation stays
-in the migration module. The release baseline is intentionally `0.2.0.dev0` so
-the existing main-branch release workflow promotes it to `0.2.0`.
+in the migration module. For ambiguous nested paths, specify the original path convention with
+`--input-paths`. Compare effective paths and transfer plans before adoption.
 
 ## Package releases
 
@@ -89,8 +89,9 @@ contacts cloud providers.
 ## Architecture
 
 `models.py` owns the descriptor models and provider enum;
-`descriptor.py` handles local I/O, traversal, references, and offline
-resolution. `diagram.py` and `diagram_reports.py` project that metadata
+`descriptor.py` handles local I/O, traversal, references and named collection
+membership. `resolution.py` interprets the selected locator.
+`discovery.py` scans metadata and reconciles registrations. `diagram.py` and `diagram_reports.py` project that metadata
 into a provider-neutral graph and SVG/HTML/Markdown outputs. `transfer.py`
 plans and executes pull/push; `migration.py` performs explicit legacy
 conversion. `item.py` models live provider-backed hierarchies, while

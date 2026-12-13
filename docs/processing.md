@@ -30,7 +30,7 @@ resources:
         uri: https://tenant.sharepoint.com/sites/review/Docs/report.docx
     targets:
       revised_report:
-        path: https://tenant.sharepoint.com/sites/review/Docs/revised.docx
+        uri: https://tenant.sharepoint.com/sites/review/Docs/revised.docx
 ```
 
 ```bash
@@ -197,9 +197,15 @@ the decision to publish. The DOCX/Markdown review needs only one resource entry.
 For an editable review, retain the Markdown together with its referenced asset
 directory, not just the `.md` file.
 
-Transfer paths use the working root, independently of descriptor locations.
-Discovery inventories
-source files without producing derived artifacts or changing targets. Provider
+Local paths compose through parent catalogs from the working root. A catalog
+with `path: review`, a folder route with `format: docx` and a resource
+`path: drafts/report.md` pairs local `review/drafts/report.md` with remote
+`drafts/report.docx`. Ordinary push leaves unregistered review assets local.
+Avoid recursive publication of the review directory because it includes
+original documents and supporting files.
+
+Discovery inventories source files without producing derived artifacts or
+changing targets. Provider
 native exports, such as Google documents exported as DOCX, remain acquisition
 behavior; a `format` label never converts bytes.
 

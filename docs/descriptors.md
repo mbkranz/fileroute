@@ -75,13 +75,14 @@ including across its resource and catalog maps. Names reused under different
 parents are addressed by a qualified name such as `documentation.guide`.
 A bare name works when unique. Links cannot mix `descriptor` with inline fields.
 Source and target identifiers are unique within their respective maps,
-case-insensitively. Use the authored spelling in structural selectors. Location
-identifiers have no effect on the provider, locator, or transfer order.
+case-insensitively. Use the authored spelling in structural selectors. The location key
+identifies a named route. Reuse its exact spelling when overriding a route
+inside a collection. It does not select a provider or credentials.
 
 YAML comments, styles, and mapping order are preserved where practical.
 Custom tags such as `!include` are rejected. `profile` is a label, not a
-network-fetched schema. Use `fileroute migrate` to convert older descriptors
-with `$schema` to `profile`. The format uses Data Package and
+network-fetched schema. `$schema` independently associates an editor schema.
+Migration preserves existing editor associations. The format uses Data Package and
 OpenMetadata vocabulary but is not an implementation of their full schemas.
 
 ## Discover and select
@@ -110,7 +111,9 @@ and `locations` arrays and adds registered names, kinds, and source addresses.
 A catalog can involve several services, so it has no single provider identity.
 `pull` and `push` also accept `--select` for one resource or catalog. A catalog
 includes its descendants, including linked catalogs; locations cannot be
-transferred individually. Push retains ancestor targets and path anchors.
+transferred individually. Both directions retain ancestor routes and path anchors.
+If the same name identifies a top-level catalog and a nested entry, select
+the top-level catalog by its JSON Pointer, for example `/catalogs/reports`.
 
 Exact JSONPath and JSON Pointer addresses remain available:
 
@@ -120,7 +123,7 @@ fileroute update --select '$.catalogs.documentation.targets.published_guides' --
 fileroute list --select '/catalogs/documentation/resources/guide'
 ```
 
-Edit inherited targets on their declaring catalog. The leading `$` is optional.
+Edit inherited routes on their declaring catalog. The leading `$` is optional.
 Quoted keys such as `$['resources']['monthly-report']` work. CLI selectors
 address whole locations by key. For example,
 `$.catalogs.documentation.resources.guide.sources.quarto_draft` selects the
@@ -138,8 +141,9 @@ Named fields become `pathProperties`. For example,
 `{survey_id}/definition_v{revision:d}.json` captures an integer revision.
 
 Discovery catalogs are input-only. Set `targets: {}` to clear inherited targets.
-Use `--select` to scope discovery to a catalog and its descendants. Each
-selected root with a template must yield a match. Duplicate local paths or
+Use `--select` to scope discovery to a catalog and its descendants. When exporting with
+`--output`, each selected root must yield a match. A complete reconciliation
+can return zero matches without deleting registered resources. Duplicate local paths or
 catalog names stop discovery before it saves a catalog.
 
 Supported source URIs infer the provider. Scoped paths require `serviceType` and its
@@ -172,9 +176,11 @@ file explicitly to edit inside it.
 `resolve FILE --write` edits only FILE and preserves child links.
 `resolve FILE --select NAME --write` edits only the selected entry's **origin
 file**, identified in the JSON response. A selected catalog writes its authored
-subtree while preserving deeper links. `effectiveTargets` reports the effective
-mapping with its location identifiers. Write-back leaves inherited targets on
-their declaring catalog.
+subtree while preserving deeper links. For a resource, `sourceCounterparts` and
+`targetCounterparts` report each declaring catalog or resource (`declaredAt`),
+the derived child path (`relativePath`) and whether provider verification is
+needed. `effectiveTargets` retains the target mapping. Writeback leaves
+inherited routes on their declaring catalog.
 
 ## Location resolution
 
@@ -197,7 +203,7 @@ they cannot be pulled. Resolution never searches all sites or drives to guess
 which location you meant.
 
 Locations may select different identities, including two accounts of the same
-provider, by setting `authProfile`. Inherited targets retain their profile.
+provider, by setting `authProfile`. Inherited routes retain their profile.
 Profile names are case-sensitive, contain 1–64 ASCII letters, digits, `.`, `_` or `-`,
 and start with a letter or digit. The catalog's top-level `profile` field remains
 the metadata profile label; it does not select credentials.
@@ -224,7 +230,7 @@ to exist locally and match the location's provider. See
 ```bash
 fileroute resolve config/fileroute.yaml
 fileroute resolve config/fileroute.yaml --online --write
-fileroute resolve config/fileroute.yaml --select documentation.guide --online
+fileroute resolve config/fileroute.yaml --select report --online
 ```
 
 `--online` uses configured credentials to verify remote metadata; it never transfers
@@ -295,8 +301,8 @@ Use explicit migration for source and target lists, custom properties outside
 implicit lookup order, the retired `binding.by` selector, or `$ref` links.
 
 ```bash
-fileroute migrate config/fileroute.yaml migrated/ --dry-run
-fileroute migrate config/fileroute.yaml migrated/
+fileroute migrate config/fileroute.yaml migrated/ --input-paths working-root --dry-run
+fileroute migrate config/fileroute.yaml migrated/ --input-paths working-root
 fileroute list migrated/fileroute.yaml
 ```
 
@@ -333,7 +339,7 @@ conflicting S3 key/ID or an unscoped SharePoint ID) report the physical file and
 source selector. Correct them before rerunning. Root `name` becomes `title`
 when no title was supplied and moves into `meta` otherwise.
 
-For ambiguous nested paths, pass `--input-paths working-root` for a legacy
+The example assumes a working-root-relative input. For ambiguous nested paths, pass `--input-paths working-root` for a legacy
 graph or `--input-paths parent-relative` to preserve current paths, including
 repeated directory names. Python callers pass `input_paths` to `migrate`.
 The choice applies across links. A versioned v0.4.1 schema identifies
@@ -360,7 +366,7 @@ catalog = Catalog(resources={
         path="docs/guide.docx",
         sources={"quarto_draft": Location(path="docs/guide.qmd")},
         targets={"mirrored_guide_on_spo": Location(
-            path="https://contoso.sharepoint.com/sites/dev/Docs/guide.docx",
+            uri="https://contoso.sharepoint.com/sites/dev/Docs/guide.docx",
             serviceType="SharePoint",
         )},
     ),
@@ -373,8 +379,8 @@ print(selection.as_dict())
 ```
 
 Python attributes use snake_case; descriptor location fields use camelCase.
-For a source URL, change `Location(path=...)` to `Location(uri=...)`. Keep
-`path` for local provenance, scoped remote paths, and all targets. Replace source
+For a source or target URL, use `Location(uri=...)`. Keep
+`path` for local provenance and scoped remote paths. Replace source
 `remote_path` with `path`. Set `locate_by="path"` on `Location` to select
 the scoped path when retaining multiple locators.
 `location.service_type` is the authoritative enum after resolution. See the

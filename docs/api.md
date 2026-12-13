@@ -371,6 +371,82 @@ Auto-generated from source signatures and docstrings.
   - `def as_dict(self) -> dict`
 
 
+## `fileroute.resolution`
+
+### Functions
+
+- `def resolve_path_properties(catalog: Catalog) -> None`
+  - Derive resource metadata in place without I/O or changing authored paths.
+- `def parse_location(location: Location, *, required: bool = False) -> Location`
+  - Parse a target address without constructing clients or authenticating.
+- `def target_address(target: Location) -> Location`
+  - Resolve only the authored binding into a private provider execution address.
+- `def resolve_online(location: Location, client: BaseClient) -> Location`
+  - Verify a target's metadata without transfer side effects.
+- `def lookup_item(client: BaseClient, location: Location) -> ServiceItem`
+  - Read the item using the selected source locator.
+- `def relative_path(path: str) -> str`
+  - Normalize a remote path without changing the authored locator.
+
+### Classes
+
+#### `ResolvedLocation`
+- Fields:
+  - `service_type: ServiceType`
+  - `remote_path: str | None`
+  - `service_id: str | None`
+  - `entity_type: str | None`
+  - `context: dict[str, str]`
+  - `uri: str | None`
+- Methods:
+  - `def from_location(cls, location: Location) -> 'ResolvedLocation'`
+  - `def apply(self, location: Location) -> None`
+    - Merge known fields, rejecting contradictory authored metadata.
+
+
+## `fileroute.migration`
+
+### Functions
+
+- `def migrate(path: Path | str, output: Path | str, *, dry_run: bool = False, input_paths: str | None = None) -> list[dict[str, Any]]`
+  - Convert legacy locators, location lists, custom metadata and links atomically.
+
+
+## `fileroute.exceptions`
+
+### Classes
+
+#### `AmbiguousPathError`
+- Raised when a path segment matches more than one remote item.
+
+#### `GoogleApiError`
+- Base exception for Google API failures.
+
+#### `GoogleAuthError`
+- Raised when Google credentials cannot be acquired or refreshed.
+
+#### `GoogleDriveError`
+- Raised when a Google Drive request fails.
+
+#### `GoogleRefreshError`
+- Raised when Google credentials cannot be refreshed.
+
+#### `GraphApiDriveError`
+
+#### `GraphApiError`
+- Base exception for Microsoft Graph failures.
+
+#### `GraphApiSiteError`
+
+#### `GraphAuthError`
+
+#### `RemoteApiError`
+- Shared HTTP metadata for provider-specific exceptions.
+
+#### `SharepointWriteUnconfirmed`
+- A possibly applied write could not be verified at the exact destination.
+
+
 ## `fileroute.diagram`
 
 ### Functions
