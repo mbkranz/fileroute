@@ -7,6 +7,6 @@ resources:
         uri: https://contoso.sharepoint.com/sites/data/Shared%20Documents/monthly-report.csv
     targets:
       published_copy:
-        path: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/reports/Shared%20Documents/monthly-report.csv
       retention_copy:
-        path: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv
+        uri: https://contoso.sharepoint.com/sites/archive/Shared%20Documents/monthly-report.csv

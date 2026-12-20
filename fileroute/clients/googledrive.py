@@ -23,7 +23,7 @@ from fileroute.exceptions import GoogleApiError, GoogleDriveError
 from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
 import pydantic
-from pydantic import BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from typing import Annotated
 
 
@@ -975,6 +975,9 @@ class GoogleDriveClient(GoogleBaseClient):
         return self.get_from_path(location.drive, path)
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
+        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+            from fileroute.resolution import target_address
+            location = target_address(location)
         item = self.get_from_location(location)
         context = {
             key: value
@@ -1076,9 +1079,6 @@ class GoogleDriveClient(GoogleBaseClient):
         raise ValueError(f"Could not extract Google Drive ID from URL: {url}")
 
 
-__all__ = ["GoogleBaseClient", "GoogleDriveClient", "GDriveItem"]
-
-
 class _UnverifiedLineage(ValueError):
     """Folder metadata cannot prove a path relative to the requested root."""
 
@@ -1162,44 +1162,45 @@ class GDriveItem(ServiceItem):
         self.kind = kind
         self._client = client
         self._path = path
-        self._id = id
-        self._name = name
-        self._source_url = source_url
-        self._parent_id = parent_id
-        self._mime_type = mime_type
         self._container_id = container_id
         self._drive_id = drive_id
-        self._trashed = trashed
-        self._observed_metadata = {
-            key: value
-            for key, value in {
-                "appProperties": appProperties or None,
-                "version": version,
-                "modifiedTime": modifiedTime,
-                "md5Checksum": md5Checksum,
-                "sha256Checksum": sha256Checksum,
-            }.items()
-            if value is not None
-        }
+        self._file = GDriveApiFile(
+            id=id,
+            name=name,
+            mimeType=mime_type,
+            webViewLink=source_url,
+            parents=[parent_id] if parent_id else [],
+            trashed=trashed,
+            version=version,
+            modifiedTime=modifiedTime,
+            md5Checksum=md5Checksum,
+            sha256Checksum=sha256Checksum,
+            appProperties=appProperties or {},
+        )
 
     @property
     def observed_metadata(self) -> dict[str, Any]:
-        """Return optional files metadata from Drive, without downloading bytes.
-
-        Drive's version can change for metadata edits, and checksums are absent
-        for some file types. See the Drive v3 files resource reference.
-        """
+        """Return listed Drive facts, omitting unavailable optional fields."""
         return {
             "name": self.name,
             "mimeType": self.mime_type,
-            "parents": [self.parent_id] if self.parent_id else [],
-            **self._observed_metadata,
+            "parents": list(self._file.parents),
+            **self._file.model_dump(
+                include={
+                    "version",
+                    "modifiedTime",
+                    "md5Checksum",
+                    "sha256Checksum",
+                    "appProperties",
+                },
+                exclude_defaults=True,
+            ),
         }
 
     @property
     def version(self) -> str | None:
         """Last observed provider version; never a downloaded-content checksum."""
-        return self._observed_metadata.get("version")
+        return self._file.version
 
     @classmethod
     def _from_api_response(
@@ -1211,34 +1212,28 @@ class GDriveItem(ServiceItem):
         container_id: str | None = None,
         drive_id: str | None = None,
     ) -> "GDriveItem":
-        api_metadata_dict = api_metadata.model_dump()
+        kind = api_metadata.kind
         if isinstance(api_metadata, GDriveApiDrive):
-            api_metadata_dict["parent_id"] = None
-            api_metadata_dict["mime_type"] = FOLDER_MIME
-            api_metadata_dict["source_url"] = None
-        else:
-            parents = api_metadata_dict.pop("parents")
-            if len(parents) > 1:
-                raise ValueError(
-                    "GDriveItem model only supports single parent; found multiple"
-                )
-            api_metadata_dict["parent_id"] = parents[0] if parents else None
-            api_metadata_dict["source_url"] = api_metadata_dict.pop("webViewLink")
-            api_metadata_dict["mime_type"] = api_metadata_dict.pop("mimeType")
-            api_drive_id = api_metadata_dict.pop("driveId", None)
-            if drive_id and api_drive_id and drive_id != api_drive_id:
-                raise ValueError(
-                    f"Conflicting Google Drive IDs: {drive_id!r} and {api_drive_id!r}"
-                )
-            drive_id = api_drive_id or drive_id
-
-        return cls(
+            api_metadata = GDriveApiFile(
+                id=api_metadata.id, name=api_metadata.name, mimeType=FOLDER_MIME
+            )
+        if len(api_metadata.parents) > 1:
+            raise ValueError(
+                "GDriveItem model only supports single parent; found multiple"
+            )
+        if drive_id and api_metadata.driveId and drive_id != api_metadata.driveId:
+            raise ValueError(
+                f"Conflicting Google Drive IDs: {drive_id!r} and {api_metadata.driveId!r}"
+            )
+        item = cls(
             client=client,
-            path=path if path is not None else str(api_metadata.name or ""),
+            kind=kind,
+            path=path if path is not None else api_metadata.name or "",
             container_id=container_id,
-            drive_id=drive_id,
-            **api_metadata_dict,
+            drive_id=api_metadata.driveId or drive_id,
         )
+        item._file = api_metadata.model_copy(deep=True)
+        return item
 
     @property
     def client(self) -> "GoogleDriveClient":
@@ -1247,12 +1242,12 @@ class GDriveItem(ServiceItem):
         return self._client
 
     @property
-    def parent_id(self) -> Optional[str]:
-        return self._parent_id
+    def _parent_id(self) -> str | None:
+        return self._file.parents[0] if self._file.parents else None
 
     @property
-    def mime_type(self) -> Optional[str]:
-        return self._mime_type
+    def mime_type(self) -> str | None:
+        return self._file.mimeType
 
     @property
     def children(self) -> list["ServiceItem"]:
@@ -1335,13 +1330,13 @@ class GDriveItem(ServiceItem):
 
     @property
     def id(self) -> str:
-        if self._id is None:
+        if self._file.id is None:
             raise ValueError("Cannot access ID of an item that has no ID")
-        return self._id
+        return self._file.id
 
     @property
     def name(self) -> str:
-        return self._name or "Untitled"
+        return self._file.name or "Untitled"
 
     @property
     def path(self) -> str:
@@ -1349,7 +1344,7 @@ class GDriveItem(ServiceItem):
 
     @property
     def source_url(self) -> str:
-        return self._source_url or ""
+        return self._file.webViewLink or ""
 
     def source_metadata(self, source: Location | None = None) -> ResolvedLocation:
         context = {"drive_id": self._drive_id} if self._drive_id else {}
@@ -1361,15 +1356,8 @@ class GDriveItem(ServiceItem):
         elif source is not None and (root_id or self._drive_id):
             root_id = root_id or self._drive_id
             assert root_id is not None
-            metadata = GDriveApiFile(
-                id=self.id,
-                name=self._name,
-                mimeType=self.mime_type,
-                parents=[self._parent_id] if self._parent_id else [],
-                trashed=self._trashed,
-            )
             try:
-                path, _ = _path_below(metadata, root_id, self.client.get_file)
+                path, _ = _path_below(self._file, root_id, self.client.get_file)
             except (FileNotFoundError, _UnverifiedLineage):
                 pass
             except GoogleDriveError as exc:
@@ -1408,7 +1396,7 @@ class GDriveItem(ServiceItem):
 
     @property
     def is_directory(self) -> bool:
-        return self._mime_type == FOLDER_MIME
+        return self.mime_type == FOLDER_MIME
 
     @property
     def service_type(self) -> ServiceType:
@@ -1421,21 +1409,14 @@ class GDriveItem(ServiceItem):
         refreshed = self.client.get_file(
             self.id, fields=",".join(GDriveApiFile.model_fields)
         )
+        if refreshed.id != self.id or len(refreshed.parents) > 1:
+            raise ValueError("Invalid Drive identity or parents on refresh")
         old_name = self.name
         old_path = Path(self.path)
         self._invalidate_traversal()
-        self._name = refreshed.name
+        self._file = refreshed.model_copy(deep=True)
         if self.path and old_path.name == old_name:
             self._path = str(old_path.with_name(self.name)).replace("\\", "/")
-        self._mime_type = refreshed.mimeType
-        self._trashed = refreshed.trashed
-        self._source_url = refreshed.webViewLink
-        self._parent_id = refreshed.parents[0] if refreshed.parents else None
-        self._observed_metadata = {
-            key: value
-            for key in ("version", "modifiedTime", "md5Checksum", "sha256Checksum")
-            if (value := getattr(refreshed, key)) is not None
-        }
         return self
 
     def export(
@@ -1488,12 +1469,12 @@ class GDriveItem(ServiceItem):
         # Update the parent reference in the API
         params = {"addParents": new_parent_id}
 
-        if self._parent_id:
-            params["removeParents"] = self._parent_id
+        if self.parent_id:
+            params["removeParents"] = self.parent_id
 
         self.client.update_file(self.id, params=params)
         self._invalidate_traversal()
-        self._parent_id = new_parent_id
+        self._file.parents = [new_parent_id]
         if new_parent is not None:
             self._path = f"{new_parent.path.rstrip('/')}/{self.name}".strip("/")
         return self
@@ -1510,3 +1491,174 @@ class GDriveItem(ServiceItem):
             json={"content": body},
         )
         return self
+
+
+class SourceObservation(BaseModel):
+    """Exact item facts. relative_path is populated only with verified root ancestry."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    id: str = Field(min_length=1)
+    url: str
+    mime_type: str
+    name: str
+    parent_ids: tuple[str, ...]
+    version: str | None
+    trashed: bool
+    properties: dict[str, str]
+    root_id: str | None = None
+    relative_path: str | None = None
+    checksum: str | None = None
+
+    def same_revision(self, other: SourceObservation) -> bool:
+        """Compare provider identity, content and location facts independent of presentation URLs."""
+        return self.model_dump(exclude={"url"}) == other.model_dump(exclude={"url"})
+
+    @classmethod
+    def _from_file(
+        cls,
+        item: GDriveApiFile,
+        *,
+        root_id: str | None,
+        relative_path: str | None,
+        trashed: bool,
+    ) -> SourceObservation:
+        return cls(
+            id=item.id,
+            url=item.webViewLink or f"https://drive.google.com/file/d/{item.id}/view",
+            mime_type=item.mimeType,
+            name=item.name or "",
+            parent_ids=tuple(item.parents),
+            version=item.version,
+            trashed=trashed,
+            properties=item.appProperties,
+            checksum=item.sha256Checksum,
+            root_id=root_id,
+            relative_path=relative_path,
+        )
+
+
+def observe_drive(
+    client: GoogleDriveClient, file_id: str, *, root_id: str | None = None
+) -> SourceObservation:
+    """Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous."""
+    return _observe_file(client, file_id, client.get_file(file_id), root_id)
+
+
+def _observe_file(
+    client: GoogleDriveClient, file_id: str, item: GDriveApiFile, root_id: str | None
+) -> SourceObservation:
+    if item.id != file_id or not item.mimeType or item.trashed is None:
+        raise ValueError(f"Incomplete Drive metadata for {file_id}")
+    relative, trashed = (
+        _path_below(item, root_id, client.get_file) if root_id else (None, item.trashed)
+    )
+    return SourceObservation._from_file(
+        item, root_id=root_id, relative_path=relative, trashed=trashed
+    )
+
+
+class DriveEffectUnconfirmed(RuntimeError):
+    """The provider could not confirm the requested effect by exact identity."""
+
+
+def ensure_reserved_binary(
+    client: GoogleDriveClient,
+    file_id: str,
+    *,
+    parent: str,
+    name: str,
+    source: Path,
+    mime_type: str,
+    properties: dict[str, str],
+) -> SourceObservation:
+    """Create at most one binary object, verifying ownership after a conflict or lost response."""
+    if mime_type.startswith("application/vnd.google-apps."):
+        raise ValueError("Reserved ID creation requires a binary MIME type")
+    try:
+        file = observe_drive(client, file_id)
+    except GoogleDriveError as exc:
+        if exc.status_code != 404:
+            raise
+        try:
+            client.create_file(
+                name,
+                parent,
+                source,
+                mime_type=mime_type,
+                metadata={"id": file_id, "appProperties": properties},
+            )
+        except GoogleDriveError as write_error:
+            if (
+                write_error.status_code not in (None, 409, 408, 429)
+                and write_error.status_code < 500
+            ):
+                raise
+        try:
+            file = observe_drive(client, file_id)
+        except (GoogleDriveError, ValueError) as read_error:
+            raise DriveEffectUnconfirmed(
+                "Could not verify the reserved Drive file"
+            ) from read_error
+    if file.trashed or file.mime_type != mime_type or file.properties != properties:
+        raise ValueError("Reserved Drive file differs from its expected binding")
+    return file
+
+
+class MoveResult(BaseModel):
+    outcome: Literal["completed", "stale", "unsupported", "unconfirmed"]
+
+
+def checked_move(
+    client: GoogleDriveClient,
+    expected: SourceObservation,
+    destination: str,
+    *,
+    conditional_supported: bool = False,
+) -> MoveResult:
+    """Move only with operator-verified conditional support, then read back the exact ID."""
+    if not conditional_supported:
+        return MoveResult(outcome="unsupported")
+    current, etag = client.get_file_with_etag(expected.id)
+    if not etag:
+        return MoveResult(outcome="unsupported")
+    if (
+        not expected.version
+        or expected.trashed
+        or (expected.root_id and not expected.relative_path)
+        or current.id != expected.id
+        or current.version != expected.version
+        or len(expected.parent_ids) != 1
+        or not expected.same_revision(
+            _observe_file(client, expected.id, current, expected.root_id)
+        )
+    ):
+        return MoveResult(outcome="stale")
+    try:
+        client.move_if_match(expected.id, expected.parent_ids[0], destination, etag)
+    except GoogleDriveError as exc:
+        if exc.status_code == 412:
+            return MoveResult(outcome="stale")
+    try:
+        actual = observe_drive(client, expected.id, root_id=expected.root_id)
+    except (GoogleDriveError, ValueError):
+        return MoveResult(outcome="unconfirmed")
+    return MoveResult(
+        outcome="completed"
+        if actual.parent_ids == (destination,)
+        and not actual.trashed
+        and (not expected.root_id or actual.relative_path)
+        else "unconfirmed"
+    )
+
+
+__all__ = [
+    "GoogleBaseClient",
+    "GoogleDriveClient",
+    "GDriveItem",
+    "SourceObservation",
+    "DriveEffectUnconfirmed",
+    "MoveResult",
+    "observe_drive",
+    "ensure_reserved_binary",
+    "checked_move",
+]

@@ -7,11 +7,21 @@ to supported targets.
 
 Pull from SharePoint, Google Drive, or S3. Push to SharePoint, Google Drive,
 or [explicit S3 object keys](transfers.md#s3-publication).
-Fileroute does not render source documents or stream between providers.
+Fileroute supports a [DOCX and Markdown review workflow](processing.md).
+Build other derived files in your application before publication.
+
+| Your task | Start here |
+| --- | --- |
+| Author a catalog or inspect a linked resource | [Paths and selectors](descriptors.md#discover-and-select) |
+| Preview a release without uploading extra files | [Registered transfers](use-cases.md#transfer-only-registered-files) |
+| Collect selected document revisions | [Discovery and filtering](use-cases.md#select-documents-for-review) |
+| Archive approved bytes or retry an interrupted handoff | [Verified handoffs](transfers.md#verified-sharepoint-handoffs) |
+| Upgrade automation or editor schemas | [Release notes](release-notes.md#unreleased) |
 
 ## Start with a descriptor
 
-Install it in a project with `uv add fileroute`, or run the CLI without adding
+For unreleased features use `uv run --frozen fileroute` in the matching checkout.
+For a published version, install it in a project with `uv add fileroute`, or run the CLI without adding
 a dependency using `uvx fileroute`. The project installation is appropriate
 when Python code also imports Fileroute or automation must use a locked version.
 

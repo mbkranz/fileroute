@@ -75,40 +75,17 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
-  - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
 - `def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation`
   - Read a positive Drive listing observation without another API call.
 - `def acquire_verified(client: GoogleDriveClient, expected: SourceObservation, destination: Path, *, export_mime: str | None = None) -> VerifiedReceipt`
   - Stage raw media or explicit native export and promote only after a second stable observation.
 - `def plan_incremental_pull(observations: list[DiscoveryObservation], *, verified: tuple[VerifiedContent, ...] = (), export_mime: str | None = None) -> list[PullDecision]`
   - Plan selected observations. Callers supply receipts only after verifying their raw artifact or durable pointer.
-- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
-  - Create at most one binary object, verifying ownership after a conflict or lost response.
-- `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
-  - Move only with operator-verified conditional support, then read back the exact ID.
 
 ### Classes
 
-#### `SourceObservation`
-- Exact item facts. relative_path is populated only with verified root ancestry.
-- Fields:
-  - `id: str`
-  - `url: str`
-  - `mime_type: str`
-  - `name: str`
-  - `parent_ids: tuple[str, ...]`
-  - `version: str | None`
-  - `trashed: bool`
-  - `properties: dict[str, str]`
-  - `root_id: str | None`
-  - `relative_path: str | None`
-  - `checksum: str | None`
-- Methods:
-  - `def same_revision(self, other: SourceObservation) -> bool`
-    - Compare provider identity, content and location facts independent of presentation URLs.
-
 #### `VerifiedReceipt`
+- A completed Drive acquisition, its exact local output and verification time.
 - Fields:
   - `source: SourceObservation`
   - `raw: Path`
@@ -121,6 +98,7 @@ Auto-generated from source signatures and docstrings.
 - Fields:
   - `service_type: ServiceType`
   - `service_id: str`
+  - `drive_id: str | None`
   - `version: str`
   - `mime_type: str`
   - `export_mime: str | None`
@@ -131,13 +109,6 @@ Auto-generated from source signatures and docstrings.
 - Fields:
   - `observation: DiscoveryObservation`
   - `action: Literal['acquire', 'reuse', 'unavailable']`
-
-#### `DriveEffectUnconfirmed`
-- The provider could not confirm the requested effect by exact identity.
-
-#### `MoveResult`
-- Fields:
-  - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
 
 
 ## `fileroute.discovery`
@@ -254,9 +225,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PullEntry, ...]`
+- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
   - Plan remote sources to local paths, offline.
-- `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None) -> tuple[PushEntry, ...]`
+- `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
 - `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, write: bool = False) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
@@ -278,6 +249,7 @@ Auto-generated from source signatures and docstrings.
   - `origin_descriptor: Path | None`
   - `source_pointer: str | None`
   - `reference_chain: tuple[Path, ...]`
+  - `route: Counterpart | None`
 
 #### `PullReceipt`
 - Observed input and output of one pull; absent metadata stays unknown.
@@ -313,6 +285,7 @@ Auto-generated from source signatures and docstrings.
   - `root: Path | None`
   - `resource: str | None`
   - `conversion: DocumentConversion | None`
+  - `route: Counterpart | None`
 - Methods:
   - `def destination(self) -> str`
 
@@ -342,6 +315,8 @@ Auto-generated from source signatures and docstrings.
   - Atomically save canonical metadata, including authored defaults/extensions.
 - `def walk(catalog: Catalog, *, include_self: bool = False) -> Iterator[EntityPath]`
   - Walk keyed metadata without I/O, retaining origins from load().
+- `def counterparts(catalog: Catalog, row: EntityPath, direction: Literal['pull', 'push']) -> dict[str, Counterpart]`
+  - Resolve named membership for one row, retaining enclosing scopes across opt-outs.
 - `def find(catalog: Catalog, name: str, *, kind: type[Catalog] | type[Resource] | type[Location] | None = None) -> Catalog | Resource | CatalogLink | Location`
   - Find one registered name, JSON Pointer, or exact JSONPath (optional $).
 - `def resolve(catalog: Catalog, *, direction: Literal['pull', 'push'] | None = None, online: bool = False, profile: str | None = None) -> Catalog`
@@ -354,6 +329,16 @@ Auto-generated from source signatures and docstrings.
   - Resolve a local artifact inside root; never accept URLs or escapes.
 
 ### Classes
+
+#### `Counterpart`
+- A selected location, its declaring catalog and any child-relative address.
+- Fields:
+  - `location: Location`
+  - `owner: str`
+  - `relative: str | None`
+  - `boundaries: tuple[Location, ...]`
+- Methods:
+  - `def as_dict(self) -> dict`
 
 #### `EntityPath`
 - Registered identity and editable physical origin of an expanded entry.
@@ -378,10 +363,88 @@ Auto-generated from source signatures and docstrings.
   - `origin_pointer: str`
   - `effective_targets: dict[str, Location]`
   - `requested_selector: str`
+  - `sources: dict[str, Counterpart]`
+  - `targets: dict[str, Counterpart]`
 - Methods:
   - `def effective_path(self) -> str | None`
     - Composed artifact path, including the selected entry's catalog ancestors.
   - `def as_dict(self) -> dict`
+
+
+## `fileroute.resolution`
+
+### Functions
+
+- `def resolve_path_properties(catalog: Catalog) -> None`
+  - Derive resource metadata in place without I/O or changing authored paths.
+- `def parse_location(location: Location, *, required: bool = False) -> Location`
+  - Parse a target address without constructing clients or authenticating.
+- `def target_address(target: Location) -> Location`
+  - Resolve only the authored binding into a private provider execution address.
+- `def resolve_online(location: Location, client: BaseClient) -> Location`
+  - Verify a target's metadata without transfer side effects.
+- `def lookup_item(client: BaseClient, location: Location) -> ServiceItem`
+  - Read the item using the selected source locator.
+- `def relative_path(path: str) -> str`
+  - Normalize a remote path without changing the authored locator.
+
+### Classes
+
+#### `ResolvedLocation`
+- Fields:
+  - `service_type: ServiceType`
+  - `remote_path: str | None`
+  - `service_id: str | None`
+  - `entity_type: str | None`
+  - `context: dict[str, str]`
+  - `uri: str | None`
+- Methods:
+  - `def from_location(cls, location: Location) -> 'ResolvedLocation'`
+  - `def apply(self, location: Location) -> None`
+    - Merge known fields, rejecting contradictory authored metadata.
+
+
+## `fileroute.migration`
+
+### Functions
+
+- `def migrate(path: Path | str, output: Path | str, *, dry_run: bool = False, input_paths: str | None = None) -> list[dict[str, Any]]`
+  - Convert legacy locators, location lists, custom metadata and links atomically.
+
+
+## `fileroute.exceptions`
+
+### Classes
+
+#### `AmbiguousPathError`
+- Raised when a path segment matches more than one remote item.
+
+#### `GoogleApiError`
+- Base exception for Google API failures.
+
+#### `GoogleAuthError`
+- Raised when Google credentials cannot be acquired or refreshed.
+
+#### `GoogleDriveError`
+- Raised when a Google Drive request fails.
+
+#### `GoogleRefreshError`
+- Raised when Google credentials cannot be refreshed.
+
+#### `GraphApiDriveError`
+
+#### `GraphApiError`
+- Base exception for Microsoft Graph failures.
+
+#### `GraphApiSiteError`
+
+#### `GraphAuthError`
+
+#### `RemoteApiError`
+- Shared HTTP metadata for provider-specific exceptions.
+
+#### `SharepointWriteUnconfirmed`
+- A possibly applied write could not be verified at the exact destination.
 
 
 ## `fileroute.diagram`
@@ -594,6 +657,15 @@ Auto-generated from source signatures and docstrings.
 
 ## `fileroute.clients.googledrive`
 
+### Functions
+
+- `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
+  - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
+- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
+  - Create at most one binary object, verifying ownership after a conflict or lost response.
+- `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
+  - Move only with operator-verified conditional support, then read back the exact ID.
+
 ### Classes
 
 #### `GoogleBaseClient`
@@ -654,12 +726,11 @@ Auto-generated from source signatures and docstrings.
 - A Google Drive file or folder item backed by the Drive REST API.
 - Methods:
   - `def observed_metadata(self) -> dict[str, Any]`
-    - Return optional files metadata from Drive, without downloading bytes.
+    - Return listed Drive facts, omitting unavailable optional fields.
   - `def version(self) -> str | None`
     - Last observed provider version; never a downloaded-content checksum.
   - `def client(self) -> 'GoogleDriveClient'`
-  - `def parent_id(self) -> Optional[str]`
-  - `def mime_type(self) -> Optional[str]`
+  - `def mime_type(self) -> str | None`
   - `def children(self) -> list['ServiceItem']`
     - Direct children of this directory; empty list for files.
   - `def id(self) -> str`
@@ -679,6 +750,31 @@ Auto-generated from source signatures and docstrings.
     - Move this item to a new parent directory.
   - `def add_comment(self, body: str) -> 'ServiceItem'`
     - Post a comment on this file via the Drive v3 comments API.
+
+#### `SourceObservation`
+- Exact item facts. relative_path is populated only with verified root ancestry.
+- Fields:
+  - `id: str`
+  - `url: str`
+  - `mime_type: str`
+  - `name: str`
+  - `parent_ids: tuple[str, ...]`
+  - `version: str | None`
+  - `trashed: bool`
+  - `properties: dict[str, str]`
+  - `root_id: str | None`
+  - `relative_path: str | None`
+  - `checksum: str | None`
+- Methods:
+  - `def same_revision(self, other: SourceObservation) -> bool`
+    - Compare provider identity, content and location facts independent of presentation URLs.
+
+#### `DriveEffectUnconfirmed`
+- The provider could not confirm the requested effect by exact identity.
+
+#### `MoveResult`
+- Fields:
+  - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
 
 
 ## `fileroute.auth.google`
@@ -889,6 +985,10 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharepointItem'`
   - `def download_content(self, drive_id = None, item_id = None, download_url = None)`
     - takes in the components needed to download content --
+  - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
+    - Read one retrievable historical version. Graph may reject the current version.
+  - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`
+    - Return the item at the exact location and whether Graph confirmed creation.
   - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
     - Create or replace a file at a drive-relative folder path.
   - `def update_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
@@ -897,6 +997,8 @@ Auto-generated from source signatures and docstrings.
     - Update a file, optionally creating it when it does not exist.
   - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
     - Create or replace a file below an existing SharePoint folder URL.
+  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> 'SharepointItem'`
+    - Replace an exact file by ID within its verified drive.
   - `def upload_to_location(self, location: Location, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
     - Upload beneath a verified folder ID or a scoped provider path.
 

@@ -7,8 +7,8 @@ resources:
         path: docs/guide.qmd
     targets:
       mirrored_guide_on_spo:
-        path: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
+        uri: https://contoso.sharepoint.com/sites/docs/Shared%20Documents/guide.docx
       partner_review_copy:
-        path: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
+        uri: https://drive.google.com/file/d/GOOGLE_FILE_ID/view
       archived_guide:
-        path: s3://example-docs/guide.docx
+        uri: s3://example-docs/guide.docx

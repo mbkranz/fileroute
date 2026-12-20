@@ -1,0 +1,20 @@
+flowchart LR
+    n0["build/reports"]
+    n1["S3: ready/"]
+    n2["Google Drive: EXAMPLE_FOLDER_ID"]
+    n3["build/reports/public/monthly.csv"]
+    n4["S3: example-input/ready/ :: public/monthly.csv"]
+    n5["Google Drive: monthly.csv"]
+    n6["build/reports/internal/notes.txt"]
+    n7["S3: example-input/ready/ :: internal/notes.txt"]
+    n8["build/reports/index.csv"]
+    n9["Google Drive: EXAMPLE_FOLDER_ID :: index.csv"]
+    n1 --> n0
+    n0 --> n2
+    n0 --> n3
+    n4 --> n3
+    n3 --> n5
+    n0 --> n6
+    n7 --> n6
+    n0 --> n8
+    n8 --> n9

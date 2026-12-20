@@ -11,6 +11,7 @@ from fileroute.diagram import load_graph, render_mermaid
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = (
+    "registered-members",
     "sharepoint-two-targets",
     "sharepoint-google-drive",
     "sharepoint-mixed-targets",

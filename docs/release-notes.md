@@ -1,5 +1,35 @@
 # Release notes
 
+## Unreleased
+
+**Check existing automation before upgrading.** An ordinary pull or push now
+uses registered resources only. Review childless directories in the migration
+report (`directoryReview`). Register files individually or explicitly choose
+a [recursive copy](transfers.md#collection-membership-and-provider-checks).
+Review both directions with `--dry-run` using the original working root.
+
+- Sources now inherit as targets do. Explicitly opt out locally generated files
+  with `sources: {}`. Child routes must respect enclosing named folders.
+  [See a complete example](use-cases.md#transfer-only-registered-files).
+- Use `uri`, scoped `path` or `serviceId` for targets. When retaining several
+  locators, set `locateBy`. Use a matching [catalog schema](schemas.md).
+- Discovery retains folder boundaries. Reassign cross-collection moves
+  explicitly. A narrower template can leave prior observations `unknown`.
+- For ambiguous nested paths, [migration](descriptors.md#migrate-the-old-format)
+  needs `--input-paths working-root` or `--input-paths parent-relative`.
+- Use [verified SharePoint handoffs](transfers.md#verified-sharepoint-handoffs)
+  for create-only uploads and exact historical versions. Users of the preview
+  `create_file_verified` method should switch to `item, created = client.create_file_if_absent(..., verify_content=True)`
+  to retain exact byte checks. The default checks identity and location only.
+  Check ownership when `created` is false. For incremental reuse,
+  qualify a SharePoint item with its drive ID. Drive helpers are available in
+  `fileroute.clients.googledrive` and through their existing acquisition imports.
+
+## 0.4.1
+
+Explicit saves add missing schema associations. [Pull writeback](transfers.md#pull)
+can record observed source locations and completion times in their owning files.
+
 ## 0.4.0
 
 Catalog and resource paths now compose through their parents, including across

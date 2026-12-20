@@ -1,6 +1,6 @@
 # Descriptor diagrams
 
-Fileroute can visualize a descriptor without contacting any remote service. The diagram is derived from the same resolved descriptor model used by transfer planning: sources point to local artifacts, artifacts point to targets, nested catalogs remain visible, referenced catalogs are expanded, and catalog targets inherited by children are included.
+Fileroute can visualize a descriptor without contacting any remote service. The diagram is derived from the same resolved descriptor model used by transfer planning: sources point to local artifacts, artifacts point to targets, nested catalogs remain visible, referenced catalogs are expanded, and resource edges include inherited sources and targets with their relative paths.
 
 ```bash
 fileroute diagram config/fileroute.yaml
@@ -90,7 +90,8 @@ text, and only explicit HTTP(S) URLs without embedded credentials become open
 links. Local paths and S3 URIs remain copyable text. Reports do not read or embed
 file contents, check existence/permissions, or authenticate.
 
-Relationships identify the catalog that declared inherited targets. Unmarked
+Target relationships identify the catalog that declared inherited targets.
+Use `resolve --select NAME` to inspect the declaring source as well. Unmarked
 target relationships are explicitly declared. `targets: {}` continues to disable
 publication, so no target edges are added for that artifact.
 
@@ -108,7 +109,7 @@ anchor. Give catalogs and resources distinct names for durable links.
 Locations with different metadata remain distinct even when their paths match,
 so a report does not silently discard conflicting metadata. Node metadata keeps
 non-relationship fields; graph edges represent sources, targets, and containment.
-`DiagramEdge.inherited_from` points to the declaring catalog's graph key.
+For inherited targets, `DiagramEdge.inherited_from` points to the declaring catalog's graph key.
 
 ### Python report API
 
