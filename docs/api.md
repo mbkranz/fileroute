@@ -987,8 +987,8 @@ Auto-generated from source signatures and docstrings.
     - takes in the components needed to download content --
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
     - Read one retrievable historical version. Graph may reject the current version.
-  - `def create_file_verified(self, drive_id: str, folder_id: str, name: str, content: bytes) -> 'SharepointItem'`
-    - Ensure these binary bytes exist at this exact binding, without replacement.
+  - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`
+    - Return the item at the exact location and whether Graph confirmed creation.
   - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
     - Create or replace a file at a drive-relative folder path.
   - `def update_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`

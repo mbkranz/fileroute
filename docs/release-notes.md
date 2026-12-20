@@ -18,7 +18,10 @@ Review both directions with `--dry-run` using the original working root.
 - For ambiguous nested paths, [migration](descriptors.md#migrate-the-old-format)
   needs `--input-paths working-root` or `--input-paths parent-relative`.
 - Use [verified SharePoint handoffs](transfers.md#verified-sharepoint-handoffs)
-  for create-only archives and exact historical versions. For incremental reuse,
+  for create-only uploads and exact historical versions. Users of the preview
+  `create_file_verified` method should switch to `item, created = client.create_file_if_absent(..., verify_content=True)`
+  to retain exact byte checks. The default checks identity and location only.
+  Check ownership when `created` is false. For incremental reuse,
   qualify a SharePoint item with its drive ID. Drive helpers are available in
   `fileroute.clients.googledrive` and through their existing acquisition imports.
 

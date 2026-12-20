@@ -697,13 +697,22 @@ class SharepointClient(BaseClient):
     def _item_endpoint(drive_id: str, item_id: str) -> str:
         return f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/items/{_segment(item_id)}"
 
-    def create_file_verified(
-        self, drive_id: str, folder_id: str, name: str, content: bytes
-    ) -> "SharepointItem":
-        """Ensure these binary bytes exist at this exact binding, without replacement.
+    def create_file_if_absent(
+        self,
+        drive_id: str,
+        folder_id: str,
+        name: str,
+        content: bytes,
+        *,
+        verify_content: bool = False,
+    ) -> tuple["SharepointItem", bool]:
+        """Return the item at the exact location and whether Graph confirmed creation.
 
-        An existing exact match is reusable. Read-back proves equality at observation
-        time. Ownership, authorization and subsequent edits belong to the caller.
+        Never replace an existing file. An existing item or a lost upload response
+        gives created=False. The caller must establish ownership before reuse.
+        Set verify_content=True to require stable metadata and exact SHA-256
+        readback, including for an existing item. Otherwise only identity and
+        location are verified, so callers can apply format-specific checks.
         """
         if not isinstance(content, bytes) or not content:
             raise ValueError("Expected nonempty immutable binary content")
@@ -711,7 +720,6 @@ class SharepointClient(BaseClient):
             raise ValueError("Expected a single SharePoint filename")
         folder = self._item_endpoint(drive_id, folder_id)
         target = folder + ":/" + _segment(name)
-        expected = sha256(content).digest()
 
         def read(endpoint: str) -> dict:
             data = self._request(
@@ -733,14 +741,15 @@ class SharepointClient(BaseClient):
             )
 
         def verified(before: dict, uploaded_id: str | None = None) -> SharepointItem:
+            """Validate the item observed at the requested path before using its ID."""
             item_id = before.get("id")
             binding = before.get("parentReference") or {}
             if (
                 not isinstance(item_id, str)
-                or not item_id
+                or not item_id.strip()
                 or not before.get("eTag")
                 or before.get("name") != name
-                or "file" not in before
+                or not isinstance(before.get("file"), dict)
                 or "remoteItem" in before
                 or "folder" in before
                 or binding.get("id") != folder_id
@@ -750,6 +759,8 @@ class SharepointClient(BaseClient):
                 raise GraphApiDriveError(
                     "SharePoint file binding differs", status_code=409
                 )
+            if not verify_content:
+                return SharepointItem._from_api_response(before, self, drive_id=drive_id)
             endpoint = self._item_endpoint(drive_id, item_id)
             digest = sha256(self._content_bytes(endpoint + "/content")).digest()
             after = read(target)
@@ -762,7 +773,9 @@ class SharepointClient(BaseClient):
                 "folder",
                 "remoteItem",
             )
-            if digest != expected or any(after.get(k) != before.get(k) for k in fields):
+            if digest != sha256(content).digest() or any(
+                after.get(k) != before.get(k) for k in fields
+            ):
                 raise GraphApiDriveError(
                     "Existing SharePoint content or identity differs", status_code=409
                 )
@@ -774,7 +787,7 @@ class SharepointClient(BaseClient):
             if exc.status_code != 404:
                 raise
         else:
-            return verified(existing)
+            return verified(existing), False
 
         uploaded_id = None
         try:
@@ -826,7 +839,7 @@ class SharepointClient(BaseClient):
                 raise
             # The provider may have applied the write. Observe once, never replay.
         try:
-            return verified(read(target), uploaded_id)
+            return verified(read(target), uploaded_id), uploaded_id is not None
         except GraphApiDriveError as exc:
             if exc.status_code == 409:
                 raise

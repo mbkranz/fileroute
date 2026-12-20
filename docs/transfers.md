@@ -312,10 +312,25 @@ SharePoint do not atomically lock an entire hierarchy against concurrent moves.
 
 ### Verified SharePoint handoffs
 
-`SharepointClient.create_file_verified(drive_id, folder_id, name, content)`
-accepts immutable nonempty bytes. It returns the verified item, including on
-an exact-match retry. A conflict has HTTP status 409. An uncertain write raises
-`SharepointWriteUnconfirmed`. The caller owns the session and recovery decision.
+Use `SharepointClient.create_file_if_absent` to create a file without
+overwriting an existing one. It requires a nonempty byte payload.
+
+```python
+item, created = client.create_file_if_absent(drive_id, folder_id, name, content)
+```
+
+Both modes check the drive, folder, filename, file type and item ID. A successful
+upload must match the returned ID. By default the client skips the content
+download. An editable document workflow can compare fields after downloading
+the item by ID. For an archive, pass `verify_content=True` to require an
+exact SHA-256 match and stable metadata across the download, even on a retry.
+
+`created` is true only when Graph acknowledged this upload and the item at the
+path has the same ID. An existing item or an item found after a lost response
+returns `False`. Verify ownership before reuse. The client never replays an
+uncertain upload. A binding or content conflict raises HTTP 409. If a write
+cannot be confirmed at the destination, it raises `SharepointWriteUnconfirmed`.
+
 `download_version(drive_id, item_id, version_id)` returns the selected metadata
 and original bytes. Select a retrievable historical version when Graph refuses
 the current version. The method never reads latest content as a fallback.
@@ -340,9 +355,10 @@ def archive(client, target, filename, approved_bytes):
         or not folder.service_id
     ):
         raise ValueError("Expected a SharePoint folder ID and drive ID")
-    return client.create_file_verified(
-        folder.drive_id, folder.service_id, filename, approved_bytes
+    item, created = client.create_file_if_absent(
+        folder.drive_id, folder.service_id, filename, approved_bytes, verify_content=True
     )
+    return item, created
 ```
 
 The caller checks authorization and folder ownership first. On an unconfirmed

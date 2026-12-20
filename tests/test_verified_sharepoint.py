@@ -44,10 +44,54 @@ class Session:
         return response
 
 
-def ensure(session, payload=b"original"):
-    return SharepointClient(access_token="test", session=session).create_file_verified(
-        "drive", "folder", "term.docx", payload
+def ensure(session, payload=b"original", **kwargs):
+    return SharepointClient(access_token="test", session=session).create_file_if_absent(
+        "drive", "folder", "term.docx", payload, **kwargs
     )
+
+
+@pytest.mark.parametrize("status", [200, 201, None, 409])
+def test_identity_only_create_never_downloads_or_replays(status):
+    session = Session(
+        ("GET", 200, FOLDER),
+        ("GET", 404, {}),
+        ("POST", 200, {"uploadUrl": SIGNED}),
+        ("PUT", status, FILE),
+        ("GET", 200, FILE),
+    )
+    item, created = ensure(session)
+    assert item.id == "file" and created is (status in (200, 201))
+    assert not session.script
+
+
+def test_existing_item_is_observed_without_claiming_creation():
+    session = Session(("GET", 200, FOLDER), ("GET", 200, FILE))
+    item, created = ensure(session)
+    assert item.id == "file" and not created
+    assert not session.script
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"id": "other"},
+        {"name": "other.docx"},
+        {"parentReference": {"driveId": "drive", "id": "other"}},
+        {"parentReference": {"driveId": "other", "id": "folder"}},
+        {"file": None},
+        {"remoteItem": {}},
+    ],
+)
+def test_identity_only_create_still_checks_the_upload_binding(override):
+    session = Session(
+        ("GET", 200, FOLDER),
+        ("GET", 404, {}),
+        ("POST", 200, {"uploadUrl": SIGNED}),
+        ("PUT", 201, FILE),
+        ("GET", 200, {**FILE, **override}),
+    )
+    with pytest.raises(GraphApiDriveError, match="file binding differs"):
+        ensure(session)
 
 
 def test_verified_reuses_only_same_identity_and_bytes():
@@ -64,10 +108,11 @@ def test_verified_reuses_only_same_identity_and_bytes():
             ("GET", 200, last),
         )
         if ok:
-            assert ensure(session).id == "file"
+            item, created = ensure(session, verify_content=True)
+            assert item.id == "file" and not created
         else:
             with pytest.raises(GraphApiDriveError) as info:
-                ensure(session)
+                ensure(session, verify_content=True)
             assert info.value.status_code == 409
         assert not session.script
 
@@ -84,7 +129,8 @@ def test_create_or_reconcile_without_replay(status):
         ("GET", 200, b"original"),
         ("GET", 200, FILE),
     )
-    assert ensure(session).id == "file"
+    item, created = ensure(session, verify_content=True)
+    assert item.id == "file" and created is (status == 201)
     assert (
         session.calls[2][2]["json"]["item"]["@microsoft.graph.conflictBehavior"]
         == "fail"
@@ -154,7 +200,8 @@ def test_verify_fragmented_create_with_a_preauthenticated_download():
         ("GET", 200, data),
         ("GET", 200, FILE),
     )
-    assert ensure(session, data).id == "file"
+    item, created = ensure(session, data, verify_content=True)
+    assert item.id == "file" and created
     assert [
         call[2]["headers"]["Content-Range"]
         for call in session.calls

@@ -219,8 +219,9 @@ with downloaded content. [Pull writeback](docs/transfers.md#pull)
 
 Publication checks folder boundaries before combining equivalent destinations
 and rejects conflicting profiles. Use the [verified handoff operations](docs/transfers.md#verified-sharepoint-handoffs)
-when archives require exact bytes or a historical version. The application
-decides which revisions are approved.
+when archives require exact bytes or a historical version.
+
+For editable SharePoint drafts, `item, created = client.create_file_if_absent(drive_id, folder_id, name, content)` checks the destination and item identity without downloading the file. Verify ownership before reusing an item when `created` is false. The application can compare document fields. For archives, pass `verify_content=True` to require exact SHA-256 readback.
 
 ## Root catalogs and profile schemas
 
