@@ -970,6 +970,8 @@ Auto-generated from source signatures and docstrings.
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.
+  - `def resolve_column_names(self, drive_id: str, titles: Iterable[str]) -> dict[str, str]`
+    - Map exact visible library column titles to Graph field names.
   - `def get_item_metadata(self, drive: str, *, item_path: str | None = None, item_id: str | None = None, fields: list[str] | None = None)`
     - get item metadata based on relative file path or item id within the drive
   - `def list_children(self, drive_id: str, item_id: str, *, fields: list[str] | None = None) -> list[dict[str, Any]]`

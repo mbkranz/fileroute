@@ -2,6 +2,7 @@ from __future__ import annotations
 from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
+from collections.abc import Iterable
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -325,6 +326,48 @@ class SharepointClient(BaseClient):
             )
 
         return drive_data["id"]
+
+    def resolve_column_names(
+        self, drive_id: str, titles: Iterable[str]
+    ) -> dict[str, str]:
+        """Map exact visible library column titles to Graph field names.
+
+        Read all pages on each call. Missing or ambiguous titles never fall
+        back to internal names, which could select an unrelated column.
+        """
+        if isinstance(titles, str):
+            raise TypeError("Pass a collection of column titles, not a single string")
+        requested = set(titles)
+        if not requested or any(
+            not isinstance(t, str) or not t.strip() for t in requested
+        ):
+            raise ValueError("Provide at least one nonblank SharePoint column title")
+        columns = self._request_json(
+            f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/list/columns",
+            params={"$select": "displayName,name"},
+        ).get("value")
+        if not isinstance(columns, list):
+            raise GraphApiDriveError("Invalid SharePoint column collection")
+        names: dict[str, str] = {}
+        for column in columns:
+            if not isinstance(column, dict) or not isinstance(
+                column.get("displayName"), str
+            ):
+                raise GraphApiDriveError("Invalid SharePoint column definition")
+            title = column["displayName"]
+            if title not in requested:
+                continue
+            name = column.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise GraphApiDriveError(f"Missing SharePoint field name for {title!r}")
+            if title in names or name in names.values():
+                raise GraphApiDriveError(f"Ambiguous SharePoint column: {title!r}")
+            names[title] = name
+        if missing := requested - names.keys():
+            raise GraphApiDriveError(
+                "Missing SharePoint columns: " + ", ".join(sorted(missing))
+            )
+        return names
 
     def get_item_metadata(
         self,

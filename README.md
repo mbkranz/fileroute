@@ -223,6 +223,14 @@ when archives require exact bytes or a historical version.
 
 For editable SharePoint drafts, `item, created = client.create_file_if_absent(drive_id, folder_id, name, content)` checks the destination and item identity without downloading the file. Verify ownership before reusing an item when `created` is false. The application can compare document fields. For archives, pass `verify_content=True` to require exact SHA-256 readback.
 
+For document library metadata, call
+`names = client.resolve_column_names(drive_id, ["Project.Code", "Review status"])`.
+Use `names["Project.Code"]` as the Graph field key for reads and writes.
+The client reads the library's visible columns on each call, follows pagination
+and matches display titles exactly, including case. A missing or ambiguous
+title raises `GraphApiDriveError`. Resolve once per operation and reuse the
+mapping for verification. No columns are created or renamed.
+
 ## Root catalogs and profile schemas
 
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.
