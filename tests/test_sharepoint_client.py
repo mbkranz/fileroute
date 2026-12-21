@@ -465,3 +465,63 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
     )
     assert len([kind for kind, _ in calls if kind == "post"]) == 1
     assert len([kind for kind, _ in calls if kind == "put"]) == 2
+
+
+def test_resolve_column_names_uses_display_titles_across_pages(monkeypatch):
+    client = SharepointClient(access_token="token")
+    url = "https://graph.microsoft.com/v1.0/drives/a%20drive/list/columns"
+    continuation = url + "?$skiptoken=next"
+    calls = []
+
+    def request(method, endpoint, **kwargs):
+        calls.append((method, endpoint, kwargs.get("params")))
+        page = (
+            {
+                "value": [
+                    {"displayName": "Other", "name": "Project.Code"},
+                    {"displayName": "Project.Code", "name": "Project_x002e_Code"},
+                ],
+                "@odata.nextLink": continuation,
+            }
+            if endpoint == url
+            else {"value": [{"displayName": "Review status", "name": "OldName"}]}
+        )
+        return DummyResponse(status_code=200, payload=page)
+
+    monkeypatch.setattr(client.session, "request", request)
+    assert client.resolve_column_names(
+        "a drive", ["Project.Code", "Review status"]
+    ) == {"Project.Code": "Project_x002e_Code", "Review status": "OldName"}
+    assert calls == [
+        ("GET", url, {"$select": "displayName,name"}),
+        ("GET", continuation, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extra", "error"),
+    [
+        ({"displayName": "code", "name": "Code"}, "Missing.*Code"),
+        ({"displayName": "Code", "name": "Title"}, "Ambiguous"),
+        ({"displayName": "Title", "name": "Another"}, "Ambiguous"),
+        ({"displayName": "Code"}, "Missing.*Code"),
+    ],
+)
+def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
+    monkeypatch, extra, error
+):
+    client = SharepointClient(access_token="token")
+    pages = iter([
+        {
+            "value": [{"displayName": "Title", "name": "Title"}],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/next",
+        },
+        {"value": [extra]},
+    ])
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda *args, **kwargs: DummyResponse(status_code=200, payload=next(pages)),
+    )
+    with pytest.raises(GraphApiDriveError, match=error):
+        client.resolve_column_names("library", ["Title", "Code"])
