@@ -36,8 +36,13 @@ def test_revision_is_independent_of_metadata_version():
     assert second.revision_id == "rev_2" and second.version == "5"
 
 
-@pytest.mark.parametrize("result", [Mock(), GoogleDriveError("lost response")])
-def test_retain_and_recheck_before_reading_exact_bytes(result):
+@pytest.mark.parametrize("status", [None, 408, 429, 503, 200])
+def test_retain_and_recheck_before_reading_exact_bytes(status):
+    result = (
+        Mock()
+        if status == 200
+        else GoogleDriveError("lost response", status_code=status)
+    )
     client = Mock()
     client._request.side_effect = [
         metadata(),
@@ -70,9 +75,24 @@ def test_read_fails_closed_without_writes(observation):
     with pytest.raises(GoogleDriveError):
         GoogleDriveClient.read_binary_revision(client, "file", "rev_1")
     client._request.assert_called_once()
+
+
+def test_rejected_retention_is_not_treated_as_a_lost_response():
+    client = Mock()
+    client._request.side_effect = [
+        metadata(),
+        GoogleDriveError("denied", status_code=403),
+    ]
+    with pytest.raises(GoogleDriveError, match="denied"):
+        GoogleDriveClient.read_binary_revision(client, "file", "rev_1", retain=True)
+    assert client._request.call_count == 2
+
+
+def test_invalid_revision_cannot_change_the_request_path():
+    client = Mock()
     with pytest.raises(ValueError):
         GoogleDriveClient.read_binary_revision(client, "file", "../current")
-    client._request.assert_called_once()
+    client._request.assert_not_called()
 
 
 def test_unconfirmed_write_cannot_authorize_download():

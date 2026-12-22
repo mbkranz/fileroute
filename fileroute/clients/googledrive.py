@@ -228,6 +228,15 @@ ALT_EXPORTS = {
 }
 
 
+def _ambiguous_write(error: GoogleDriveError) -> bool:
+    """Read back the exact target after a timeout, rate limit or server failure."""
+    status = error.status_code
+    return (
+        status in (None, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+        or status >= 500
+    )
+
+
 class GoogleDriveClient(GoogleBaseClient):
     """Google Drive client (ID-first) with read/write and full export coverage.
 
@@ -509,11 +518,9 @@ class GoogleDriveClient(GoogleBaseClient):
             if not retain:
                 raise GoogleDriveError("Drive revision is not retained")
             try:
-                self._request(
-                    "PATCH", endpoint, params=fields, json={"keepForever": True}
-                )
+                self._request("PATCH", endpoint, json={"keepForever": True})
             except GoogleDriveError as exc:
-                if exc.status_code is not None and 400 <= exc.status_code < 500:
+                if not _ambiguous_write(exc):
                     raise
                 # A lost response may still have committed the retention change.
             if not retained():
@@ -1643,9 +1650,8 @@ def ensure_reserved_binary(
                 metadata={"id": file_id, "appProperties": properties},
             )
         except GoogleDriveError as write_error:
-            if (
-                write_error.status_code not in (None, 409, 408, 429)
-                and write_error.status_code < 500
+            if write_error.status_code != HTTPStatus.CONFLICT and not _ambiguous_write(
+                write_error
             ):
                 raise
         try:

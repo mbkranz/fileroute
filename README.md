@@ -370,18 +370,16 @@ properties. Callers check the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.
 
-## License
-
-Fileroute's code and generated profile schemas are covered by the MIT license
-in `LICENSE`. Resources referenced by user catalogs retain their own terms.
-
-### Retained Google Drive revisions
-
 For binary files, use `observe_drive(client, file_id).revision_id` to capture
 the content revision. Drive's file version can also advance on metadata edits.
 `client.read_binary_revision(file_id, revision_id, retain=True)` requests
 `keepForever` when needed, verifies retention and reads those specific bytes.
-Omit `retain` for read-only verification. A missing or unretained revision fails
-closed. Verify the bytes against your own digest and preserve the file and
+Omit `retain` to read only revisions already retained.
+Verify the bytes against your own digest and preserve the file and
 revision IDs. Retention consumes storage and is subject to Drive limits.
 Native Google Workspace documents require a separate export policy.
+
+## License
+
+Fileroute's code and generated profile schemas are covered by the MIT license
+in `LICENSE`. Resources referenced by user catalogs retain their own terms.
