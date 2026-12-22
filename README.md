@@ -231,6 +231,20 @@ and matches display titles exactly, including case. A missing or ambiguous
 title raises `GraphApiDriveError`. Resolve once per operation and reuse the
 mapping for verification. No columns are created or renamed.
 
+For a SharePoint list, use `client.resolve_list(url)` with its canonical
+`/sites/<site>/Lists/<name>` URL. Pass the returned list to `list_columns`,
+`list_item_ids` and `get_list_item`. Resolve document lookups with
+`library_list_id` and `lookup_drive_item`. For library fields use the drive ID
+and drive item ID together. Use the list item ETag for `update_fields_if_match`
+and the drive item ETag for `move_if_match`. Both methods send one conditional
+write. Read back the exact item after success or a lost response before retrying.
+
+Use `file_in_folder` to inspect an exact filename under a known parent.
+`latest_version` returns version metadata alone. `download_current_version`
+also returns the current bytes. Compare the drive item identity and ETag
+before and after the read to detect concurrent changes. Use `download_version`
+for a pinned historical version.
+
 ## Root catalogs and profile schemas
 
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.

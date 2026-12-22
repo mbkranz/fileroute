@@ -973,8 +973,24 @@ Auto-generated from source signatures and docstrings.
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.
+  - `def resolve_list(self, url: str) -> SharepointList`
+    - Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant.
+  - `def library_list_id(self, drive_id: str) -> str`
+    - Identify the backing list for a document library lookup.
+  - `def lookup_drive_item(self, library: SharepointList, item_id: str) -> dict`
+    - Resolve a lookup's list item ID to its drive item and parent reference.
+  - `def list_item_ids(self, source: SharepointList, field: str, value: str) -> list[str]`
+    - Read all matches for an indexed text field, following Graph pagination.
+  - `def get_list_item(self, source: SharepointList | str, item_id: str, fields: Iterable[str]) -> dict`
+    - Read fields and ETag by list/item IDs or by drive/drive-item IDs.
+  - `def update_fields_if_match(self, source: SharepointList | str, item_id: str, fields: dict, etag: str) -> None`
+    - Patch once using the observed list item ETag. Read back to verify the result.
+  - `def move_if_match(self, drive_id: str, item_id: str, parent_id: str, etag: str) -> None`
+    - Request one same-drive move using the observed drive item ETag.
   - `def resolve_column_names(self, drive_id: str, titles: Iterable[str]) -> dict[str, str]`
     - Map exact visible library column titles to Graph field names.
+  - `def list_columns(self, source: SharepointList | str, titles: Iterable[str]) -> dict[str, dict]`
+    - Return columns by display title. Drive IDs select library names only.
   - `def get_item_metadata(self, drive: str, *, item_path: str | None = None, item_id: str | None = None, fields: list[str] | None = None)`
     - get item metadata based on relative file path or item id within the drive
   - `def list_children(self, drive_id: str, item_id: str, *, fields: list[str] | None = None) -> list[dict[str, Any]]`
@@ -990,8 +1006,14 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharepointItem'`
   - `def download_content(self, drive_id = None, item_id = None, download_url = None)`
     - takes in the components needed to download content --
+  - `def latest_version(self, drive_id: str, item_id: str) -> dict`
+    - Read the newest version metadata in Graph's newest-first order.
+  - `def download_current_version(self, drive_id: str, item_id: str) -> tuple[dict, bytes]`
+    - Read metadata and current bytes. Compare item ETags around this call for stability.
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
     - Read one retrievable historical version. Graph may reject the current version.
+  - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharepointItem`
+    - Inspect an exact file by parent ID and name without creating or claiming it.
   - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`
     - Return the item at the exact location and whether Graph confirmed creation.
   - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
@@ -1024,3 +1046,11 @@ Auto-generated from source signatures and docstrings.
     - Re-fetch the API payload (and optionally children) from Graph.
   - `def download(self, target_dir: str | Path) -> None`
     - Download this item.
+
+#### `SharepointList`
+- Graph list identity. Library item operations can instead use a drive ID.
+- Fields:
+  - `site_id: str`
+  - `list_id: str`
+- Methods:
+  - `def endpoint(self) -> str`

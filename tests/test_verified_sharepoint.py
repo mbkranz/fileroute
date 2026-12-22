@@ -210,3 +210,91 @@ def test_verify_fragmented_create_with_a_preauthenticated_download():
     _, _, download = session.calls[-2]
     assert not download["headers"].get("Authorization")
     assert download["allow_redirects"] is False
+
+
+def test_list_lookup_and_conditional_update():
+    from fileroute.clients.sharepoint import SharepointList
+
+    url = "https://norc.sharepoint.com/sites/site/Lists/Review%20queue"
+    column = {"displayName": "Stage", "name": "Stage_0", "indexed": True}
+    row = {"id": "7", "eTag": "a", "fields": {"Stage_0": "New"}}
+    session = Session(
+        ("GET", 200, {"id": "site"}),
+        (
+            "GET",
+            200,
+            {
+                "value": [
+                    {"id": "queue", "webUrl": url, "list": {"template": "genericList"}}
+                ]
+            },
+        ),
+        ("GET", 200, {"value": [column]}),
+        (
+            "GET",
+            200,
+            {"value": [], "@odata.nextLink": "https://graph.microsoft.com/next"},
+        ),
+        ("GET", 200, {"value": [row]}),
+        ("GET", 200, row),
+        ("PATCH", 200, {}),
+        ("GET", 200, {"id": "library"}),
+        ("GET", 200, FILE),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    source = client.resolve_list(url)
+    assert source == SharepointList("site", "queue")
+    assert client.list_columns(source, ["Stage"]) == {"Stage": column}
+    assert client.list_item_ids(source, "Stage_0", "O'Neil") == ["7"]
+    assert session.calls[3][2]["params"]["$filter"] == "fields/Stage_0 eq 'O''Neil'"
+    assert client.get_list_item(source, "7", ["Stage_0"]) == row
+    client.update_fields_if_match(source, "7", {"Stage_0": "Done"}, row["eTag"])
+    _, address, options = session.calls[6]
+    assert address.endswith("/lists/queue/items/7/fields")
+    assert options["headers"]["If-Match"] == "a" and not options["allow_redirects"]
+    library = SharepointList(source.site_id, client.library_list_id("drive"))
+    assert client.lookup_drive_item(library, "3") == FILE
+    assert session.calls[-1][1].endswith("/lists/library/items/3/driveItem")
+    with pytest.raises(ValueError):
+        client.resolve_list(url.replace("norc", "other"))
+
+
+def test_library_write_and_move_use_distinct_etags_and_never_replay():
+    session = Session(
+        ("GET", 200, {"fields": {}, "eTag": "list"}),
+        ("PATCH", 412, {}),
+        ("PATCH", None, None),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    row = client.get_list_item("drive", "file", ["Title"])
+    with pytest.raises(GraphApiDriveError) as conflict:
+        client.update_fields_if_match(
+            "drive", "file", {"Title": "Example"}, row["eTag"]
+        )
+    assert conflict.value.status_code == 412
+    with pytest.raises(ValueError):
+        client.move_if_match("drive", "file", "archive", "*")
+    with pytest.raises(GraphApiDriveError):
+        client.move_if_match("drive", "file", "archive", "v1")
+    _, patch, move = session.calls
+    assert patch[1].endswith("/items/file/listItem/fields")
+    assert patch[2]["headers"]["If-Match"] == "list"
+    assert move[1].endswith("/items/file") and move[2]["headers"]["If-Match"] == "v1"
+    assert move[2]["json"] == {"parentReference": {"id": "archive"}}
+
+
+def test_current_version_and_exact_file_are_read_without_writing():
+    meta = {"id": "2.0", "lastModifiedDateTime": "2026-12-01T14:00:00Z"}
+    session = Session(
+        ("GET", 200, FILE),
+        ("GET", 200, {"value": [meta, {"id": "1.0"}]}),
+        ("GET", 302, SIGNED),
+        ("GET", 200, b"current"),
+        ("GET", 200, FILE),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    assert client.file_in_folder("drive", "folder", "term.docx").id == "file"
+    assert client.download_current_version("drive", "file") == (meta, b"current")
+    assert "Authorization" not in session.calls[3][2]["headers"]
+    with pytest.raises(GraphApiDriveError, match="binding"):
+        client.file_in_folder("drive", "other", "term.docx")
