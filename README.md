@@ -240,6 +240,9 @@ and the drive item ETag for `move_if_match`. Both methods send one conditional
 write. Read back the exact item after success or a lost response before retrying.
 
 Use `file_in_folder` to inspect an exact filename under a known parent.
+`get_file_metadata(drive_id, item_id)` checks file and drive identity, excludes
+remote items and folders, and returns the current parent, ETag and web URL.
+Callers check the expected folder and file type for their workflow.
 `latest_version` returns version metadata alone. `download_current_version`
 also returns the current bytes. Compare the drive item identity and ETag
 before and after the read to detect concurrent changes. Use `download_version`

@@ -1012,6 +1012,8 @@ Auto-generated from source signatures and docstrings.
     - Read metadata and current bytes. Compare item ETags around this call for stability.
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
     - Read one retrievable historical version. Graph may reject the current version.
+  - `def get_file_metadata(self, drive_id: str, item_id: str) -> dict`
+    - Read a direct file by ID with its parent, ETag and web URL. No byte check.
   - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharepointItem`
     - Inspect an exact file by parent ID and name without creating or claiming it.
   - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`

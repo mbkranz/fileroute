@@ -287,6 +287,7 @@ def test_current_version_and_exact_file_are_read_without_writing():
     meta = {"id": "2.0", "lastModifiedDateTime": "2026-12-01T14:00:00Z"}
     session = Session(
         ("GET", 200, FILE),
+        ("GET", 200, FILE),
         ("GET", 200, {"value": [meta, {"id": "1.0"}]}),
         ("GET", 302, SIGNED),
         ("GET", 200, b"current"),
@@ -294,7 +295,24 @@ def test_current_version_and_exact_file_are_read_without_writing():
     )
     client = SharepointClient(session=session, access_token="test")
     assert client.file_in_folder("drive", "folder", "term.docx").id == "file"
+    assert client.get_file_metadata("drive", "file") == FILE
     assert client.download_current_version("drive", "file") == (meta, b"current")
-    assert "Authorization" not in session.calls[3][2]["headers"]
+    assert "Authorization" not in session.calls[4][2]["headers"]
     with pytest.raises(GraphApiDriveError, match="binding"):
         client.file_in_folder("drive", "other", "term.docx")
+
+
+def test_file_by_id_rejects_a_different_item_and_naive_version():
+    session = Session(
+        ("GET", 200, FILE),
+        (
+            "GET",
+            200,
+            {"value": [{"id": "1", "lastModifiedDateTime": "2026-01-01T12:00:00"}]},
+        ),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    with pytest.raises(GraphApiDriveError, match="binding"):
+        client.get_file_metadata("drive", "other")
+    with pytest.raises(GraphApiDriveError, match="time zone"):
+        client.latest_version("drive", "file")
