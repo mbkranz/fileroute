@@ -65,8 +65,15 @@ commands.
   Start with the existing data owner or provider client. Use an ordinary function
   when no object owns the behavior. Validate authored and persisted contracts at
   their boundaries; use ordinary parameters or dataclasses for internal execution
-  when no validated contract is needed. Count complexity in callers, tests and
-  configuration as well.
+  when no validated contract is needed.
+- When adding or moving a provider operation, trace a real caller through the
+  public API, including unchanged code. Document what the result proves about
+  identity, location, version or bytes. Remove checks and downloads that repeat
+  the same guarantee for the same pinned input. Keep fresh observations when a
+  write or concurrent edit could invalidate the result.
+- Test provider guarantees here. Keep caller tests for distinct policy or
+  integration failures. Evaluate the net change across the provider, callers,
+  tests and configuration, separating moved code from deleted behavior.
 - Use one representation and execution path; output formats and CLI flags must
   project the same discovery, resolution and transfer logic. Resource properties
   describe the local artifact. A named collection scope applies only to registered members in
