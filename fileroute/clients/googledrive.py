@@ -46,6 +46,7 @@ class GDriveApiFile(pydantic.BaseModel, validate_assignment=True):
     trashed: bool | None = None
     # Optional Drive observations, not downloaded-content integrity receipts.
     version: str | None = None
+    headRevisionId: str | None = None
     modifiedTime: str | None = None
     md5Checksum: str | None = None
     sha256Checksum: str | None = None
@@ -476,6 +477,48 @@ class GoogleDriveClient(GoogleBaseClient):
         )
 
         return GDriveApiFile(**response.json())
+
+    def read_binary_revision(
+        self, file_id: str, revision_id: str, *, retain: bool = False
+    ) -> bytes:
+        """Read one retained Drive blob revision, never the current file by fallback.
+
+        Pass the binary file's headRevisionId, not its metadata version. With
+        retain=True, explicitly set keepForever if needed and verify the result.
+        The caller decides retention policy and verifies the returned bytes.
+        """
+        if not all(
+            re.fullmatch(r"[A-Za-z0-9_-]+", value) for value in (file_id, revision_id)
+        ):
+            raise ValueError("Expected a Drive file ID and binary revision ID")
+        endpoint = f"{DRIVE_URL}/files/{file_id}/revisions/{revision_id}"
+        fields = {"fields": "id,keepForever,mimeType"}
+
+        def retained() -> bool:
+            data = self._request("GET", endpoint, params=fields).json()
+            mime = data.get("mimeType")
+            if (
+                data.get("id") != revision_id
+                or not mime
+                or mime.startswith("application/vnd.google-apps.")
+            ):
+                raise GoogleDriveError("Expected the requested binary Drive revision")
+            return data.get("keepForever") is True
+
+        if not retained():
+            if not retain:
+                raise GoogleDriveError("Drive revision is not retained")
+            try:
+                self._request(
+                    "PATCH", endpoint, params=fields, json={"keepForever": True}
+                )
+            except GoogleDriveError as exc:
+                if exc.status_code is not None and 400 <= exc.status_code < 500:
+                    raise
+                # A lost response may still have committed the retention change.
+            if not retained():
+                raise GoogleDriveError("Could not confirm Drive revision retention")
+        return self._request("GET", endpoint, params={"alt": "media"}).content
 
     def infer_export_mime_type(self, file_id: str) -> Optional[str]:
         file_metadata = self.get_file(file_id, fields="mimeType")
@@ -975,8 +1018,18 @@ class GoogleDriveClient(GoogleBaseClient):
         return self.get_from_path(location.drive, path)
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
-        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+        if (
+            location.uri
+            or location.locate_by
+            or (
+                location.path
+                and not location.remote_path
+                and "://" not in location.path
+                and not location.service_id
+            )
+        ):
             from fileroute.resolution import target_address
+
             location = target_address(location)
         item = self.get_from_location(location)
         context = {
@@ -1508,6 +1561,7 @@ class SourceObservation(BaseModel):
     root_id: str | None = None
     relative_path: str | None = None
     checksum: str | None = None
+    revision_id: str | None = None
 
     def same_revision(self, other: SourceObservation) -> bool:
         """Compare provider identity, content and location facts independent of presentation URLs."""
@@ -1532,6 +1586,7 @@ class SourceObservation(BaseModel):
             trashed=trashed,
             properties=item.appProperties,
             checksum=item.sha256Checksum,
+            revision_id=item.headRevisionId,
             root_id=root_id,
             relative_path=relative_path,
         )

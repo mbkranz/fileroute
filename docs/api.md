@@ -697,6 +697,8 @@ Auto-generated from source signatures and docstrings.
   - `def move_if_match(self, file_id: str, parent: str, destination: str, etag: str) -> None`
     - Send one conditional move. Checked callers must verify provider support and outcome.
   - `def get_file(self, file_id: str, **kwargs) -> GDriveApiFile`
+  - `def read_binary_revision(self, file_id: str, revision_id: str, *, retain: bool = False) -> bytes`
+    - Read one retained Drive blob revision, never the current file by fallback.
   - `def infer_export_mime_type(self, file_id: str) -> Optional[str]`
   - `def download_file(self, file_id: str, output_path: Optional[str] = None, mime_type: Optional[str] = None, acknowledge_abuse: bool = False, byte_range: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
   - `def export_file(self, file_id: str, mime_type: Optional[str] = None, output_path: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
@@ -765,6 +767,7 @@ Auto-generated from source signatures and docstrings.
   - `root_id: str | None`
   - `relative_path: str | None`
   - `checksum: str | None`
+  - `revision_id: str | None`
 - Methods:
   - `def same_revision(self, other: SourceObservation) -> bool`
     - Compare provider identity, content and location facts independent of presentation URLs.
