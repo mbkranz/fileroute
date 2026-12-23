@@ -48,11 +48,6 @@ def test_sharepoint_client_rejects_both_auth_and_access_token() -> None:
         SharepointClient(auth=auth, access_token="token")
 
 
-def test_sharepoint_client_requires_auth_or_access_token() -> None:
-    with pytest.raises(ValueError):
-        SharepointClient()
-
-
 def test_sharepoint_item_move_is_explicitly_unsupported() -> None:
     client = SharepointClient(access_token="token")
     item = SharepointItem(

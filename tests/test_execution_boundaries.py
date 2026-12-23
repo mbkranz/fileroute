@@ -120,8 +120,11 @@ def test_removed_cli_conversion_flags_do_not_modify_the_catalog(
     assert list(tmp_path.iterdir()) == [descriptor]
 
 
-@pytest.mark.parametrize("command", ["process", "steps"])
-def test_descriptor_execution_commands_are_absent(command):
+@pytest.mark.parametrize(
+    "command",
+    ["process", "steps", "checkout", "convert", "render", "docx-to-md", "md-to-docx"],
+)
+def test_removed_commands_are_absent(command):
     result = CliRunner().invoke(app, [command, "--help"])
     assert result.exit_code != 0 and "No such command" in result.output
 

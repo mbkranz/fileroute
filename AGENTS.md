@@ -71,6 +71,8 @@ commands.
   identity, location, version or bytes. Remove checks and downloads that repeat
   the same guarantee for the same pinned input. Keep fresh observations when a
   write or concurrent edit could invalidate the result.
+- Identify the distinct regression each new test prevents. Reuse existing
+  fixtures and parameterize related cases when they share the same setup.
 - Test provider guarantees here. Keep caller tests for distinct policy or
   integration failures. Evaluate the net change across the provider, callers,
   tests and configuration, separating moved code from deleted behavior.

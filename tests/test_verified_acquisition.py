@@ -153,7 +153,16 @@ def test_reserved_upload_lost_response_and_unsupported_and_stale_move(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "case", ["ok", "moved", "bad-bytes", "changed", "wrong-source"]
+    "case",
+    [
+        "ok",
+        "moved",
+        "bad-bytes",
+        "changed",
+        "wrong-source",
+        "renamed",
+        "wrong-checksum",
+    ],
 )
 def test_reservation_can_verify_one_retained_revision(case):
     from fileroute.clients.googledrive import DriveEffectUnconfirmed
@@ -163,7 +172,7 @@ def test_reservation_can_verify_one_retained_revision(case):
     file = drive.files["doc"]
     file.mimeType = "application/binary"
     file.headRevisionId = "r1"
-    file.sha256Checksum = digest
+    file.sha256Checksum = "0" * 64 if case == "wrong-checksum" else digest
     if case == "moved":
         file.parents = ["elsewhere"]
 
@@ -176,7 +185,7 @@ def test_reservation_can_verify_one_retained_revision(case):
     drive.read_binary_revision = Mock(side_effect=read)
     options = dict(
         parent="folder",
-        name="Proposal",
+        name="Other" if case == "renamed" else "Proposal",
         properties={},
         mime_type=file.mimeType,
         source=b"approved",
@@ -187,7 +196,7 @@ def test_reservation_can_verify_one_retained_revision(case):
     if case == "ok":
         assert ensure_reserved_binary(drive, "doc", **options).revision_id == "r1"
     else:
-        invalid = case in ("moved", "wrong-source")
+        invalid = case in ("moved", "wrong-source", "renamed", "wrong-checksum")
         with pytest.raises(ValueError if invalid else DriveEffectUnconfirmed):
             ensure_reserved_binary(drive, "doc", **options)
         if invalid:
