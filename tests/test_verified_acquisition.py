@@ -351,16 +351,13 @@ def test_checked_move_compares_the_etagged_observation_and_reads_back_the_effect
         raise GoogleDriveError("Lost response")
 
     drive.move_if_match = move
-    assert (
-        checked_move(drive, source, "root", conditional_supported=True).outcome
-        == "completed"
-    )
+    moved = checked_move(drive, source, "root", conditional_supported=True)
+    assert moved.outcome == "completed"
+    assert moved.observation == observe_drive(drive, "doc", root_id="root")
     drive.files["doc"].parents = ["folder"]
     drive.move_if_match = lambda *args: None
-    assert (
-        checked_move(drive, source, "root", conditional_supported=True).outcome
-        == "unconfirmed"
-    )
+    failed = checked_move(drive, source, "root", conditional_supported=True)
+    assert failed.outcome == "unconfirmed" and failed.observation is None
 
 
 def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
@@ -414,7 +411,8 @@ def test_drive_conditional_replacement(case):
 
     client._request = Mock(side_effect=patch)
     if case in ("same", "lost"):
-        client.replace_binary_if_match(before, b"new")
+        actual = client.replace_binary_if_match(before, b"new")
+        assert actual == observe_drive(drive, "doc")
         client.download_file.assert_called_once_with("doc")
     else:
         error = {

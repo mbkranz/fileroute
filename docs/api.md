@@ -705,8 +705,8 @@ Auto-generated from source signatures and docstrings.
   - `def export_file(self, file_id: str, mime_type: Optional[str] = None, output_path: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
   - `def create_file(self, name: str, parent_id: str, content: bytes | Path, mime_type: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, supports_all_drives: bool = True, **kwargs) -> GDriveItem`
     - Create a binary file in a folder, including an empty file.
-  - `def replace_binary_if_match(self, expected: SourceObservation, content: bytes) -> None`
-    - Verify or conditionally replace a small Drive binary with one media PATCH.
+  - `def replace_binary_if_match(self, expected: SourceObservation, content: bytes) -> SourceObservation`
+    - Return the verified observation after checking or replacing a small binary.
   - `def update_file(self, id: str, params: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None, file_in_bytes_or_path: str | Path | bytes | None = None, mime_type: Optional[str] = None, **kwargs) -> GDriveItem`
     - Replace content by file ID, or patch metadata/move without content.
   - `def create_folder(self, parent_folder_id: str, name: str) -> GDriveItem`
@@ -781,6 +781,7 @@ Auto-generated from source signatures and docstrings.
 #### `MoveResult`
 - Fields:
   - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
+  - `observation: SourceObservation | None`
 
 
 ## `fileroute.auth.google`

@@ -647,8 +647,8 @@ class GoogleDriveClient(GoogleBaseClient):
 
     def replace_binary_if_match(
         self, expected: SourceObservation, content: bytes
-    ) -> None:
-        """Verify or conditionally replace a small Drive binary with one media PATCH.
+    ) -> SourceObservation:
+        """Return the verified observation after checking or replacing a small binary.
 
         Use only where stale If-Match rejection has been tested for media uploads.
         Never fall back to an unconditional upload. Reconcile ambiguous writes
@@ -707,6 +707,7 @@ class GoogleDriveClient(GoogleBaseClient):
             raise DriveEffectUnconfirmed(
                 "Drive location or content differs after replacement"
             )
+        return actual
 
     def update_file(
         self,
@@ -1771,6 +1772,7 @@ def ensure_reserved_binary(
 
 class MoveResult(BaseModel):
     outcome: Literal["completed", "stale", "unsupported", "unconfirmed"]
+    observation: SourceObservation | None = None
 
 
 def checked_move(
@@ -1807,13 +1809,13 @@ def checked_move(
         actual = observe_drive(client, expected.id, root_id=expected.root_id)
     except (GoogleDriveError, ValueError):
         return MoveResult(outcome="unconfirmed")
-    return MoveResult(
-        outcome="completed"
-        if actual.parent_ids == (destination,)
+    if (
+        actual.parent_ids == (destination,)
         and not actual.trashed
         and (not expected.root_id or actual.relative_path)
-        else "unconfirmed"
-    )
+    ):
+        return MoveResult(outcome="completed", observation=actual)
+    return MoveResult(outcome="unconfirmed")
 
 
 __all__ = [

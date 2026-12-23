@@ -408,7 +408,9 @@ and returns its metadata and version ID only after stable byte readback.
 Use `GoogleDriveClient.replace_binary_if_match(expected, content)` with
 `observe_drive` for binary files up to 5 MiB. First verify that the target
 honors stale If-Match rejection on media PATCH. A changed file requires a
-strong ETag. Identical bytes skip the write. Both methods reconcile a lost
+strong ETag. Identical bytes skip the write. The Drive method returns the
+verified `SourceObservation` after checking the destination and reading back
+the exact bytes. Both methods reconcile a lost
 reply by reading the bound ID without replaying the upload. Callers handle
 conflicts and unresolved effects before retrying.
 
@@ -425,6 +427,9 @@ and verify its bytes and binding before use. Otherwise the caller checks
 the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.
+A completed move returns the destination readback in `MoveResult.observation`.
+Other outcomes leave it unset. The move verifies location. Compare the returned
+revision ID and checksum with the expected binary when content identity matters.
 
 For binary files, use `observe_drive(client, file_id).revision_id` to capture
 the content revision. Drive's file version can also advance on metadata edits.
