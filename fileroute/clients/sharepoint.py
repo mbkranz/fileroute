@@ -120,7 +120,7 @@ class SharepointClient(BaseClient):
             self.session.close()
 
     @classmethod
-    def build_default(cls) -> "SharepointClient":
+    def build_default(cls, *, interactive: bool = True) -> "SharepointClient":
         """Construct from environment variables / settings.
 
         Reads ``SHAREPOINT_AUTH_MODE``, ``AZURE_TENANT_ID``, ``AZURE_CLIENT_ID``,
@@ -131,7 +131,7 @@ class SharepointClient(BaseClient):
         from fileroute.auth.settings import MicrosoftAuthConfig
 
         config = MicrosoftAuthConfig()
-        auth = config.to_auth()
+        auth = config.to_auth(interactive=interactive)
         return cls(auth=auth, host_url=config.host_url)
 
     @classmethod
@@ -489,17 +489,8 @@ class SharepointClient(BaseClient):
             key: col["name"] for key, col in self.list_columns(drive_id, titles).items()
         }
 
-    def list_columns(
-        self, source: SharepointList | str, titles: Iterable[str]
-    ) -> dict[str, dict]:
-        """Return columns by display title. Drive IDs select library names only."""
-        if isinstance(titles, str):
-            raise TypeError("Pass a collection of column titles, not a single string")
-        requested = set(titles)
-        if not requested or any(
-            not isinstance(t, str) or not t.strip() for t in requested
-        ):
-            raise ValueError("Provide at least one nonblank SharePoint column title")
+    def column_definitions(self, source: SharepointList | str) -> list[dict]:
+        """Read all pages, retaining duplicate display titles. Drive IDs select names only."""
         if isinstance(source, SharepointList):
             columns = self._request_json(
                 source.endpoint + "/columns", sensitive=True
@@ -511,13 +502,27 @@ class SharepointClient(BaseClient):
             ).get("value")
         if not isinstance(columns, list):
             raise GraphApiDriveError("Invalid SharePoint column collection")
-        found = {}
-        names = set()
         for column in columns:
             if not isinstance(column, dict) or not isinstance(
                 column.get("displayName"), str
             ):
                 raise GraphApiDriveError("Invalid SharePoint column definition")
+        return columns
+
+    def list_columns(
+        self, source: SharepointList | str, titles: Iterable[str]
+    ) -> dict[str, dict]:
+        """Return columns by display title. Drive IDs select library names only."""
+        if isinstance(titles, str):
+            raise TypeError("Pass a collection of column titles, not a single string")
+        requested = set(titles)
+        if not requested or any(
+            not isinstance(t, str) or not t.strip() for t in requested
+        ):
+            raise ValueError("Provide at least one nonblank SharePoint column title")
+        found = {}
+        names = set()
+        for column in self.column_definitions(source):
             title = column["displayName"]
             if title not in requested:
                 continue

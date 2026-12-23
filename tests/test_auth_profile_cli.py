@@ -226,7 +226,7 @@ def test_check_rejects_wrong_provider_url_before_credentials(
     configure_s3(config)
     monkeypatch.setattr(
         profiles,
-        "build_profile_client",
+        "_build_client",
         lambda *args, **kwargs: pytest.fail(
             "provider mismatch must fail before credentials"
         ),
@@ -245,7 +245,7 @@ def test_check_rejects_wrong_provider_url_before_credentials(
         ],
     )
     assert result.exit_code != 0
-    assert "does not match" in result.output
+    assert "location requires" in result.output
 
 
 def test_check_is_noninteractive_and_does_not_claim_location_or_write_access(
@@ -500,3 +500,50 @@ def test_s3_location_check_rejects_denied_directory_metadata(
     assert calls
     assert "Could not read location metadata" in result.output
     assert "sensitive SDK response" not in result.output
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--config", "profiles.yaml", "--url", "s3://bucket/key"]]
+)
+def test_check_requires_a_url_or_an_explicit_profile(args):
+    result = runner.invoke(app, ["auth", "check", *args])
+    assert result.exit_code == 2
+    assert "--profile" in unstyle(result.output)
+
+
+def test_check_default_drive_credentials_never_prompt_or_expose_auth_errors(
+    monkeypatch,
+):
+    from fileroute.auth.google import GoogleAuth
+    from fileroute.clients.googledrive import GoogleDriveClient
+
+    monkeypatch.setenv("GOOGLE_AUTH_MODE", "user_oauth")
+    monkeypatch.setenv("GOOGLE_OAUTH_CREDENTIALS", "client.json")
+    calls = []
+
+    def login(**kwargs):
+        calls.append(kwargs["interactive"])
+        raise RuntimeError("private-auth-payload")
+
+    monkeypatch.setattr(GoogleAuth, "from_user_oauth", login)
+    args = [
+        "auth",
+        "check",
+        "--url",
+        "https://drive.google.com/drive/u/1/folders/fixture",
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert calls == [False]
+    assert "private-auth-payload" not in result.output
+
+    def resolve(self, location):
+        calls.append(location.service_id)
+
+    monkeypatch.setenv("GOOGLE_AUTH_MODE", "adc")
+    monkeypatch.setattr(GoogleAuth, "from_adc", lambda **kwargs: SimpleNamespace())
+    monkeypatch.setattr(GoogleDriveClient, "resolve_location", resolve)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert calls == [False, "fixture"]
+    assert "default credentials" in result.output

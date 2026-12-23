@@ -115,7 +115,7 @@ class S3Client(BaseClient):
             self.client.close()
 
     @classmethod
-    def build_default(cls) -> "S3Client":
+    def build_default(cls, *, interactive: bool = True) -> "S3Client":
         check_s3_credentials()
         return cls()
 

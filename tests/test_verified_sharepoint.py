@@ -337,3 +337,62 @@ def test_file_by_id_rejects_a_different_item_and_naive_version():
         client.get_file_metadata("drive", "other")
     with pytest.raises(GraphApiDriveError, match="time zone"):
         client.latest_version("drive", "file")
+
+
+def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+    from fileroute.cli import app
+
+    site = "https://norc.sharepoint.com/sites/demo"
+    url = site + "/Lists/Intake"
+    entry = {"id": "queue", "webUrl": url, "list": {"template": "genericList"}}
+    lookup = {
+        "displayName": "Source",
+        "name": "Source_0",
+        "lookup": {"listId": "tracker"},
+    }
+    title = {"displayName": "Title", "name": "Title", "text": {}}
+    lookup_list = (("GET", 200, {"id": "site"}), ("GET", 200, {"value": [entry]}))
+    session = Session(
+        *lookup_list,
+        *lookup_list,
+        ("GET", 200, {"value": [title, lookup]}),
+        ("GET", 200, {"id": "site"}),
+        ("GET", 200, {"value": [{"id": "drive", "name": "Tracker"}]}),
+        ("GET", 200, FOLDER),
+        ("GET", 200, {"id": "tracker"}),
+        ("GET", 200, {"value": [title]}),
+        *lookup_list,
+        ("GET", 200, {"value": [lookup]}),
+    )
+
+    def build(*, interactive):
+        assert not interactive
+        return SharepointClient(session=session, access_token="test")
+
+    monkeypatch.setattr(SharepointClient, "build_default", build)
+    runner = CliRunner()
+    assert runner.invoke(app, ["auth", "check", "--url", url]).exit_code == 0
+    args = ["sharepoint", "columns"]
+    selected = runner.invoke(app, [*args, url, "Source"])
+    assert selected.exit_code == 0, selected.output
+    assert json.loads(selected.output) == {
+        "siteId": "site",
+        "listId": "queue",
+        "columns": [lookup],
+    }
+    library = runner.invoke(app, [*args, site + "/Tracker/active"])
+    assert library.exit_code == 0, library.output
+    assert json.loads(library.output) == {
+        "siteId": "site",
+        "listId": "tracker",
+        "columns": [title],
+    }
+    assert runner.invoke(app, [*args, site]).exit_code == 2
+    assert runner.invoke(app, [*args, url, "source"]).exit_code == 1
+    assert not session.script
+    assert all(
+        "/content" not in path and "/items" not in path for _, path, _ in session.calls
+    )

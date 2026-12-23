@@ -10,6 +10,19 @@ supported targets through the CLI or Python API. Python 3.11+ is required.
 SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
+## Check access without a catalog
+
+```bash
+uv run fileroute auth check --url 'https://drive.google.com/drive/folders/FOLDER_ID'
+uv run fileroute sharepoint columns 'https://contoso.sharepoint.com/sites/data/Lists/Requests' Title Stage
+```
+
+Both commands read metadata with [provider defaults](docs/authentication.md#check-a-url)
+or an explicit `--profile NAME`. They never transfer file contents or test writes.
+For a library or folder URL, `sharepoint columns` shows the library schema.
+Omit titles to inspect all columns returned by Graph. Requested display titles
+must match exactly and uniquely.
+
 ## Catalogs and resources
 
 Both `plan_pull()` and `plan_push()` accept a path or a Python `Catalog`.
@@ -17,9 +30,6 @@ Use `load(path, resolve_references=True)` to expand links and retain the
 descriptor origins required for `pull(..., write=True)`. A catalog built
 entirely in memory can download files and return receipts without writeback.
 
-For SharePoint lists, `SharepointClient.parse_list_url(url)` checks the URL
-offline. `client.resolve_list(url)` checks the configured tenant and retrieves
-the list identity from Graph.
 If two catalogs share a Python resource object, select its qualified name to
 use the intended parent directory and destination.
 
@@ -242,9 +252,11 @@ and matches display titles exactly, including case. A missing or ambiguous
 title raises `GraphApiDriveError`. Resolve once per operation and reuse the
 mapping for verification. No columns are created or renamed.
 
-For a SharePoint list, use `client.resolve_list(url)` with its canonical
-`/sites/<site>/Lists/<name>` URL. Pass the returned list to `list_columns`,
-`list_item_ids` and `get_list_item`. Resolve document lookups with
+For a canonical `/sites/<site>/Lists/<name>` URL, use
+`SharepointClient.parse_list_url(url)` offline or `client.resolve_list(url)` to
+check the configured tenant and retrieve the Graph identity. Pass the returned
+list to `column_definitions` for all columns, or `list_columns` for exact titles.
+Use the same list with `list_item_ids` and `get_list_item`. Resolve document lookups with
 `library_list_id` and `lookup_drive_item`. For library fields use the drive ID
 and drive item ID together. Use the list item ETag for `update_fields_if_match`
 and the drive item ETag for `move_if_match`. Both methods send one conditional

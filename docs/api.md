@@ -206,7 +206,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def close(self) -> None`
     - Release owned transport resources; providers without any need no action.
-  - `def build_default(cls) -> 'BaseClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'BaseClient'`
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> ServiceItem`
   - `def recognizes_url(cls, url: str) -> bool`
@@ -625,7 +625,7 @@ Auto-generated from source signatures and docstrings.
 #### `S3Client`
 - Methods:
   - `def close(self) -> None`
-  - `def build_default(cls) -> 'S3Client'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'S3Client'`
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> 'S3Item'`
   - `def recognizes_url(cls, url: str) -> bool`
@@ -677,7 +677,7 @@ Auto-generated from source signatures and docstrings.
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
   - `def refresh(self) -> None`
-  - `def build_default(cls) -> 'GoogleBaseClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'GoogleBaseClient'`
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
     - Validate that Google credentials are available.
@@ -866,7 +866,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def to_scope_list(cls, value: str | list[str] | tuple[str, ...] | None) -> list[str]`
   - `def validate_for_mode(self) -> GoogleAuthConfig`
-  - `def to_auth(self) -> GoogleAuth`
+  - `def to_auth(self, *, interactive: bool = True) -> GoogleAuth`
     - Return a :class:`~fileroute.auth.google.GoogleAuth` for this configuration.
 
 #### `GoogleAuthMode`
@@ -884,7 +884,7 @@ Auto-generated from source signatures and docstrings.
   - `def normalize_host_url(cls, value: str | None) -> str`
   - `def to_scope_list(cls, value: str | list[str] | tuple[str, ...] | None) -> list[str]`
   - `def validate_for_mode(self) -> MicrosoftAuthConfig`
-  - `def to_auth(self) -> MicrosoftAuth`
+  - `def to_auth(self, *, interactive: bool = True) -> MicrosoftAuth`
     - Return a :class:`~fileroute.auth.microsoft.MicrosoftAuth` for this configuration.
 
 #### `MicrosoftAuthMode`
@@ -968,7 +968,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
-  - `def build_default(cls) -> 'SharepointClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'SharepointClient'`
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
     - Validate that Microsoft Graph credentials are available.
@@ -994,6 +994,8 @@ Auto-generated from source signatures and docstrings.
     - Request one same-drive move using the observed drive item ETag.
   - `def resolve_column_names(self, drive_id: str, titles: Iterable[str]) -> dict[str, str]`
     - Map exact visible library column titles to Graph field names.
+  - `def column_definitions(self, source: SharepointList | str) -> list[dict]`
+    - Read all pages, retaining duplicate display titles. Drive IDs select names only.
   - `def list_columns(self, source: SharepointList | str, titles: Iterable[str]) -> dict[str, dict]`
     - Return columns by display title. Drive IDs select library names only.
   - `def get_item_metadata(self, drive: str, *, item_path: str | None = None, item_id: str | None = None, fields: list[str] | None = None)`

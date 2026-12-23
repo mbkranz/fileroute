@@ -171,14 +171,16 @@ class GoogleBaseClient(BaseClient):
         )
 
     @classmethod
-    def build_default(cls) -> "GoogleBaseClient":
+    def build_default(cls, *, interactive: bool = True) -> "GoogleBaseClient":
         """Construct from environment variables / settings.
 
         Reads ``GOOGLE_AUTH_MODE`` (and associated credentials) from the
         environment or a ``.env`` file.  Override in concrete subclasses to
         return the exact subclass type.
         """
-        return cls(auth=GoogleAuth.from_settings())
+        from fileroute.auth.settings import GoogleAuthConfig
+
+        return cls(auth=GoogleAuthConfig().to_auth(interactive=interactive))
 
     @classmethod
     def check_auth(cls) -> None:
