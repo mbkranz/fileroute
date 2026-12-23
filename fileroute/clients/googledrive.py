@@ -459,73 +459,22 @@ class GoogleDriveClient(GoogleBaseClient):
             raise GoogleDriveError("Drive did not return one reserved ID")
         return ids[0]
 
-    def require_exclusive_writer(self, file_id: str, email: str) -> None:
-        """Require the current Drive user to be the sole listed writer.
-
-        Check inherited permissions too. Only readers may coexist with this
-        account. This observes access at check time, it does not lock a file.
-        """
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id) or not email.strip():
-            raise ValueError("Expected a Drive file ID and writer email")
-
-        def read(path: str, **params: str) -> dict:
-            response = self._request(
-                "GET",
-                f"{DRIVE_URL}/{path}",
-                params=params,
-                sensitive=True,
-                allow_redirects=False,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = None
-            if not isinstance(result, dict):
-                raise GoogleDriveError("Invalid Drive access response")
-            return result
-
-        user = read("about", fields="user(emailAddress,permissionId)").get("user")
-        if (
-            not isinstance(user, dict)
-            or user.get("emailAddress") != email
-            or not user.get("permissionId")
-        ):
-            raise GoogleDriveError("Unexpected Drive writer identity")
-        found = False
-        seen = set()
-        params = {
-            "fields": "nextPageToken,permissions(id,type,role,deleted)",
-            "supportsAllDrives": "true",
-        }
-        while True:
-            page = read(f"files/{file_id}/permissions", **params)
-            permissions = page.get("permissions")
-            if not isinstance(permissions, list):
-                raise GoogleDriveError("Missing Drive permissions")
-            for grant in permissions:
-                if not isinstance(grant, dict):
-                    raise GoogleDriveError("Invalid Drive permission")
-                if grant.get("role") == "reader":
-                    continue
-                if (
-                    grant.get("type") != "user"
-                    or grant.get("role") not in ("writer", "owner")
-                    or grant.get("id") != user["permissionId"]
-                    or grant.get("deleted")
-                ):
-                    raise GoogleDriveError(
-                        "Drive access is not exclusive to the approved writer"
-                    )
-                found = True
-            token = page.get("nextPageToken")
-            if token is None:
-                break
-            if not isinstance(token, str) or not token or token in seen:
-                raise GoogleDriveError("Invalid Drive permission pagination")
-            seen.add(token)
-            params["pageToken"] = token
-        if not found:
-            raise GoogleDriveError("Missing approved Drive writer permission")
+    def current_user_email(self) -> str:
+        """Return the effective Drive identity, including delegated credentials."""
+        response = self._request(
+            "GET",
+            f"{DRIVE_URL}/about",
+            params={"fields": "user(emailAddress)"},
+            sensitive=True,
+            allow_redirects=False,
+        )
+        try:
+            email = response.json()["user"]["emailAddress"]
+        except (ValueError, KeyError, TypeError):
+            raise GoogleDriveError("Missing Drive account email") from None
+        if not isinstance(email, str) or not email.strip():
+            raise GoogleDriveError("Invalid Drive account email")
+        return email
 
     def get_file_with_etag(self, file_id: str) -> tuple[GDriveApiFile, str | None]:
         response = self._request(
@@ -727,6 +676,70 @@ class GoogleDriveClient(GoogleBaseClient):
             supports_all_drives=supports_all_drives,
         )
         return GDriveItem._from_api_response(GDriveApiFile(**response), self)
+
+    def replace_binary_if_match(
+        self, expected: SourceObservation, content: bytes
+    ) -> SourceObservation:
+        """Return the verified observation after checking or replacing a small binary.
+
+        Use only where stale If-Match rejection has been tested for media uploads.
+        Never fall back to an unconditional upload. Reconcile ambiguous writes
+        by ID, location, checksum and downloaded bytes without replaying them.
+        """
+        if (
+            not isinstance(content, bytes)
+            or not 0 < len(content) <= self._multipart_limit
+            or expected.trashed
+            or not expected.version
+            or not expected.checksum
+            or expected.mime_type.startswith("application/vnd.google-apps.")
+        ):
+            raise ValueError(
+                "Expected a versioned Drive binary and 1 byte to 5 MiB of data"
+            )
+        digest = sha256(content).hexdigest()
+        key = expected.id
+        if digest != expected.checksum:
+            item, tag = self.get_file_with_etag(key)
+            if not tag or not re.fullmatch(r'"[!#-~]+"', tag):
+                raise ValueError("Conditional Drive replacement requires a strong ETag")
+            if not expected.same_revision(
+                _observe_file(self, key, item, expected.root_id)
+            ):
+                raise GoogleDriveError(
+                    "Drive file changed before replacement", status_code=412
+                )
+            try:
+                self._request(
+                    "PATCH",
+                    f"{UPLOAD_URL}/{key}",
+                    params={"supportsAllDrives": "true", "uploadType": "media"},
+                    headers={"If-Match": tag, "Content-Type": expected.mime_type},
+                    data=content,
+                    allow_redirects=False,
+                )
+            except GoogleDriveError as exc:
+                if not _ambiguous_write(exc):
+                    raise
+        try:
+            data = self.download_file(key)
+            actual = observe_drive(self, key, root_id=expected.root_id)
+        except (GoogleDriveError, ValueError) as exc:
+            raise DriveEffectUnconfirmed("Cannot verify the Drive replacement") from exc
+        if (
+            actual.trashed
+            or actual.name != expected.name
+            or actual.parent_ids != expected.parent_ids
+            or actual.relative_path != expected.relative_path
+            or actual.mime_type != expected.mime_type
+            or not actual.version
+            or actual.checksum != digest
+            or data != content
+        ):
+            raise DriveEffectUnconfirmed(
+                "Drive location or content differs after replacement"
+            )
+        return actual
 
     def update_file(
         self,

@@ -796,8 +796,8 @@ Auto-generated from source signatures and docstrings.
     - List all Shared Drives the authenticated user has access to.
   - `def reserve_file_id(self) -> str`
     - Reserve one ID for a retryable binary file creation.
-  - `def require_exclusive_writer(self, file_id: str, email: str) -> None`
-    - Require the current Drive user to be the sole listed writer.
+  - `def current_user_email(self) -> str`
+    - Return the effective Drive identity, including delegated credentials.
   - `def get_file_with_etag(self, file_id: str) -> tuple[GDriveApiFile, str | None]`
   - `def move_if_match(self, file_id: str, parent: str, destination: str, etag: str) -> None`
     - Send one conditional move. Checked callers must verify provider support and outcome.
@@ -809,6 +809,8 @@ Auto-generated from source signatures and docstrings.
   - `def export_file(self, file_id: str, mime_type: Optional[str] = None, output_path: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
   - `def create_file(self, name: str, parent_id: str, content: bytes | Path, mime_type: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, supports_all_drives: bool = True, **kwargs) -> GDriveItem`
     - Create a binary file in a folder, including an empty file.
+  - `def replace_binary_if_match(self, expected: SourceObservation, content: bytes) -> SourceObservation`
+    - Return the verified observation after checking or replacing a small binary.
   - `def update_file(self, id: str, params: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None, file_in_bytes_or_path: str | Path | bytes | None = None, mime_type: Optional[str] = None, **kwargs) -> GDriveItem`
     - Replace content by file ID, or patch metadata/move without content.
   - `def create_folder(self, parent_folder_id: str, name: str) -> GDriveItem`

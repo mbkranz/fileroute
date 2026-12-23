@@ -636,3 +636,15 @@ def test_exact_file_url_updates_its_id_and_rejects_native_documents(
             local,
         )
     assert len(session.calls) == 3
+
+
+def test_read_effective_drive_identity():
+    session = DummySession([
+        DummyResponse(payload={"user": {"emailAddress": "user@example.org"}}),
+        DummyResponse(payload={"user": {}}),
+    ])
+    client = GoogleDriveClient(credentials=DummyCreds(), session=session)
+    assert client.current_user_email() == "user@example.org"
+    assert session.calls[0][1].endswith("/about")
+    with pytest.raises(GoogleDriveError, match="email"):
+        client.current_user_email()

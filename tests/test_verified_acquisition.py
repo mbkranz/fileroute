@@ -373,3 +373,53 @@ def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
             drive, source, link / "capture", export_mime="application/example"
         )
     assert (actual / "capture").read_bytes() == b"original"
+
+
+@pytest.mark.parametrize(
+    "case", ["lost", "stale", "moved", "missing", "different", "same", "conflict"]
+)
+def test_drive_conditional_replacement(case):
+    from fileroute.clients.googledrive import GoogleDriveClient, DriveEffectUnconfirmed
+
+    drive = Drive()
+    item = drive.files["doc"]
+    item.mimeType = "text/csv"
+    digest = sha256(b"new").hexdigest()
+    item.sha256Checksum = digest if case == "same" else "old"
+    before = observe_drive(drive, "doc")
+    if case == "stale":
+        item.version = "2"
+    client = GoogleDriveClient.__new__(GoogleDriveClient)
+    client.get_file = drive.get_file
+    client.get_file_with_etag = lambda key: (
+        drive.get_file(key),
+        None if case == "missing" else '"tag"',
+    )
+    client.download_file = Mock(return_value=b"bad" if case == "different" else b"new")
+
+    def patch(method, url, **kwargs):
+        assert method == "PATCH" and url.endswith("/doc")
+        assert kwargs["headers"]["If-Match"] == '"tag"' and kwargs["data"] == b"new"
+        if case == "conflict":
+            raise GoogleDriveError("stale", status_code=412)
+        item.version = "2"
+        item.sha256Checksum = digest
+        if case == "moved":
+            item.parents = ["other"]
+        if case == "lost":
+            raise GoogleDriveError("lost")
+
+    client._request = Mock(side_effect=patch)
+    if case in ("same", "lost"):
+        actual = client.replace_binary_if_match(before, b"new")
+        assert actual == observe_drive(drive, "doc")
+        client.download_file.assert_called_once_with("doc")
+    else:
+        error = {
+            "missing": ValueError,
+            "stale": GoogleDriveError,
+            "conflict": GoogleDriveError,
+        }.get(case, DriveEffectUnconfirmed)
+        with pytest.raises(error):
+            client.replace_binary_if_match(before, b"new")
+    assert client._request.call_count == int(case not in ("stale", "missing", "same"))

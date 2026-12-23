@@ -304,32 +304,3 @@ def test_literal_grid_checks_identity_and_clears_the_whole_owned_area():
         with pytest.raises(ValueError):
             sheet.replace_grid("A1:B3", invalid_rows)
     session.request.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "other", ["reader", "writer", "organizer", "commenter", "unknown"]
-)
-def test_only_authenticated_writer_and_readers_across_drive_pages(other):
-    session = Mock()
-    drive = GoogleDriveClient(credentials=Credentials(token="test"), session=session)
-    email = "writer@example.org"
-
-    def reply(data):
-        response = Mock(status_code=200, ok=True)
-        response.json.return_value = data
-        return response
-
-    session.request.side_effect = [
-        reply({"user": {"emailAddress": email, "permissionId": "user"}}),
-        reply({
-            "permissions": [{"type": "user", "id": "user", "role": "writer"}],
-            "nextPageToken": "more",
-        }),
-        reply({"permissions": [{"type": "group", "id": "other", "role": other}]}),
-    ]
-    if other == "reader":
-        drive.require_exclusive_writer("book", email)
-    else:
-        with pytest.raises(RemoteApiError, match="exclusive"):
-            drive.require_exclusive_writer("book", email)
-    assert session.request.call_args.kwargs["params"]["pageToken"] == "more"
