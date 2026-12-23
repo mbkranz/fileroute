@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from fileroute.models import Catalog, Resource, Location, ServiceType
+from fileroute.models import Catalog, CatalogLink, Resource, Location, ServiceType
 from fileroute.clients import get_provider
 from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import DEFAULT_EXPORTS
@@ -196,10 +196,9 @@ def _promote(source: Path, target: Path, root: Path) -> None:
 
 
 def _scope(
-    descriptor: Path, selector: str | None, recursive: bool
+    document: Catalog, selector: str | None, recursive: bool
 ) -> tuple[Catalog, Catalog | Resource | None, list[EntityPath]]:
-    """Expand links and select the same registered subtree for pull and push."""
-    document = load(descriptor, resolve_references=True)
+    """Select the same registered subtree for pull and push."""
     selected = find(document, selector) if selector is not None else None
     if isinstance(selected, Location):
         raise ValueError(
@@ -210,6 +209,10 @@ def _scope(
     if recursive:
         _recursive_scope(selected)
     rows = list(walk(document, include_self=True))
+    if any(isinstance(row.model, CatalogLink) for row in rows):
+        raise ValueError(
+            "Load linked catalogs with resolve_references=True before planning"
+        )
     if selected is not None:
         pointer = next(row.json_pointer for row in rows if row.model is selected)
         rows = [
@@ -267,7 +270,9 @@ def plan_pull(
     not a download instruction. Targets are never used for retrieval.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected, rows = _scope(descriptor, selector, recursive)
+    document, selected, rows = _scope(
+        load(descriptor, resolve_references=True), selector, recursive
+    )
     descriptors = {
         row.origin_descriptor for row in walk(document, include_self=True)
     } - {None}
@@ -835,7 +840,7 @@ def _destination_key(entry: PushEntry) -> str:
 
 
 def plan_push(
-    descriptor: Path,
+    descriptor: Path | Catalog,
     *,
     root: Path | None = None,
     selector: str | None = None,
@@ -843,6 +848,7 @@ def plan_push(
 ) -> tuple[PushEntry, ...]:
     """Publish path to targets, never sources; validate everything before auth.
 
+    Pass a descriptor path or an in-memory Catalog with all links expanded.
     Paths compose through containing catalogs under root (cwd by default). Catalog targets are folders;
     children inherit them using paths relative to the declaring catalog's path,
     or root when absent. Explicit child targets replace inherited ones; {} opts
@@ -851,7 +857,12 @@ def plan_push(
     directory targets without an entityType hint.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected, rows = _scope(descriptor, selector, recursive)
+    document = (
+        descriptor
+        if isinstance(descriptor, Catalog)
+        else load(descriptor, resolve_references=True)
+    )
+    document, selected, rows = _scope(document, selector, recursive)
     entries: list[PushEntry] = []
     destinations: dict[str, PushEntry] = {}
 

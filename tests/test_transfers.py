@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 from fileroute.cli import app
-from fileroute.descriptor import save
+from fileroute.descriptor import load, save
 from fileroute.models import Catalog, Resource, Location, ServiceType
 from fileroute.transfer import PushEntry, plan_push, push, plan_pull, pull
 
@@ -47,6 +47,11 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
         },
     )
     plan = plan_push(path, root=tmp_path)
+    assert plan_push(load(path), root=tmp_path) == plan
+    with pytest.raises(ValueError, match="resolve_references"):
+        plan_push(
+            Catalog(catalogs={"linked": {"descriptor": "other.yaml"}}), root=tmp_path
+        )
     assert [entry.destination for entry in plan] == [
         REMOTE + "/one.docx",
         REMOTE + "/renamed.docx",

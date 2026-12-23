@@ -12,6 +12,10 @@ Pull and push infer the built-in DOCX/Markdown review conversion from source, lo
 
 ## Catalogs and resources
 
+Python callers can pass a constructed `Catalog` directly to
+`fileroute.transfer.plan_push(catalog, root=project_root)`. For linked files,
+pass the descriptor path or use `load(path, resolve_references=True)` first.
+
 A catalog groups registered files and can declare shared source and target
 folders. Each resource has a local file path relative to its catalog. The
 qualified key identifies the resource, even when its remote file is renamed.
