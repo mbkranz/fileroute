@@ -1,4 +1,6 @@
 from pathlib import Path
+from unittest.mock import Mock
+from hashlib import sha256
 
 import pytest
 
@@ -150,6 +152,59 @@ def test_reserved_upload_lost_response_and_unsupported_and_stale_move(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "moved",
+        "bad-bytes",
+        "changed",
+        "wrong-source",
+        "renamed",
+        "wrong-checksum",
+    ],
+)
+def test_reservation_can_verify_one_retained_revision(case):
+    from fileroute.clients.googledrive import DriveEffectUnconfirmed
+
+    drive = Drive()
+    digest = sha256(b"approved").hexdigest()
+    file = drive.files["doc"]
+    file.mimeType = "application/binary"
+    file.headRevisionId = "r1"
+    file.sha256Checksum = "0" * 64 if case == "wrong-checksum" else digest
+    if case == "moved":
+        file.parents = ["elsewhere"]
+
+    def read(*args, **kwargs):
+        file.version = "2"
+        if case == "changed":
+            file.headRevisionId = "r2"
+        return b"bad" if case == "bad-bytes" else b"approved"
+
+    drive.read_binary_revision = Mock(side_effect=read)
+    options = dict(
+        parent="folder",
+        name="Other" if case == "renamed" else "Proposal",
+        properties={},
+        mime_type=file.mimeType,
+        source=b"approved",
+        retain_revision_sha256=digest,
+    )
+    if case == "wrong-source":
+        options["source"] = b"wrong"
+    if case == "ok":
+        assert ensure_reserved_binary(drive, "doc", **options).revision_id == "r1"
+    else:
+        invalid = case in ("moved", "wrong-source", "renamed", "wrong-checksum")
+        with pytest.raises(ValueError if invalid else DriveEffectUnconfirmed):
+            ensure_reserved_binary(drive, "doc", **options)
+        if invalid:
+            drive.read_binary_revision.assert_not_called()
+            return
+    drive.read_binary_revision.assert_called_once_with("doc", "r1", retain=True)
+
+
 def test_segment_inventory_skips_other_roots_and_compares_the_live_path(tmp_path):
     from fileroute.discovery import discover_report
     from fileroute.acquisition import discovered_drive_file
@@ -296,16 +351,13 @@ def test_checked_move_compares_the_etagged_observation_and_reads_back_the_effect
         raise GoogleDriveError("Lost response")
 
     drive.move_if_match = move
-    assert (
-        checked_move(drive, source, "root", conditional_supported=True).outcome
-        == "completed"
-    )
+    moved = checked_move(drive, source, "root", conditional_supported=True)
+    assert moved.outcome == "completed"
+    assert moved.observation == observe_drive(drive, "doc", root_id="root")
     drive.files["doc"].parents = ["folder"]
     drive.move_if_match = lambda *args: None
-    assert (
-        checked_move(drive, source, "root", conditional_supported=True).outcome
-        == "unconfirmed"
-    )
+    failed = checked_move(drive, source, "root", conditional_supported=True)
+    assert failed.outcome == "unconfirmed" and failed.observation is None
 
 
 def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
@@ -321,3 +373,53 @@ def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
             drive, source, link / "capture", export_mime="application/example"
         )
     assert (actual / "capture").read_bytes() == b"original"
+
+
+@pytest.mark.parametrize(
+    "case", ["lost", "stale", "moved", "missing", "different", "same", "conflict"]
+)
+def test_drive_conditional_replacement(case):
+    from fileroute.clients.googledrive import GoogleDriveClient, DriveEffectUnconfirmed
+
+    drive = Drive()
+    item = drive.files["doc"]
+    item.mimeType = "text/csv"
+    digest = sha256(b"new").hexdigest()
+    item.sha256Checksum = digest if case == "same" else "old"
+    before = observe_drive(drive, "doc")
+    if case == "stale":
+        item.version = "2"
+    client = GoogleDriveClient.__new__(GoogleDriveClient)
+    client.get_file = drive.get_file
+    client.get_file_with_etag = lambda key: (
+        drive.get_file(key),
+        None if case == "missing" else '"tag"',
+    )
+    client.download_file = Mock(return_value=b"bad" if case == "different" else b"new")
+
+    def patch(method, url, **kwargs):
+        assert method == "PATCH" and url.endswith("/doc")
+        assert kwargs["headers"]["If-Match"] == '"tag"' and kwargs["data"] == b"new"
+        if case == "conflict":
+            raise GoogleDriveError("stale", status_code=412)
+        item.version = "2"
+        item.sha256Checksum = digest
+        if case == "moved":
+            item.parents = ["other"]
+        if case == "lost":
+            raise GoogleDriveError("lost")
+
+    client._request = Mock(side_effect=patch)
+    if case in ("same", "lost"):
+        actual = client.replace_binary_if_match(before, b"new")
+        assert actual == observe_drive(drive, "doc")
+        client.download_file.assert_called_once_with("doc")
+    else:
+        error = {
+            "missing": ValueError,
+            "stale": GoogleDriveError,
+            "conflict": GoogleDriveError,
+        }.get(case, DriveEffectUnconfirmed)
+        with pytest.raises(error):
+            client.replace_binary_if_match(before, b"new")
+    assert client._request.call_count == int(case not in ("stale", "missing", "same"))

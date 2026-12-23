@@ -2,6 +2,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import json
 import mimetypes
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
@@ -46,6 +47,7 @@ class GDriveApiFile(pydantic.BaseModel, validate_assignment=True):
     trashed: bool | None = None
     # Optional Drive observations, not downloaded-content integrity receipts.
     version: str | None = None
+    headRevisionId: str | None = None
     modifiedTime: str | None = None
     md5Checksum: str | None = None
     sha256Checksum: str | None = None
@@ -169,14 +171,16 @@ class GoogleBaseClient(BaseClient):
         )
 
     @classmethod
-    def build_default(cls) -> "GoogleBaseClient":
+    def build_default(cls, *, interactive: bool = True) -> "GoogleBaseClient":
         """Construct from environment variables / settings.
 
         Reads ``GOOGLE_AUTH_MODE`` (and associated credentials) from the
         environment or a ``.env`` file.  Override in concrete subclasses to
         return the exact subclass type.
         """
-        return cls(auth=GoogleAuth.from_settings())
+        from fileroute.auth.settings import GoogleAuthConfig
+
+        return cls(auth=GoogleAuthConfig().to_auth(interactive=interactive))
 
     @classmethod
     def check_auth(cls) -> None:
@@ -225,6 +229,15 @@ ALT_EXPORTS = {
     "csv": "text/csv",
     "pdf": "application/pdf",
 }
+
+
+def _ambiguous_write(error: GoogleDriveError) -> bool:
+    """Read back the exact target after a timeout, rate limit or server failure."""
+    status = error.status_code
+    return (
+        status in (None, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+        or status >= 500
+    )
 
 
 class GoogleDriveClient(GoogleBaseClient):
@@ -477,6 +490,46 @@ class GoogleDriveClient(GoogleBaseClient):
 
         return GDriveApiFile(**response.json())
 
+    def read_binary_revision(
+        self, file_id: str, revision_id: str, *, retain: bool = False
+    ) -> bytes:
+        """Read one retained Drive blob revision, never the current file by fallback.
+
+        Pass the binary file's headRevisionId, not its metadata version. With
+        retain=True, explicitly set keepForever if needed and verify the result.
+        The caller decides retention policy and verifies the returned bytes.
+        """
+        if not all(
+            re.fullmatch(r"[A-Za-z0-9_-]+", value) for value in (file_id, revision_id)
+        ):
+            raise ValueError("Expected a Drive file ID and binary revision ID")
+        endpoint = f"{DRIVE_URL}/files/{file_id}/revisions/{revision_id}"
+        fields = {"fields": "id,keepForever,mimeType"}
+
+        def retained() -> bool:
+            data = self._request("GET", endpoint, params=fields).json()
+            mime = data.get("mimeType")
+            if (
+                data.get("id") != revision_id
+                or not mime
+                or mime.startswith("application/vnd.google-apps.")
+            ):
+                raise GoogleDriveError("Expected the requested binary Drive revision")
+            return data.get("keepForever") is True
+
+        if not retained():
+            if not retain:
+                raise GoogleDriveError("Drive revision is not retained")
+            try:
+                self._request("PATCH", endpoint, json={"keepForever": True})
+            except GoogleDriveError as exc:
+                if not _ambiguous_write(exc):
+                    raise
+                # A lost response may still have committed the retention change.
+            if not retained():
+                raise GoogleDriveError("Could not confirm Drive revision retention")
+        return self._request("GET", endpoint, params={"alt": "media"}).content
+
     def infer_export_mime_type(self, file_id: str) -> Optional[str]:
         file_metadata = self.get_file(file_id, fields="mimeType")
         source_mime = file_metadata.mimeType or ""
@@ -591,6 +644,70 @@ class GoogleDriveClient(GoogleBaseClient):
             supports_all_drives=supports_all_drives,
         )
         return GDriveItem._from_api_response(GDriveApiFile(**response), self)
+
+    def replace_binary_if_match(
+        self, expected: SourceObservation, content: bytes
+    ) -> SourceObservation:
+        """Return the verified observation after checking or replacing a small binary.
+
+        Use only where stale If-Match rejection has been tested for media uploads.
+        Never fall back to an unconditional upload. Reconcile ambiguous writes
+        by ID, location, checksum and downloaded bytes without replaying them.
+        """
+        if (
+            not isinstance(content, bytes)
+            or not 0 < len(content) <= self._multipart_limit
+            or expected.trashed
+            or not expected.version
+            or not expected.checksum
+            or expected.mime_type.startswith("application/vnd.google-apps.")
+        ):
+            raise ValueError(
+                "Expected a versioned Drive binary and 1 byte to 5 MiB of data"
+            )
+        digest = sha256(content).hexdigest()
+        key = expected.id
+        if digest != expected.checksum:
+            item, tag = self.get_file_with_etag(key)
+            if not tag or not re.fullmatch(r'"[!#-~]+"', tag):
+                raise ValueError("Conditional Drive replacement requires a strong ETag")
+            if not expected.same_revision(
+                _observe_file(self, key, item, expected.root_id)
+            ):
+                raise GoogleDriveError(
+                    "Drive file changed before replacement", status_code=412
+                )
+            try:
+                self._request(
+                    "PATCH",
+                    f"{UPLOAD_URL}/{key}",
+                    params={"supportsAllDrives": "true", "uploadType": "media"},
+                    headers={"If-Match": tag, "Content-Type": expected.mime_type},
+                    data=content,
+                    allow_redirects=False,
+                )
+            except GoogleDriveError as exc:
+                if not _ambiguous_write(exc):
+                    raise
+        try:
+            data = self.download_file(key)
+            actual = observe_drive(self, key, root_id=expected.root_id)
+        except (GoogleDriveError, ValueError) as exc:
+            raise DriveEffectUnconfirmed("Cannot verify the Drive replacement") from exc
+        if (
+            actual.trashed
+            or actual.name != expected.name
+            or actual.parent_ids != expected.parent_ids
+            or actual.relative_path != expected.relative_path
+            or actual.mime_type != expected.mime_type
+            or not actual.version
+            or actual.checksum != digest
+            or data != content
+        ):
+            raise DriveEffectUnconfirmed(
+                "Drive location or content differs after replacement"
+            )
+        return actual
 
     def update_file(
         self,
@@ -975,8 +1092,18 @@ class GoogleDriveClient(GoogleBaseClient):
         return self.get_from_path(location.drive, path)
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
-        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+        if (
+            location.uri
+            or location.locate_by
+            or (
+                location.path
+                and not location.remote_path
+                and "://" not in location.path
+                and not location.service_id
+            )
+        ):
             from fileroute.resolution import target_address
+
             location = target_address(location)
         item = self.get_from_location(location)
         context = {
@@ -1508,6 +1635,7 @@ class SourceObservation(BaseModel):
     root_id: str | None = None
     relative_path: str | None = None
     checksum: str | None = None
+    revision_id: str | None = None
 
     def same_revision(self, other: SourceObservation) -> bool:
         """Compare provider identity, content and location facts independent of presentation URLs."""
@@ -1532,6 +1660,7 @@ class SourceObservation(BaseModel):
             trashed=trashed,
             properties=item.appProperties,
             checksum=item.sha256Checksum,
+            revision_id=item.headRevisionId,
             root_id=root_id,
             relative_path=relative_path,
         )
@@ -1567,13 +1696,23 @@ def ensure_reserved_binary(
     *,
     parent: str,
     name: str,
-    source: Path,
+    source: bytes | Path,
     mime_type: str,
     properties: dict[str, str],
+    retain_revision_sha256: str | None = None,
 ) -> SourceObservation:
-    """Create at most one binary object, verifying ownership after a conflict or lost response."""
+    """Create or recover one binary by reserved ID without replaying an uncertain write.
+
+    With a retention digest, verify the intended destination and content before
+    retaining the head revision. Read that revision once and recheck its binding.
+    """
     if mime_type.startswith("application/vnd.google-apps."):
         raise ValueError("Reserved ID creation requires a binary MIME type")
+    if retain_revision_sha256 is not None:
+        if isinstance(source, Path):
+            source = source.read_bytes()
+        if sha256(source).hexdigest() != retain_revision_sha256:
+            raise ValueError("The source differs from the expected retention digest")
     try:
         file = observe_drive(client, file_id)
     except GoogleDriveError as exc:
@@ -1588,9 +1727,8 @@ def ensure_reserved_binary(
                 metadata={"id": file_id, "appProperties": properties},
             )
         except GoogleDriveError as write_error:
-            if (
-                write_error.status_code not in (None, 409, 408, 429)
-                and write_error.status_code < 500
+            if write_error.status_code != HTTPStatus.CONFLICT and not _ambiguous_write(
+                write_error
             ):
                 raise
         try:
@@ -1601,11 +1739,40 @@ def ensure_reserved_binary(
             ) from read_error
     if file.trashed or file.mime_type != mime_type or file.properties != properties:
         raise ValueError("Reserved Drive file differs from its expected binding")
-    return file
+    if retain_revision_sha256 is None:
+        return file
+    if (
+        file.parent_ids != (parent,)
+        or file.name != name
+        or not file.version
+        or not file.revision_id
+        or file.checksum != retain_revision_sha256
+    ):
+        raise ValueError("Reserved Drive destination or content differs")
+    try:
+        data = client.read_binary_revision(file_id, file.revision_id, retain=True)
+        current = observe_drive(client, file_id)
+    except (GoogleDriveError, ValueError) as exc:
+        raise DriveEffectUnconfirmed(
+            "Could not verify retained Drive revision"
+        ) from exc
+    # Retention can change metadata. Require the same binary revision and binding.
+    if (
+        data != source
+        or not current.version
+        or not file.model_copy(update={"version": current.version}).same_revision(
+            current
+        )
+    ):
+        raise DriveEffectUnconfirmed(
+            "Drive content or binding changed during retention"
+        )
+    return current
 
 
 class MoveResult(BaseModel):
     outcome: Literal["completed", "stale", "unsupported", "unconfirmed"]
+    observation: SourceObservation | None = None
 
 
 def checked_move(
@@ -1642,13 +1809,13 @@ def checked_move(
         actual = observe_drive(client, expected.id, root_id=expected.root_id)
     except (GoogleDriveError, ValueError):
         return MoveResult(outcome="unconfirmed")
-    return MoveResult(
-        outcome="completed"
-        if actual.parent_ids == (destination,)
+    if (
+        actual.parent_ids == (destination,)
         and not actual.trashed
         and (not expected.root_id or actual.relative_path)
-        else "unconfirmed"
-    )
+    ):
+        return MoveResult(outcome="completed", observation=actual)
+    return MoveResult(outcome="unconfirmed")
 
 
 __all__ = [

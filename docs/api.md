@@ -206,7 +206,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def close(self) -> None`
     - Release owned transport resources; providers without any need no action.
-  - `def build_default(cls) -> 'BaseClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'BaseClient'`
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> ServiceItem`
   - `def recognizes_url(cls, url: str) -> bool`
@@ -225,9 +225,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
+- `def plan_pull(descriptor: Path | Catalog, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
   - Plan remote sources to local paths, offline.
-- `def plan_push(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PushEntry, ...]`
+- `def plan_push(descriptor: Path | Catalog, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
 - `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, write: bool = False) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
@@ -331,12 +331,13 @@ Auto-generated from source signatures and docstrings.
 ### Classes
 
 #### `Counterpart`
-- A selected location, its declaring catalog and any child-relative address.
+- An authored location, its scope and its parsed address for offline planning.
 - Fields:
   - `location: Location`
   - `owner: str`
   - `relative: str | None`
   - `boundaries: tuple[Location, ...]`
+  - `address: Location | None`
 - Methods:
   - `def as_dict(self) -> dict`
 
@@ -624,7 +625,7 @@ Auto-generated from source signatures and docstrings.
 #### `S3Client`
 - Methods:
   - `def close(self) -> None`
-  - `def build_default(cls) -> 'S3Client'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'S3Client'`
   - `def check_auth(cls) -> None`
   - `def get_from_weburl(self, url: str) -> 'S3Item'`
   - `def recognizes_url(cls, url: str) -> bool`
@@ -661,8 +662,8 @@ Auto-generated from source signatures and docstrings.
 
 - `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
   - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
-- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
-  - Create at most one binary object, verifying ownership after a conflict or lost response.
+- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: bytes | Path, mime_type: str, properties: dict[str, str], retain_revision_sha256: str | None = None) -> SourceObservation`
+  - Create or recover one binary by reserved ID without replaying an uncertain write.
 - `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
   - Move only with operator-verified conditional support, then read back the exact ID.
 
@@ -676,7 +677,7 @@ Auto-generated from source signatures and docstrings.
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
   - `def refresh(self) -> None`
-  - `def build_default(cls) -> 'GoogleBaseClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'GoogleBaseClient'`
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
     - Validate that Google credentials are available.
@@ -697,11 +698,15 @@ Auto-generated from source signatures and docstrings.
   - `def move_if_match(self, file_id: str, parent: str, destination: str, etag: str) -> None`
     - Send one conditional move. Checked callers must verify provider support and outcome.
   - `def get_file(self, file_id: str, **kwargs) -> GDriveApiFile`
+  - `def read_binary_revision(self, file_id: str, revision_id: str, *, retain: bool = False) -> bytes`
+    - Read one retained Drive blob revision, never the current file by fallback.
   - `def infer_export_mime_type(self, file_id: str) -> Optional[str]`
   - `def download_file(self, file_id: str, output_path: Optional[str] = None, mime_type: Optional[str] = None, acknowledge_abuse: bool = False, byte_range: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
   - `def export_file(self, file_id: str, mime_type: Optional[str] = None, output_path: Optional[str] = None, supports_all_drives: bool = True, **kwargs) -> Union[bytes, str]`
   - `def create_file(self, name: str, parent_id: str, content: bytes | Path, mime_type: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, supports_all_drives: bool = True, **kwargs) -> GDriveItem`
     - Create a binary file in a folder, including an empty file.
+  - `def replace_binary_if_match(self, expected: SourceObservation, content: bytes) -> SourceObservation`
+    - Return the verified observation after checking or replacing a small binary.
   - `def update_file(self, id: str, params: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None, file_in_bytes_or_path: str | Path | bytes | None = None, mime_type: Optional[str] = None, **kwargs) -> GDriveItem`
     - Replace content by file ID, or patch metadata/move without content.
   - `def create_folder(self, parent_folder_id: str, name: str) -> GDriveItem`
@@ -765,6 +770,7 @@ Auto-generated from source signatures and docstrings.
   - `root_id: str | None`
   - `relative_path: str | None`
   - `checksum: str | None`
+  - `revision_id: str | None`
 - Methods:
   - `def same_revision(self, other: SourceObservation) -> bool`
     - Compare provider identity, content and location facts independent of presentation URLs.
@@ -775,6 +781,7 @@ Auto-generated from source signatures and docstrings.
 #### `MoveResult`
 - Fields:
   - `outcome: Literal['completed', 'stale', 'unsupported', 'unconfirmed']`
+  - `observation: SourceObservation | None`
 
 
 ## `fileroute.auth.google`
@@ -860,7 +867,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def to_scope_list(cls, value: str | list[str] | tuple[str, ...] | None) -> list[str]`
   - `def validate_for_mode(self) -> GoogleAuthConfig`
-  - `def to_auth(self) -> GoogleAuth`
+  - `def to_auth(self, *, interactive: bool = True) -> GoogleAuth`
     - Return a :class:`~fileroute.auth.google.GoogleAuth` for this configuration.
 
 #### `GoogleAuthMode`
@@ -878,7 +885,7 @@ Auto-generated from source signatures and docstrings.
   - `def normalize_host_url(cls, value: str | None) -> str`
   - `def to_scope_list(cls, value: str | list[str] | tuple[str, ...] | None) -> list[str]`
   - `def validate_for_mode(self) -> MicrosoftAuthConfig`
-  - `def to_auth(self) -> MicrosoftAuth`
+  - `def to_auth(self, *, interactive: bool = True) -> MicrosoftAuth`
     - Return a :class:`~fileroute.auth.microsoft.MicrosoftAuth` for this configuration.
 
 #### `MicrosoftAuthMode`
@@ -962,7 +969,7 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
-  - `def build_default(cls) -> 'SharepointClient'`
+  - `def build_default(cls, *, interactive: bool = True) -> 'SharepointClient'`
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
     - Validate that Microsoft Graph credentials are available.
@@ -970,8 +977,28 @@ Auto-generated from source signatures and docstrings.
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.
+  - `def parse_list_url(cls, url: str, *, host_url: str | None = None) -> str`
+    - Validate a canonical list URL offline and return its decoded site name.
+  - `def resolve_list(self, url: str) -> SharepointList`
+    - Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant.
+  - `def library_list_id(self, drive_id: str) -> str`
+    - Identify the backing list for a document library lookup.
+  - `def lookup_drive_item(self, library: SharepointList, item_id: str) -> dict`
+    - Resolve a lookup's list item ID to its drive item and parent reference.
+  - `def list_item_ids(self, source: SharepointList, field: str, value: str) -> list[str]`
+    - Read all matches for an indexed text field, following Graph pagination.
+  - `def get_list_item(self, source: SharepointList | str, item_id: str, fields: Iterable[str]) -> dict`
+    - Read fields and ETag by list/item IDs or by drive/drive-item IDs.
+  - `def update_fields_if_match(self, source: SharepointList | str, item_id: str, fields: dict, etag: str) -> None`
+    - Patch once using the observed list item ETag. Read back to verify the result.
+  - `def move_if_match(self, drive_id: str, item_id: str, parent_id: str, etag: str) -> None`
+    - Request one same-drive move using the observed drive item ETag.
   - `def resolve_column_names(self, drive_id: str, titles: Iterable[str]) -> dict[str, str]`
     - Map exact visible library column titles to Graph field names.
+  - `def column_definitions(self, source: SharepointList | str) -> list[dict]`
+    - Read all pages, retaining duplicate display titles. Drive IDs select names only.
+  - `def list_columns(self, source: SharepointList | str, titles: Iterable[str]) -> dict[str, dict]`
+    - Return columns by display title. Drive IDs select library names only.
   - `def get_item_metadata(self, drive: str, *, item_path: str | None = None, item_id: str | None = None, fields: list[str] | None = None)`
     - get item metadata based on relative file path or item id within the drive
   - `def list_children(self, drive_id: str, item_id: str, *, fields: list[str] | None = None) -> list[dict[str, Any]]`
@@ -987,8 +1014,18 @@ Auto-generated from source signatures and docstrings.
   - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharepointItem'`
   - `def download_content(self, drive_id = None, item_id = None, download_url = None)`
     - takes in the components needed to download content --
+  - `def latest_version(self, drive_id: str, item_id: str) -> dict`
+    - Read the newest version metadata in Graph's newest-first order.
+  - `def download_current_version(self, drive_id: str, item_id: str, *, expected: dict | None = None) -> tuple[dict, bytes]`
+    - Read current bytes, optionally checking the observed file and ETag across the read.
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
-    - Read one retrievable historical version. Graph may reject the current version.
+    - Read an exact version, including a current version absent from the history endpoint.
+  - `def get_file_metadata(self, drive_id: str, item_id: str) -> dict`
+    - Read a direct file by ID with its parent, ETag and web URL. No byte check.
+  - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharepointItem`
+    - Inspect an exact file by parent ID and name without creating or claiming it.
+  - `def replace_file_if_match(self, drive_id: str, expected: dict, content: bytes) -> tuple[dict, str]`
+    - Replace one observed file via Graph createUploadSession with If-Match.
   - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`
     - Return the item at the exact location and whether Graph confirmed creation.
   - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
@@ -1021,3 +1058,11 @@ Auto-generated from source signatures and docstrings.
     - Re-fetch the API payload (and optionally children) from Graph.
   - `def download(self, target_dir: str | Path) -> None`
     - Download this item.
+
+#### `SharepointList`
+- Graph list identity. Library item operations can instead use a drive ID.
+- Fields:
+  - `site_id: str`
+  - `list_id: str`
+- Methods:
+  - `def endpoint(self) -> str`

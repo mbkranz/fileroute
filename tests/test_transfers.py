@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 from fileroute.cli import app
-from fileroute.descriptor import save
+from fileroute.descriptor import load, save, select
 from fileroute.models import Catalog, Resource, Location, ServiceType
 from fileroute.transfer import PushEntry, plan_push, push, plan_pull, pull
 
@@ -16,6 +16,32 @@ def descriptor(tmp_path, **kwargs):
     path = tmp_path / "config/catalog.yaml"
     save(Catalog(**kwargs), path)
     return path
+
+
+def test_shared_resource_uses_selected_registration(tmp_path):
+    resource = Resource(path="data.csv")
+    catalog = Catalog(
+        catalogs={
+            name: Catalog(
+                path=name,
+                resources={"data": resource},
+                targets={
+                    "out": Location(uri=f"{REMOTE}/{name}", entity_type="Directory")
+                },
+            )
+            for name in ("first", "second")
+        }
+    )
+    (tmp_path / "second").mkdir()
+    (tmp_path / "second/data.csv").touch()
+    for selector in (
+        "second.data",
+        "/catalogs/second/resources/data",
+        "$.catalogs.second.resources.data",
+    ):
+        assert select(catalog, selector).effective_path == "second/data.csv"
+        (entry,) = plan_push(catalog, selector=selector, root=tmp_path)
+        assert entry.destination == REMOTE + "/second/data.csv"
 
 
 def test_targets_inherit_override_and_opt_out(tmp_path):
@@ -47,6 +73,11 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
         },
     )
     plan = plan_push(path, root=tmp_path)
+    assert plan_push(load(path), root=tmp_path) == plan
+    with pytest.raises(ValueError, match="resolve_references"):
+        plan_push(
+            Catalog(catalogs={"linked": {"descriptor": "other.yaml"}}), root=tmp_path
+        )
     assert [entry.destination for entry in plan] == [
         REMOTE + "/one.docx",
         REMOTE + "/renamed.docx",

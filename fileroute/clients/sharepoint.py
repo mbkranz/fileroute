@@ -4,6 +4,7 @@ from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
 from collections.abc import Iterable
 from datetime import datetime
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import mimetypes
@@ -42,6 +43,18 @@ def _segment(value: str) -> str:
     ):
         raise ValueError("Expected a single nonempty provider ID or filename segment")
     return quote(value, safe="")
+
+
+@dataclass(frozen=True)
+class SharepointList:
+    """Graph list identity. Library item operations can instead use a drive ID."""
+
+    site_id: str
+    list_id: str
+
+    @property
+    def endpoint(self) -> str:
+        return f"https://graph.microsoft.com/v1.0/sites/{_segment(self.site_id)}/lists/{_segment(self.list_id)}"
 
 
 class SharepointClient(BaseClient):
@@ -107,7 +120,7 @@ class SharepointClient(BaseClient):
             self.session.close()
 
     @classmethod
-    def build_default(cls) -> "SharepointClient":
+    def build_default(cls, *, interactive: bool = True) -> "SharepointClient":
         """Construct from environment variables / settings.
 
         Reads ``SHAREPOINT_AUTH_MODE``, ``AZURE_TENANT_ID``, ``AZURE_CLIENT_ID``,
@@ -118,7 +131,7 @@ class SharepointClient(BaseClient):
         from fileroute.auth.settings import MicrosoftAuthConfig
 
         config = MicrosoftAuthConfig()
-        auth = config.to_auth()
+        auth = config.to_auth(interactive=interactive)
         return cls(auth=auth, host_url=config.host_url)
 
     @classmethod
@@ -226,9 +239,16 @@ class SharepointClient(BaseClient):
         raise AssertionError("Unreachable retry loop")
 
     def _request_json(
-        self, endpoint: str, *, params: dict[str, Any] | None = None
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+        sensitive: bool = False,
     ) -> dict[str, Any]:
-        response_json = self._request("GET", endpoint, params=params, retry=True).json()
+        options = {"sensitive": True, "allow_redirects": False} if sensitive else {}
+        response_json = self._request(
+            "GET", endpoint, params=params, retry=True, **options
+        ).json()
         if not isinstance(response_json, dict):
             raise GraphApiDriveError("Invalid Microsoft Graph response")
         current_json = response_json
@@ -247,7 +267,7 @@ class SharepointClient(BaseClient):
                     "Invalid or repeated Microsoft Graph continuation link"
                 )
             seen_links.add(link)
-            current_json = self._request("GET", link, retry=True).json()
+            current_json = self._request("GET", link, retry=True, **options).json()
             if (
                 not isinstance(current_json, dict)
                 or not isinstance(current_json.get("value"), list)
@@ -327,6 +347,136 @@ class SharepointClient(BaseClient):
 
         return drive_data["id"]
 
+    @classmethod
+    def parse_list_url(cls, url: str, *, host_url: str | None = None) -> str:
+        """Validate a canonical list URL offline and return its decoded site name."""
+        parsed = urlparse(url)
+        path = unquote(parsed.path).rstrip("/")
+        match = re.fullmatch(r"/sites/([^/]+)/Lists/([^/]+)", path)
+        if (
+            not match
+            or parsed.scheme != "https"
+            or (parsed.netloc != host_url if host_url else not cls.recognizes_url(url))
+            or parsed.username is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.params
+        ):
+            raise ValueError(
+                "Expected a canonical SharePoint list URL on the configured host"
+            )
+        _segment(match[1])
+        _segment(match[2])
+        return match[1]
+
+    def resolve_list(self, url: str) -> SharepointList:
+        """Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant."""
+        site = self.get_site_id(
+            _segment(self.parse_list_url(url, host_url=self.host_url))
+        )
+        rows = self._request_json(
+            f"https://graph.microsoft.com/v1.0/sites/{_segment(site)}/lists",
+            params={"$select": "id,webUrl,list"},
+            sensitive=True,
+        )["value"]
+        matches = [
+            row
+            for row in rows
+            if unquote(row["webUrl"]).rstrip("/") == unquote(url).rstrip("/")
+        ]
+        if len(matches) != 1 or matches[0]["list"]["template"] != "genericList":
+            raise ValueError("Check the configured list URL and list type.")
+        return SharepointList(site, matches[0]["id"])
+
+    def library_list_id(self, drive_id: str) -> str:
+        """Identify the backing list for a document library lookup."""
+        return self._request_json(
+            f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/list",
+            params={"$select": "id"},
+            sensitive=True,
+        )["id"]
+
+    def lookup_drive_item(self, library: SharepointList, item_id: str) -> dict:
+        """Resolve a lookup's list item ID to its drive item and parent reference."""
+        return self._request_json(
+            f"{library.endpoint}/items/{_segment(item_id)}/driveItem",
+            params={"$select": "id,parentReference"},
+            sensitive=True,
+        )
+
+    def list_item_ids(
+        self, source: SharepointList, field: str, value: str
+    ) -> list[str]:
+        """Read all matches for an indexed text field, following Graph pagination."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+            raise ValueError("Expected an internal field name")
+        escaped = value.replace("'", "''")
+        rows = self._request_json(
+            source.endpoint + "/items",
+            params={"$select": "id", "$filter": f"fields/{field} eq '{escaped}'"},
+            sensitive=True,
+        )
+        return [row["id"] for row in rows["value"]]
+
+    def _list_item_endpoint(self, source: SharepointList | str, item_id: str) -> str:
+        if isinstance(source, SharepointList):
+            return f"{source.endpoint}/items/{_segment(item_id)}"
+        return self._item_endpoint(source, item_id) + "/listItem"
+
+    def get_list_item(
+        self, source: SharepointList | str, item_id: str, fields: Iterable[str]
+    ) -> dict:
+        """Read fields and ETag by list/item IDs or by drive/drive-item IDs."""
+        names = list(fields)
+        if not names or any(
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in names
+        ):
+            raise ValueError("Expected internal field names")
+        row = self._request_json(
+            self._list_item_endpoint(source, item_id),
+            params={
+                "$select": "id,eTag,createdBy,createdDateTime",
+                "$expand": f"fields($select={','.join(names)})",
+            },
+            sensitive=True,
+        )
+        if not isinstance(row.get("fields"), dict) or (
+            isinstance(source, SharepointList) and row.get("id") != item_id
+        ):
+            raise GraphApiDriveError("Unexpected or incomplete SharePoint list item")
+        return row
+
+    def update_fields_if_match(
+        self, source: SharepointList | str, item_id: str, fields: dict, etag: str
+    ) -> None:
+        """Patch once using the observed list item ETag. Read back to verify the result."""
+        self._patch_if_match(
+            self._list_item_endpoint(source, item_id) + "/fields", fields, etag
+        )
+
+    def move_if_match(
+        self, drive_id: str, item_id: str, parent_id: str, etag: str
+    ) -> None:
+        """Request one same-drive move using the observed drive item ETag."""
+        _segment(parent_id)
+        self._patch_if_match(
+            self._item_endpoint(drive_id, item_id),
+            {"parentReference": {"id": parent_id}},
+            etag,
+        )
+
+    def _patch_if_match(self, endpoint: str, data: dict, etag: str) -> None:
+        if not etag or etag.strip() in ("", "*"):
+            raise ValueError("An observed ETag is required")
+        self._request(
+            "PATCH",
+            endpoint,
+            headers={"If-Match": etag},
+            json=data,
+            sensitive=True,
+            allow_redirects=False,
+        )
+
     def resolve_column_names(
         self, drive_id: str, titles: Iterable[str]
     ) -> dict[str, str]:
@@ -335,6 +485,34 @@ class SharepointClient(BaseClient):
         Read all pages on each call. Missing or ambiguous titles never fall
         back to internal names, which could select an unrelated column.
         """
+        return {
+            key: col["name"] for key, col in self.list_columns(drive_id, titles).items()
+        }
+
+    def column_definitions(self, source: SharepointList | str) -> list[dict]:
+        """Read all pages, retaining duplicate display titles. Drive IDs select names only."""
+        if isinstance(source, SharepointList):
+            columns = self._request_json(
+                source.endpoint + "/columns", sensitive=True
+            ).get("value")
+        else:
+            columns = self._request_json(
+                f"https://graph.microsoft.com/v1.0/drives/{_segment(source)}/list/columns",
+                params={"$select": "displayName,name"},
+            ).get("value")
+        if not isinstance(columns, list):
+            raise GraphApiDriveError("Invalid SharePoint column collection")
+        for column in columns:
+            if not isinstance(column, dict) or not isinstance(
+                column.get("displayName"), str
+            ):
+                raise GraphApiDriveError("Invalid SharePoint column definition")
+        return columns
+
+    def list_columns(
+        self, source: SharepointList | str, titles: Iterable[str]
+    ) -> dict[str, dict]:
+        """Return columns by display title. Drive IDs select library names only."""
         if isinstance(titles, str):
             raise TypeError("Pass a collection of column titles, not a single string")
         requested = set(titles)
@@ -342,32 +520,24 @@ class SharepointClient(BaseClient):
             not isinstance(t, str) or not t.strip() for t in requested
         ):
             raise ValueError("Provide at least one nonblank SharePoint column title")
-        columns = self._request_json(
-            f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/list/columns",
-            params={"$select": "displayName,name"},
-        ).get("value")
-        if not isinstance(columns, list):
-            raise GraphApiDriveError("Invalid SharePoint column collection")
-        names: dict[str, str] = {}
-        for column in columns:
-            if not isinstance(column, dict) or not isinstance(
-                column.get("displayName"), str
-            ):
-                raise GraphApiDriveError("Invalid SharePoint column definition")
+        found = {}
+        names = set()
+        for column in self.column_definitions(source):
             title = column["displayName"]
             if title not in requested:
                 continue
             name = column.get("name")
             if not isinstance(name, str) or not name.strip():
                 raise GraphApiDriveError(f"Missing SharePoint field name for {title!r}")
-            if title in names or name in names.values():
+            if title in found or name in names:
                 raise GraphApiDriveError(f"Ambiguous SharePoint column: {title!r}")
-            names[title] = name
-        if missing := requested - names.keys():
+            names.add(name)
+            found[title] = column
+        if missing := requested - found.keys():
             raise GraphApiDriveError(
                 "Missing SharePoint columns: " + ", ".join(sorted(missing))
             )
-        return names
+        return found
 
     def get_item_metadata(
         self,
@@ -605,8 +775,18 @@ class SharepointClient(BaseClient):
         return self.get_from_weburl(location.target_path())
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
-        if location.uri or location.locate_by or (location.path and not location.remote_path and "://" not in location.path and not location.service_id):
+        if (
+            location.uri
+            or location.locate_by
+            or (
+                location.path
+                and not location.remote_path
+                and "://" not in location.path
+                and not location.service_id
+            )
+        ):
             from fileroute.resolution import target_address
+
             location = target_address(location)
         site_id, drive_id = self._location_ids(location, need_site_id=True)
         item = self.get_from_location(
@@ -707,38 +887,240 @@ class SharepointClient(BaseClient):
             raise GraphApiDriveError("Graph did not return complete file content")
         return response.content
 
+    def latest_version(self, drive_id: str, item_id: str) -> dict:
+        """Read the newest version metadata in Graph's newest-first order."""
+        endpoint = self._item_endpoint(drive_id, item_id)
+        rows = (
+            self
+            ._request(
+                "GET",
+                endpoint + "/versions",
+                sensitive=True,
+                retry=True,
+                allow_redirects=False,
+            )
+            .json()
+            .get("value")
+        )
+        if not rows or not isinstance(rows, list):
+            raise GraphApiDriveError("Missing SharePoint version history")
+        return self._version_metadata(rows[0])
+
+    def download_current_version(
+        self, drive_id: str, item_id: str, *, expected: dict | None = None
+    ) -> tuple[dict, bytes]:
+        """Read current bytes, optionally checking the observed file and ETag across the read."""
+        if expected is not None:
+            self._check_file(expected, drive_id, expected_id=item_id)
+        return self.latest_version(drive_id, item_id), self._current_content(
+            drive_id, item_id, expected
+        )
+
+    def _current_content(
+        self, drive_id: str, item_id: str, expected: dict | None
+    ) -> bytes:
+        data = self._content_bytes(self._item_endpoint(drive_id, item_id) + "/content")
+        if (
+            expected is not None
+            and self.get_file_metadata(drive_id, item_id) != expected
+        ):
+            raise GraphApiDriveError(
+                "SharePoint file changed during download", status_code=412
+            )
+        return data
+
     def download_version(
         self, drive_id: str, item_id: str, version_id: str
     ) -> tuple[dict[str, Any], bytes]:
-        """Read one retrievable historical version. Graph may reject the current version."""
-        endpoint = (
-            self._item_endpoint(drive_id, item_id) + "/versions/" + _segment(version_id)
-        )
-        metadata = self._request(
-            "GET", endpoint, sensitive=True, retry=True, allow_redirects=False
-        ).json()
+        """Read an exact version, including a current version absent from the history endpoint."""
+        endpoint = self._item_endpoint(drive_id, item_id)
+        historical = endpoint + "/versions/" + _segment(version_id)
+        try:
+            metadata = self._request_json(historical, sensitive=True)
+            return self._version_metadata(metadata, version_id), self._content_bytes(
+                historical + "/content"
+            )
+        except GraphApiDriveError as exc:
+            if exc.status_code != 404:
+                raise
+            before = self.get_file_metadata(drive_id, item_id)
+            meta = self.latest_version(drive_id, item_id)
+            if meta["id"] != version_id:
+                raise
+            return meta, self._current_content(drive_id, item_id, before)
+
+    @staticmethod
+    def _version_metadata(metadata, version_id=None):
         if (
             not isinstance(metadata, dict)
-            or metadata.get("id") != version_id
+            or not isinstance(metadata.get("id"), str)
+            or not metadata["id"].strip()
+            or (version_id is not None and metadata["id"] != version_id)
             or not isinstance(metadata.get("lastModifiedDateTime"), str)
-            or not metadata["lastModifiedDateTime"].strip()
         ):
             raise GraphApiDriveError(
                 "Incomplete or mismatched SharePoint version metadata"
             )
         try:
-            modified = datetime.fromisoformat(metadata["lastModifiedDateTime"].replace("Z", "+00:00"))
+            modified = datetime.fromisoformat(metadata["lastModifiedDateTime"])
         except ValueError:
             raise GraphApiDriveError("Invalid SharePoint version timestamp") from None
         if modified.utcoffset() is None:
-            raise GraphApiDriveError("SharePoint version timestamp requires a time zone")
-        return {
-            key: metadata[key] for key in ("id", "lastModifiedDateTime")
-        }, self._content_bytes(endpoint + "/content")
+            raise GraphApiDriveError(
+                "SharePoint version timestamp requires a time zone"
+            )
+        return {key: metadata[key] for key in ("id", "lastModifiedDateTime")}
 
     @staticmethod
     def _item_endpoint(drive_id: str, item_id: str) -> str:
         return f"https://graph.microsoft.com/v1.0/drives/{_segment(drive_id)}/items/{_segment(item_id)}"
+
+    def get_file_metadata(self, drive_id: str, item_id: str) -> dict:
+        """Read a direct file by ID with its parent, ETag and web URL. No byte check."""
+        info = self._request_json(
+            self._item_endpoint(drive_id, item_id),
+            params={
+                "$select": "id,name,webUrl,eTag,file,folder,remoteItem,parentReference"
+            },
+            sensitive=True,
+        )
+        self._check_file(info, drive_id, expected_id=item_id)
+        if not info.get("webUrl"):
+            raise GraphApiDriveError("Missing SharePoint file URL")
+        return info
+
+    def file_in_folder(
+        self, drive_id: str, folder_id: str, name: str
+    ) -> SharepointItem:
+        """Inspect an exact file by parent ID and name without creating or claiming it."""
+        endpoint = self._item_endpoint(drive_id, folder_id) + ":/" + _segment(name)
+        info = self._request_json(endpoint, sensitive=True)
+        self._check_file(info, drive_id, folder_id, name)
+        return SharepointItem._from_api_response(info, self, drive_id=drive_id)
+
+    @staticmethod
+    def _check_file(before, drive_id, folder_id=None, name=None, expected_id=None):
+        item_id = before.get("id")
+        binding = before.get("parentReference") or {}
+        if (
+            not isinstance(item_id, str)
+            or not item_id.strip()
+            or not item_id.isprintable()
+            or not isinstance(binding, dict)
+            or not before.get("eTag")
+            or not isinstance(before.get("name"), str)
+            or not before["name"]
+            or (name is not None and before["name"] != name)
+            or not isinstance(before.get("file"), dict)
+            or "remoteItem" in before
+            or "folder" in before
+            or not binding.get("id")
+            or (folder_id is not None and binding["id"] != folder_id)
+            or binding.get("driveId") != drive_id
+            or (expected_id is not None and expected_id != item_id)
+        ):
+            raise GraphApiDriveError("SharePoint file binding differs", status_code=409)
+
+    def _upload_fragments(self, url: str, content: bytes) -> str:
+        """Upload to a preauthenticated Graph session without replaying writes."""
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise GraphApiDriveError("Missing secure SharePoint upload URL")
+        chunk_size = 10 * 320 * 1024
+        for offset in range(0, len(content), chunk_size):
+            end = min(offset + chunk_size, len(content))
+            response = self._request(
+                "PUT",
+                url,
+                authenticated=False,
+                allow_redirects=False,
+                headers={"Content-Range": f"bytes {offset}-{end - 1}/{len(content)}"},
+                data=content[offset:end],
+            )
+            if end < len(content):
+                if response.status_code != 202 or response.json().get(
+                    "nextExpectedRanges"
+                ) != [f"{end}-"]:
+                    raise GraphApiDriveError(
+                        "Unexpected SharePoint fragment acknowledgement"
+                    )
+            elif response.status_code in (200, 201):
+                return response.json()["id"]
+            else:
+                raise GraphApiDriveError("Unexpected SharePoint upload acknowledgement")
+        raise ValueError("Empty upload")
+
+    def replace_file_if_match(
+        self, drive_id: str, expected: dict, content: bytes
+    ) -> tuple[dict, str]:
+        """Replace one observed file via Graph createUploadSession with If-Match.
+
+        Return stable item metadata and the version ID after reading back the
+        exact bytes in the original folder. Reconcile a lost reply without replay.
+        """
+        self._check_file(expected, drive_id)
+        tag = expected["eTag"]
+        if (
+            not isinstance(tag, str)
+            or tag.strip() in ("", "*")
+            or not isinstance(content, bytes)
+            or not content
+        ):
+            raise ValueError("Expected a specific ETag and nonempty file bytes")
+        item_id = expected["id"]
+        session = self._request(
+            "POST",
+            self._item_endpoint(drive_id, item_id) + "/createUploadSession",
+            headers={"If-Match": tag},
+            json={},
+            sensitive=True,
+            allow_redirects=False,
+        )
+        try:
+            url = session.json()["uploadUrl"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GraphApiDriveError("Invalid SharePoint upload session") from exc
+        if self.get_file_metadata(drive_id, item_id) != expected:
+            raise GraphApiDriveError(
+                "SharePoint file changed before upload", status_code=412
+            )
+        try:
+            uploaded = self._upload_fragments(url, content)
+        except (GraphApiDriveError, KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, GraphApiDriveError) and exc.status_code in (
+                400,
+                401,
+                403,
+                409,
+                412,
+                413,
+                415,
+                422,
+            ):
+                raise
+        else:
+            if uploaded != item_id:
+                raise SharepointWriteUnconfirmed(
+                    "SharePoint returned a different file ID"
+                )
+        try:
+            observed = self.get_file_metadata(drive_id, item_id)
+            version, data = self.download_current_version(
+                drive_id, item_id, expected=observed
+            )
+            if (
+                observed["parentReference"] == expected["parentReference"]
+                and observed["name"] == expected["name"]
+                and observed["eTag"] != tag
+                and data == content
+            ):
+                return observed, version["id"]
+        except GraphApiDriveError as exc:
+            raise SharepointWriteUnconfirmed(
+                "Could not read back the SharePoint replacement"
+            ) from exc
+        raise SharepointWriteUnconfirmed(
+            "SharePoint replacement differs from the expected file"
+        )
 
     def create_file_if_absent(
         self,
@@ -765,12 +1147,7 @@ class SharepointClient(BaseClient):
         target = folder + ":/" + _segment(name)
 
         def read(endpoint: str) -> dict:
-            data = self._request(
-                "GET", endpoint, sensitive=True, retry=True, allow_redirects=False
-            ).json()
-            if not isinstance(data, dict):
-                raise GraphApiDriveError("Invalid SharePoint item metadata")
-            return data
+            return self._request_json(endpoint, sensitive=True)
 
         parent = read(folder)
         if (
@@ -785,25 +1162,12 @@ class SharepointClient(BaseClient):
 
         def verified(before: dict, uploaded_id: str | None = None) -> SharepointItem:
             """Validate the item observed at the requested path before using its ID."""
-            item_id = before.get("id")
-            binding = before.get("parentReference") or {}
-            if (
-                not isinstance(item_id, str)
-                or not item_id.strip()
-                or not before.get("eTag")
-                or before.get("name") != name
-                or not isinstance(before.get("file"), dict)
-                or "remoteItem" in before
-                or "folder" in before
-                or binding.get("id") != folder_id
-                or binding.get("driveId") != drive_id
-                or (uploaded_id is not None and uploaded_id != item_id)
-            ):
-                raise GraphApiDriveError(
-                    "SharePoint file binding differs", status_code=409
-                )
+            self._check_file(before, drive_id, folder_id, name, uploaded_id)
+            item_id = before["id"]
             if not verify_content:
-                return SharepointItem._from_api_response(before, self, drive_id=drive_id)
+                return SharepointItem._from_api_response(
+                    before, self, drive_id=drive_id
+                )
             endpoint = self._item_endpoint(drive_id, item_id)
             digest = sha256(self._content_bytes(endpoint + "/content")).digest()
             after = read(target)
@@ -844,32 +1208,7 @@ class SharepointClient(BaseClient):
                 },
             )
             url = response.json()["uploadUrl"]
-            chunk_size = 10 * 320 * 1024
-            for offset in range(0, len(content), chunk_size):
-                end = min(offset + chunk_size, len(content))
-                response = self._request(
-                    "PUT",
-                    url,
-                    authenticated=False,
-                    allow_redirects=False,
-                    headers={
-                        "Content-Range": f"bytes {offset}-{end - 1}/{len(content)}"
-                    },
-                    data=content[offset:end],
-                )
-                if end < len(content):
-                    if response.status_code != 202 or response.json().get(
-                        "nextExpectedRanges"
-                    ) != [f"{end}-"]:
-                        raise GraphApiDriveError(
-                            "Unexpected SharePoint fragment acknowledgement"
-                        )
-                elif response.status_code in (200, 201):
-                    uploaded_id = response.json()["id"]
-                else:
-                    raise GraphApiDriveError(
-                        "Unexpected SharePoint upload acknowledgement"
-                    )
+            uploaded_id = self._upload_fragments(url, content)
         except (GraphApiDriveError, KeyError, ValueError, TypeError) as exc:
             if isinstance(exc, GraphApiDriveError) and exc.status_code in (
                 400,
@@ -1129,7 +1468,7 @@ class SharepointClient(BaseClient):
         )
 
 
-__all__ = ["SharepointClient", "SharepointItem"]
+__all__ = ["SharepointClient", "SharepointItem", "SharepointList"]
 
 
 class SharepointItem(ServiceItem):

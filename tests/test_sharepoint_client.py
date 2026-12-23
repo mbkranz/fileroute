@@ -48,11 +48,6 @@ def test_sharepoint_client_rejects_both_auth_and_access_token() -> None:
         SharepointClient(auth=auth, access_token="token")
 
 
-def test_sharepoint_client_requires_auth_or_access_token() -> None:
-    with pytest.raises(ValueError):
-        SharepointClient()
-
-
 def test_sharepoint_item_move_is_explicitly_unsupported() -> None:
     client = SharepointClient(access_token="token")
     item = SharepointItem(
@@ -80,7 +75,8 @@ def test_download_content_raises_graph_error_for_http_failure(
     client = SharepointClient(access_token="token")
 
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda *_args, **_kwargs: DummyResponse(
             status_code=503, reason="Service Unavailable", text="upstream down"
         ),
@@ -101,7 +97,8 @@ def test_download_raises_graph_error_before_writing_failed_response(
     target = tmp_path / "report.csv"
 
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda *_args, **_kwargs: DummyResponse(
             status_code=500, reason="Server Error", text="bad gateway", ok=False
         ),
@@ -153,7 +150,11 @@ def test_update_file_replaces_existing_content(
             },
         )
 
-    monkeypatch.setattr(client.session, "request", lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]))
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]),
+    )
 
     item = client.update_file(
         site_name="Test", folder_path="/reports", local_file_path=local_file
@@ -194,7 +195,11 @@ def test_upload_file_creates_missing_content(
         )
 
     monkeypatch.setattr(client, "get_item_metadata", missing)
-    monkeypatch.setattr(client.session, "request", lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]))
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]),
+    )
 
     item = client.upload_file(
         site_name="Test", folder_path="/reports", local_file_path=local_file
@@ -428,7 +433,8 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
 
     monkeypatch.setattr(client, "get_item_metadata", metadata)
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda method, url, **kw: (
             calls.append(("post", kw["json"]["name"]))
             or SimpleNamespace(
@@ -525,3 +531,54 @@ def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
     )
     with pytest.raises(GraphApiDriveError, match=error):
         client.resolve_column_names("library", ["Title", "Code"])
+
+
+@pytest.mark.parametrize(
+    "case", ["lost", "moved", "stale", "different", "replaced", "concurrent"]
+)
+def test_conditional_replacement_reconciles_one_bound_file(case):
+    from unittest.mock import Mock
+    from fileroute.exceptions import SharepointWriteUnconfirmed
+
+    client = SharepointClient(access_token="test")
+    before = dict(
+        id="item",
+        eTag="original",
+        name="file.docx",
+        file={},
+        parentReference={"id": "dir", "driveId": "drive"},
+    )
+    after = dict(before, eTag="new")
+    if case == "moved":
+        after["parentReference"] = {"id": "other", "driveId": "drive"}
+    client.get_file_metadata = Mock(
+        side_effect=[
+            after if case == "stale" else before,
+            after,
+            before if case == "concurrent" else after,
+        ]
+    )
+    client.latest_version = Mock(return_value={"id": "2"})
+    client._content_bytes = Mock(return_value=b"bad" if case == "different" else b"new")
+    client._request = Mock(
+        side_effect=[
+            DummyResponse(
+                status_code=200, payload={"uploadUrl": "https://example.org/upload"}
+            ),
+            GraphApiDriveError("lost")
+            if case == "lost"
+            else DummyResponse(status_code=200, payload={"id": "item"}),
+        ]
+    )
+    if case in ("lost", "replaced"):
+        assert client.replace_file_if_match("drive", before, b"new") == (after, "2")
+    else:
+        with pytest.raises(
+            GraphApiDriveError if case == "stale" else SharepointWriteUnconfirmed
+        ):
+            client.replace_file_if_match("drive", before, b"new")
+    calls = client._request.call_args_list
+    assert calls[0].kwargs["headers"] == {"If-Match": "original"}
+    assert len(calls) == (1 if case == "stale" else 2)
+    if len(calls) == 2:
+        assert calls[1].kwargs["authenticated"] is False

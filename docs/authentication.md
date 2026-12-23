@@ -9,6 +9,26 @@ Offline `list`, `resolve`, diagrams, and transfer dry runs do not read profiles
 or require provider credentials. Online resolution reads metadata; actual
 transfers download or upload content.
 
+## Check a URL
+
+`fileroute auth check --url URL` infers the provider and reads metadata using
+the current environment or provider defaults. SharePoint supports direct file
+and folder URLs and canonical list URLs on the configured host. Google Drive
+uses ADC by default and S3 uses the AWS credential chain. Supply
+`--profile NAME` to use only that profile. `--config PATH` requires a profile.
+With no URL, `auth check` requires a profile and checks credentials alone.
+
+For SharePoint schema inspection, use the same credentials with
+`fileroute sharepoint columns URL [TITLES]...`. The JSON contains `siteId`,
+`listId` and an array of Graph column definitions, including internal names
+and lookup settings when present. For a folder, `listId` identifies the
+backing document library. Use direct URLs without view or sharing parameters.
+Inspect all columns first if an exact title is missing or ambiguous.
+
+These checks do not start interactive sign-in. For delegated Microsoft access,
+sign in to a named profile first. They read no list rows or file contents.
+A successful check does not establish write access.
+
 ## Configure and use a profile
 
 ```bash

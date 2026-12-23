@@ -27,6 +27,7 @@ $ fileroute [OPTIONS] COMMAND [ARGS]...
 * `add`: Add a standards-aligned resource or...
 * `diagram`: Render descriptor sources, artifacts, and...
 * `auth`: Authentication helpers.
+* `sharepoint`: Inspect SharePoint lists and document...
 * `clone`: Clone descriptor state for new local...
 
 ## `fileroute push`
@@ -315,7 +316,7 @@ $ fileroute auth [OPTIONS] COMMAND [ARGS]...
 * `show`: Show settings and secret references; never...
 * `remove`: Remove a profile and its Fileroute token...
 * `logout`: Clear a profile's local token cache and...
-* `check`: Check credentials and optional read access...
+* `check`: Check credentials or URL read access...
 * `login`: Interactive login commands.
 
 ### `fileroute auth configure`
@@ -422,7 +423,7 @@ $ fileroute auth logout [OPTIONS]
 
 ### `fileroute auth check`
 
-Check credentials and optional read access without opening a browser or writing remotely.
+Check credentials or URL read access without opening a browser or writing remotely.
 
 **Usage**:
 
@@ -432,8 +433,8 @@ $ fileroute auth check [OPTIONS]
 
 **Options**:
 
-* `--profile TEXT`: Saved profile to check.  [required]
-* `--url TEXT`: Optionally read metadata at a provider URL.
+* `--profile TEXT`: Use a saved profile instead of provider defaults.
+* `--url TEXT`: Read metadata at a provider URL. Required without --profile.
 * `--config PATH`: Profile configuration file.
 * `--help`: Show this message and exit.
 
@@ -570,6 +571,45 @@ $ fileroute auth login s3 [OPTIONS]
 **Options**:
 
 * `--profile TEXT`: Saved S3 profile to validate.  [required]
+* `--config PATH`: Profile configuration file.
+* `--help`: Show this message and exit.
+
+## `fileroute sharepoint`
+
+Inspect SharePoint lists and document libraries.
+
+**Usage**:
+
+```console
+$ fileroute sharepoint [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `columns`: Print list identity and column definitions...
+
+### `fileroute sharepoint columns`
+
+Print list identity and column definitions as JSON without reading items or file contents.
+
+**Usage**:
+
+```console
+$ fileroute sharepoint columns [OPTIONS] URL [TITLES]...
+```
+
+**Arguments**:
+
+* `URL`: Canonical list, library or folder URL.  [required]
+* `[TITLES]...`: Exact display titles. Omit to show all columns.
+
+**Options**:
+
+* `--profile TEXT`: Use a saved SharePoint profile.
 * `--config PATH`: Profile configuration file.
 * `--help`: Show this message and exit.
 

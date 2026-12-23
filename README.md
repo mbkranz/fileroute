@@ -10,7 +10,28 @@ supported targets through the CLI or Python API. Python 3.11+ is required.
 SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
+## Check access without a catalog
+
+```bash
+uv run fileroute auth check --url 'https://drive.google.com/drive/folders/FOLDER_ID'
+uv run fileroute sharepoint columns 'https://contoso.sharepoint.com/sites/data/Lists/Requests' Title Stage
+```
+
+Both commands read metadata with [provider defaults](docs/authentication.md#check-a-url)
+or an explicit `--profile NAME`. They never transfer file contents or test writes.
+For a library or folder URL, `sharepoint columns` shows the library schema.
+Omit titles to inspect all columns returned by Graph. Requested display titles
+must match exactly and uniquely.
+
 ## Catalogs and resources
+
+Both `plan_pull()` and `plan_push()` accept a path or a Python `Catalog`.
+Use `load(path, resolve_references=True)` to expand links and retain the
+descriptor origins required for `pull(..., write=True)`. A catalog built
+entirely in memory can download files and return receipts without writeback.
+
+If two catalogs share a Python resource object, select its qualified name to
+use the intended parent directory and destination.
 
 A catalog groups registered files and can declare shared source and target
 folders. Each resource has a local file path relative to its catalog. The
@@ -231,6 +252,26 @@ and matches display titles exactly, including case. A missing or ambiguous
 title raises `GraphApiDriveError`. Resolve once per operation and reuse the
 mapping for verification. No columns are created or renamed.
 
+For a canonical `/sites/<site>/Lists/<name>` URL, use
+`SharepointClient.parse_list_url(url)` offline or `client.resolve_list(url)` to
+check the configured tenant and retrieve the Graph identity. Pass the returned
+list to `column_definitions` for all columns, or `list_columns` for exact titles.
+Use the same list with `list_item_ids` and `get_list_item`. Resolve document lookups with
+`library_list_id` and `lookup_drive_item`. For library fields use the drive ID
+and drive item ID together. Use the list item ETag for `update_fields_if_match`
+and the drive item ETag for `move_if_match`. Both methods send one conditional
+write. Read back the exact item after success or a lost response before retrying.
+
+Use `file_in_folder` to inspect an exact filename under a known parent.
+`get_file_metadata(drive_id, item_id)` checks file and drive identity, excludes
+remote items and folders, and returns the current parent, ETag and web URL.
+Callers check the expected folder and file type for their workflow.
+`latest_version` returns version metadata alone. `download_current_version`
+also returns the current bytes. Pass `expected=get_file_metadata(...)` to
+check that the item and ETag stay stable across the read. `download_version`
+reads a pinned version. On a history 404 it accepts current bytes only for
+the same version ID and a stable file. Permission failures propagate.
+
 ## Root catalogs and profile schemas
 
 Use `catalog.yaml` (also `.yml` or `.json`) as a project resource inventory.
@@ -359,6 +400,20 @@ as well as the item ID for reuse. Older unqualified receipts remain readable
 and require a fresh acquisition. When a receipt names a local file, the planner
 checks its SHA-256. For an external store, the caller verifies the durable pointer.
 
+Use `SharepointClient.replace_file_if_match(drive_id, expected, content)`
+with an observation from `get_file_metadata`. Graph checks the ETag when
+opening the upload session. Fileroute checks the item again before uploading
+and returns its metadata and version ID only after stable byte readback.
+
+Use `GoogleDriveClient.replace_binary_if_match(expected, content)` with
+`observe_drive` for binary files up to 5 MiB. First verify that the target
+honors stale If-Match rejection on media PATCH. A changed file requires a
+strong ETag. Identical bytes skip the write. The Drive method returns the
+verified `SourceObservation` after checking the destination and reading back
+the exact bytes. Both methods reconcile a lost
+reply by reading the bound ID without replaying the upload. Callers handle
+conflicts and unresolved effects before retrying.
+
 For Google Drive, import `observe_drive`, `ensure_reserved_binary`, and
 `checked_move` from `fileroute.clients.googledrive`. Their original
 `fileroute.acquisition` imports remain supported. `acquisition.acquire_verified`
@@ -366,9 +421,24 @@ checks the exact file, version, MIME type and optional root lineage around a
 download or explicit native export. It returns a `VerifiedReceipt` with the
 observation, local file, digest and time after promoting the verified bytes.
 `ensure_reserved_binary` checks the reserved ID, MIME type and application
-properties. Callers check the intended location and bytes before adopting it.
+properties. Pass `retain_revision_sha256` to require the expected source
+digest, name, parent and remote checksum, retain the exact binary revision
+and verify its bytes and binding before use. Otherwise the caller checks
+the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.
+A completed move returns the destination readback in `MoveResult.observation`.
+Other outcomes leave it unset. The move verifies location. Compare the returned
+revision ID and checksum with the expected binary when content identity matters.
+
+For binary files, use `observe_drive(client, file_id).revision_id` to capture
+the content revision. Drive's file version can also advance on metadata edits.
+`client.read_binary_revision(file_id, revision_id, retain=True)` requests
+`keepForever` when needed, verifies retention and reads those specific bytes.
+Omit `retain` to read only revisions already retained.
+Verify the bytes against your own digest and preserve the file and
+revision IDs. Retention consumes storage and is subject to Drive limits.
+Native Google Workspace documents require a separate export policy.
 
 ## License
 

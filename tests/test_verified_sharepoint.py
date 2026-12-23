@@ -163,17 +163,30 @@ def test_permission_denial_does_not_create():
     assert error.value.status_code == 403 and SIGNED not in str(error.value)
 
 
-@pytest.mark.parametrize("status", [200, 404])
-def test_selected_version_content_stays_pinned(status):
+@pytest.mark.parametrize(
+    "case", ["historical", "current", "wrong", "changed", "denied"]
+)
+def test_selected_version_content_stays_pinned(case):
     meta = {"id": "1.2", "lastModifiedDateTime": "2026-12-01T14:00:00Z"}
-    session = Session(("GET", 200, meta), ("GET", status, b"historical"))
+    latest = dict(meta, id="2" if case == "wrong" else "1.2")
+    session = Session(
+        ("GET", 200, meta),
+        ("GET", {"historical": 200, "denied": 403}.get(case, 404), b"historical"),
+        ("GET", 200, FILE),
+        ("GET", 200, {"value": [latest]}),
+        ("GET", 200, b"current"),
+        ("GET", 200, dict(FILE, eTag="v2") if case == "changed" else FILE),
+    )
     client = SharepointClient(session=session, access_token="test")
-    if status == 200:
-        assert client.download_version("drive", "file", "1.2") == (meta, b"historical")
+    if case in ("current", "historical"):
+        assert client.download_version("drive", "file", "1.2") == (meta, case.encode())
     else:
-        with pytest.raises(GraphApiDriveError):
+        with pytest.raises(GraphApiDriveError) as exc:
             client.download_version("drive", "file", "1.2")
-    assert session.calls[1][1].endswith("/versions/1.2/content")
+        assert (
+            exc.value.status_code == {"wrong": 404, "changed": 412, "denied": 403}[case]
+        )
+    assert len(session.calls) == {"historical": 2, "denied": 2, "wrong": 4}.get(case, 6)
 
 
 @pytest.mark.parametrize("value", ["unknown", "2026-12-01T14:00:00"])
@@ -210,3 +223,176 @@ def test_verify_fragmented_create_with_a_preauthenticated_download():
     _, _, download = session.calls[-2]
     assert not download["headers"].get("Authorization")
     assert download["allow_redirects"] is False
+
+
+def test_list_lookup_and_conditional_update():
+    from fileroute.clients.sharepoint import SharepointList
+
+    url = "https://norc.sharepoint.com/sites/site/Lists/Review%20queue"
+    column = {"displayName": "Stage", "name": "Stage_0", "indexed": True}
+    row = {"id": "7", "eTag": "a", "fields": {"Stage_0": "New"}}
+    session = Session(
+        ("GET", 200, {"id": "site"}),
+        (
+            "GET",
+            200,
+            {
+                "value": [
+                    {"id": "queue", "webUrl": url, "list": {"template": "genericList"}}
+                ]
+            },
+        ),
+        ("GET", 200, {"value": [column]}),
+        (
+            "GET",
+            200,
+            {"value": [], "@odata.nextLink": "https://graph.microsoft.com/next"},
+        ),
+        ("GET", 200, {"value": [row]}),
+        ("GET", 200, row),
+        ("PATCH", 200, {}),
+        ("GET", 200, {"id": "library"}),
+        ("GET", 200, FILE),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    assert SharepointClient.parse_list_url(url) == "site"
+    for invalid in (
+        url + "?view=1",
+        url.replace(".sharepoint.com", ".example.org"),
+        url + "%2Fother",
+    ):
+        with pytest.raises(ValueError):
+            SharepointClient.parse_list_url(invalid)
+    source = client.resolve_list(url)
+    assert source == SharepointList("site", "queue")
+    assert client.list_columns(source, ["Stage"]) == {"Stage": column}
+    assert client.list_item_ids(source, "Stage_0", "O'Neil") == ["7"]
+    assert session.calls[3][2]["params"]["$filter"] == "fields/Stage_0 eq 'O''Neil'"
+    assert client.get_list_item(source, "7", ["Stage_0"]) == row
+    client.update_fields_if_match(source, "7", {"Stage_0": "Done"}, row["eTag"])
+    _, address, options = session.calls[6]
+    assert address.endswith("/lists/queue/items/7/fields")
+    assert options["headers"]["If-Match"] == "a" and not options["allow_redirects"]
+    library = SharepointList(source.site_id, client.library_list_id("drive"))
+    assert client.lookup_drive_item(library, "3") == FILE
+    assert session.calls[-1][1].endswith("/lists/library/items/3/driveItem")
+    with pytest.raises(ValueError):
+        client.resolve_list(url.replace("norc", "other"))
+
+
+def test_library_write_and_move_use_distinct_etags_and_never_replay():
+    session = Session(
+        ("GET", 200, {"fields": {}, "eTag": "list"}),
+        ("PATCH", 412, {}),
+        ("PATCH", None, None),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    row = client.get_list_item("drive", "file", ["Title"])
+    with pytest.raises(GraphApiDriveError) as conflict:
+        client.update_fields_if_match(
+            "drive", "file", {"Title": "Example"}, row["eTag"]
+        )
+    assert conflict.value.status_code == 412
+    with pytest.raises(ValueError):
+        client.move_if_match("drive", "file", "archive", "*")
+    with pytest.raises(GraphApiDriveError):
+        client.move_if_match("drive", "file", "archive", "v1")
+    _, patch, move = session.calls
+    assert patch[1].endswith("/items/file/listItem/fields")
+    assert patch[2]["headers"]["If-Match"] == "list"
+    assert move[1].endswith("/items/file") and move[2]["headers"]["If-Match"] == "v1"
+    assert move[2]["json"] == {"parentReference": {"id": "archive"}}
+
+
+def test_current_version_and_exact_file_are_read_without_writing():
+    meta = {"id": "2.0", "lastModifiedDateTime": "2026-12-01T14:00:00Z"}
+    session = Session(
+        ("GET", 200, FILE),
+        ("GET", 200, FILE),
+        ("GET", 200, {"value": [meta, {"id": "1.0"}]}),
+        ("GET", 302, SIGNED),
+        ("GET", 200, b"current"),
+        ("GET", 200, FILE),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    assert client.file_in_folder("drive", "folder", "term.docx").id == "file"
+    assert client.get_file_metadata("drive", "file") == FILE
+    assert client.download_current_version("drive", "file") == (meta, b"current")
+    assert "Authorization" not in session.calls[4][2]["headers"]
+    with pytest.raises(GraphApiDriveError, match="binding"):
+        client.file_in_folder("drive", "other", "term.docx")
+
+
+def test_file_by_id_rejects_a_different_item_and_naive_version():
+    session = Session(
+        ("GET", 200, FILE),
+        (
+            "GET",
+            200,
+            {"value": [{"id": "1", "lastModifiedDateTime": "2026-01-01T12:00:00"}]},
+        ),
+    )
+    client = SharepointClient(session=session, access_token="test")
+    with pytest.raises(GraphApiDriveError, match="binding"):
+        client.get_file_metadata("drive", "other")
+    with pytest.raises(GraphApiDriveError, match="time zone"):
+        client.latest_version("drive", "file")
+
+
+def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+    from fileroute.cli import app
+
+    site = "https://norc.sharepoint.com/sites/demo"
+    url = site + "/Lists/Intake"
+    entry = {"id": "queue", "webUrl": url, "list": {"template": "genericList"}}
+    lookup = {
+        "displayName": "Source",
+        "name": "Source_0",
+        "lookup": {"listId": "tracker"},
+    }
+    title = {"displayName": "Title", "name": "Title", "text": {}}
+    lookup_list = (("GET", 200, {"id": "site"}), ("GET", 200, {"value": [entry]}))
+    session = Session(
+        *lookup_list,
+        *lookup_list,
+        ("GET", 200, {"value": [title, lookup]}),
+        ("GET", 200, {"id": "site"}),
+        ("GET", 200, {"value": [{"id": "drive", "name": "Tracker"}]}),
+        ("GET", 200, FOLDER),
+        ("GET", 200, {"id": "tracker"}),
+        ("GET", 200, {"value": [title]}),
+        *lookup_list,
+        ("GET", 200, {"value": [lookup]}),
+    )
+
+    def build(*, interactive):
+        assert not interactive
+        return SharepointClient(session=session, access_token="test")
+
+    monkeypatch.setattr(SharepointClient, "build_default", build)
+    runner = CliRunner()
+    assert runner.invoke(app, ["auth", "check", "--url", url]).exit_code == 0
+    args = ["sharepoint", "columns"]
+    selected = runner.invoke(app, [*args, url, "Source"])
+    assert selected.exit_code == 0, selected.output
+    assert json.loads(selected.output) == {
+        "siteId": "site",
+        "listId": "queue",
+        "columns": [lookup],
+    }
+    library = runner.invoke(app, [*args, site + "/Tracker/active"])
+    assert library.exit_code == 0, library.output
+    assert json.loads(library.output) == {
+        "siteId": "site",
+        "listId": "tracker",
+        "columns": [title],
+    }
+    assert runner.invoke(app, [*args, site]).exit_code == 2
+    assert runner.invoke(app, [*args, url, "source"]).exit_code == 1
+    assert not session.script
+    assert all(
+        "/content" not in path and "/items" not in path for _, path, _ in session.calls
+    )

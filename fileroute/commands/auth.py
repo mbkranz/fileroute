@@ -53,6 +53,59 @@ def _profile_errors() -> Iterator[None]:
         raise typer.Exit(code=1) from None
 
 
+@contextmanager
+def metadata_client(
+    url: str, profile: str | None, config: Path | None, *, sharepoint_only: bool = False
+):
+    """Parse before authentication and never retry an explicit profile with defaults."""
+    from fileroute.auth.profiles import build_profile_client
+    from fileroute.clients import get_provider
+    from fileroute.resolution import parse_location
+
+    try:
+        location = parse_location(Location(path=url), required=True)
+    except ValueError:
+        raise typer.BadParameter("Provide a supported remote URL.") from None
+    provider = location.service_type
+    if sharepoint_only and (provider != ServiceType.SHAREPOINT or not location.drive):
+        raise typer.BadParameter("Provide a SharePoint list or library URL.")
+    if profile is not None:
+        with _profile_errors():
+            client = build_profile_client(
+                profile, provider, config_path=config, interactive=False
+            )
+    else:
+        if config is not None:
+            raise typer.BadParameter("--config requires --profile.")
+        try:
+            client = get_provider(provider).build_default(interactive=False)
+        except Exception:
+            typer.echo(
+                f"Could not authenticate with default {provider.value} credentials. Check provider settings or use a signed-in profile.",
+                err=True,
+            )
+            raise typer.Exit(1) from None
+    with closing(client):
+        try:
+            if provider == ServiceType.SHAREPOINT and location.drive == "Lists":
+                resolved = client.resolve_list(url)
+            else:
+                resolved = client.resolve_location(location)
+            yield client, resolved
+        except (typer.BadParameter, typer.Exit):
+            raise
+        except Exception as exc:
+            from fileroute.exceptions import RemoteApiError
+
+            status = exc.status_code if isinstance(exc, RemoteApiError) else None
+            reason = f" (HTTP {status})" if isinstance(status, int) else ""
+            message = f"Could not read location metadata{reason}. Check the URL and read permissions."
+            if sharepoint_only:
+                message += " Omit titles to inspect all available column names."
+            typer.echo(message, err=True)
+            raise typer.Exit(1) from None
+
+
 def _profile_login(
     name: str, provider: ServiceType, config: Path | None, *, conflicts: bool
 ) -> None:
@@ -322,62 +375,35 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
 
     @auth_app.command("check")
     def auth_check(
-        profile: str = typer.Option(..., "--profile", help="Saved profile to check."),
+        profile: Optional[str] = typer.Option(
+            None, "--profile", help="Use a saved profile instead of provider defaults."
+        ),
         url: Optional[str] = typer.Option(
-            None, "--url", help="Optionally read metadata at a provider URL."
+            None,
+            "--url",
+            help="Read metadata at a provider URL. Required without --profile.",
         ),
         config: Optional[Path] = typer.Option(
             None, "--config", help="Profile configuration file."
         ),
     ) -> None:
-        """Check credentials and optional read access without opening a browser or writing remotely."""
-        from fileroute.auth.profiles import (
-            authenticate_profile,
-            build_profile_client,
-            get_profile,
-        )
-        from fileroute.resolution import parse_location
+        """Check credentials or URL read access without opening a browser or writing remotely."""
+        from fileroute.auth.profiles import authenticate_profile
 
-        with _profile_errors():
-            selected = get_profile(profile, config_path=config)
-            if url is None:
-                authenticate_profile(profile, config_path=config, interactive=False)
-            else:
-                try:
-                    location = parse_location(Location(path=url), required=True)
-                except ValueError:
-                    raise typer.BadParameter(
-                        "Provide a supported remote URL with --url."
-                    ) from None
-                if location.service_type != selected.provider:
-                    raise typer.BadParameter(
-                        "The --url provider does not match the selected profile."
-                    )
-                with closing(
-                    build_profile_client(
-                        profile,
-                        selected.provider,
-                        config_path=config,
-                        interactive=False,
-                    )
-                ) as client:
-                    try:
-                        # Resolve directories too; an S3 directory locator
-                        # alone does not contact the service.
-                        client.resolve_location(location)
-                    except Exception:
-                        typer.echo(
-                            "Could not read location metadata. Check the URL and this account's read permissions.",
-                            err=True,
-                        )
-                        raise typer.Exit(code=1) from None
         if url is None:
+            if profile is None:
+                raise typer.BadParameter("Provide --url or --profile.")
+            with _profile_errors():
+                authenticate_profile(profile, config_path=config, interactive=False)
             typer.echo(
                 f"Credentials are available for profile '{profile}'. Location access and write permission were not checked."
             )
-        else:
+            return
+
+        with metadata_client(url, profile, config):
+            identity = f"profile '{profile}'" if profile else "default credentials"
             typer.echo(
-                f"Read access checked for profile '{profile}'. Write permission was not checked."
+                f"Read access checked for {identity}. Write permission was not checked."
             )
 
     @auth_login_app.command(
@@ -574,4 +600,4 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         )
 
 
-__all__ = ["register_auth_commands"]
+__all__ = ["metadata_client", "register_auth_commands"]

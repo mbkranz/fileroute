@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from fileroute.models import Catalog, Resource, Location, ServiceType
+from fileroute.models import Catalog, CatalogLink, Resource, Location, ServiceType
 from fileroute.clients import get_provider
 from fileroute.clients.base import BaseClient
 from fileroute.clients.googledrive import DEFAULT_EXPORTS
@@ -35,6 +35,7 @@ from fileroute.descriptor import (
     save,
     local_path,
     _local_artifact_path,
+    _match,
 )
 from fileroute.item import ServiceItem
 from fileroute.resolution import (
@@ -195,32 +196,40 @@ def _promote(source: Path, target: Path, root: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _catalog(descriptor: Path | Catalog) -> Catalog:
+    if isinstance(descriptor, Catalog):
+        return descriptor
+    return load(descriptor, resolve_references=True)
+
+
 def _scope(
-    descriptor: Path, selector: str | None, recursive: bool
-) -> tuple[Catalog, Catalog | Resource | None, list[EntityPath]]:
-    """Expand links and select the same registered subtree for pull and push."""
-    document = load(descriptor, resolve_references=True)
-    selected = find(document, selector) if selector is not None else None
-    if isinstance(selected, Location):
-        raise ValueError(
-            "Transfers select a resource or catalog, not a location; select its owning resource or catalog"
-        )
-    if selector is not None and not isinstance(selected, (Catalog, Resource)):
-        raise ValueError(f"{selector!r} must select a resource or catalog")
-    if recursive:
-        _recursive_scope(selected)
+    document: Catalog, selector: str | None, recursive: bool
+) -> tuple[EntityPath | None, list[EntityPath]]:
+    """Select the registered subtree once for either transfer direction."""
     rows = list(walk(document, include_self=True))
-    if selected is not None:
-        pointer = next(row.json_pointer for row in rows if row.model is selected)
+    if any(isinstance(row.model, CatalogLink) for row in rows):
+        raise ValueError(
+            "Load linked catalogs with resolve_references=True before planning"
+        )
+    selected = None
+    if selector is not None:
+        selected, model, _ = _match(rows, selector)
+        if isinstance(model, Location):
+            raise ValueError(
+                "Transfers select a resource or catalog, not a location; select its owning resource or catalog"
+            )
+        prefix = selected.json_pointer + "/"
         rows = [
             row
             for row in rows
-            if row.json_pointer == pointer or row.json_pointer.startswith(pointer + "/")
+            if row is selected or row.json_pointer.startswith(prefix)
         ]
-    return document, selected, rows
+    if recursive:
+        _recursive_scope(selected.model if selected else None)
+    return selected, rows
 
 
-def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
+def _recursive_scope(selected: Catalog | Resource | CatalogLink | None) -> None:
     if (
         not isinstance(selected, Catalog)
         or not selected.path
@@ -234,7 +243,6 @@ def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
         raise ValueError(
             "Recursive transfer requires --select for one registered empty catalog with an explicit directory and no discovery source"
         )
-    return selected
 
 
 @dataclass(frozen=True)
@@ -254,7 +262,7 @@ class PullEntry:
 
 
 def plan_pull(
-    descriptor: Path,
+    descriptor: Path | Catalog,
     *,
     root: Path | None = None,
     selector: str | None = None,
@@ -262,19 +270,22 @@ def plan_pull(
 ) -> tuple[PullEntry, ...]:
     """Plan remote sources to local paths, offline.
 
+    Pass a descriptor path or a Catalog with links expanded. Only entries
+    with a recorded descriptor origin can persist source metadata.
     Multiple sources can describe a transformation; Fileroute cannot reproduce
     that transformation and refuses to choose one. Local provenance is likewise
     not a download instruction. Targets are never used for retrieval.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected, rows = _scope(descriptor, selector, recursive)
+    document = _catalog(descriptor)
+    selected, rows = _scope(document, selector, recursive)
     descriptors = {
         row.origin_descriptor for row in walk(document, include_self=True)
     } - {None}
     entries = []
     for row in rows:
         entity = row.model
-        if not isinstance(entity, Resource) and not (recursive and entity is selected):
+        if not isinstance(entity, Resource) and not (recursive and row is selected):
             if (
                 isinstance(entity, Catalog)
                 and not entity.resources
@@ -306,7 +317,7 @@ def plan_pull(
         ((source_name, route),) = routes.items()
         source = route.location
         field, locator = source.source_locator()
-        address = source_address(source)
+        address = route.address
         if address is None or address.service_type is None:
             raise ValueError(
                 f"Source {field} {locator!r} is not a supported provider address; provenance alone cannot be pulled"
@@ -835,7 +846,7 @@ def _destination_key(entry: PushEntry) -> str:
 
 
 def plan_push(
-    descriptor: Path,
+    descriptor: Path | Catalog,
     *,
     root: Path | None = None,
     selector: str | None = None,
@@ -843,6 +854,7 @@ def plan_push(
 ) -> tuple[PushEntry, ...]:
     """Publish path to targets, never sources; validate everything before auth.
 
+    Pass a descriptor path or an in-memory Catalog with all links expanded.
     Paths compose through containing catalogs under root (cwd by default). Catalog targets are folders;
     children inherit them using paths relative to the declaring catalog's path,
     or root when absent. Explicit child targets replace inherited ones; {} opts
@@ -851,17 +863,16 @@ def plan_push(
     directory targets without an entityType hint.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected, rows = _scope(descriptor, selector, recursive)
+    document = _catalog(descriptor)
+    selected, rows = _scope(document, selector, recursive)
     entries: list[PushEntry] = []
     destinations: dict[str, PushEntry] = {}
 
     def add(
-        local: Path,
-        target: Location,
-        relative: Path | None,
-        resource: str | None,
-        route: Counterpart,
+        local: Path, relative: Path | None, resource: str | None, route: Counterpart
     ) -> None:
+        target = route.address
+        assert target is not None
         service = target.service_type
         provider = get_provider(service)
         if not provider.capabilities.supports_upload:
@@ -965,7 +976,7 @@ def plan_push(
         entries.append(entry)
 
     for row in rows:
-        if recursive and row.model is selected:
+        if recursive and row is selected:
             directory = _local_artifact_path(row.effective_path, root)
             if not directory.is_dir():
                 raise ValueError(f"Upload directory missing: {directory}")
@@ -980,7 +991,6 @@ def plan_push(
                         relative = local.relative_to(directory)
                         add(
                             local,
-                            target_address(route.location),
                             relative,
                             row.name_path,
                             replace(route, relative=relative.as_posix()),
@@ -988,7 +998,8 @@ def plan_push(
         if not isinstance(row.model, Resource):
             continue
         for route in counterparts(document, row, "push").values():
-            target = target_address(route.location)
+            target = route.address
+            assert target is not None
             if route.location.resource_path_template:
                 raise ValueError(
                     "resourcePathTemplate is supported only on discovery sources"
@@ -1017,7 +1028,7 @@ def plan_push(
                 if folder
                 else None
             )
-            add(local, target, relative, row.name_path, route)
+            add(local, relative, row.name_path, route)
     if not entries:
         raise ValueError(
             f"Upload needs at least one local file with targets{f' in {selector!r}' if selector else ''}"

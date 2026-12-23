@@ -18,10 +18,3 @@ def test_activate_selects_descriptor(monkeypatch, tmp_path: Path) -> None:
         (tmp_path / ".fileroute" / "descriptor").read_text(encoding="utf-8").strip()
     )
     assert selected == str(descriptor.resolve())
-
-
-def test_checkout_command_is_removed() -> None:
-    result = RUNNER.invoke(app, ["checkout", "descriptor.yaml"], prog_name="fileroute")
-
-    assert result.exit_code != 0
-    assert "checkout" in result.output

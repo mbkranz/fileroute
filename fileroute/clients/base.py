@@ -57,7 +57,7 @@ class BaseClient(ABC):
 
     @classmethod
     @abstractmethod
-    def build_default(cls) -> "BaseClient":
+    def build_default(cls, *, interactive: bool = True) -> "BaseClient":
         raise NotImplementedError
 
     @classmethod
