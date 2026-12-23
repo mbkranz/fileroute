@@ -26,6 +26,10 @@ class RemoteApiError(Exception):
         self.response_headers = response_headers or {}
 
 
+class WorksheetWriteUnconfirmed(RemoteApiError):
+    """A range write may have succeeded. Inspect the target before any retry."""
+
+
 class GoogleApiError(RemoteApiError):
     """Base exception for Google API failures."""
 
@@ -63,6 +67,7 @@ class GraphApiSiteError(GraphApiError):
 
 
 __all__ = [
+    "WorksheetWriteUnconfirmed",
     "AmbiguousPathError",
     "GoogleApiError",
     "GoogleAuthError",

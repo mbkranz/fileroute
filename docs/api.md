@@ -2,10 +2,103 @@
 
 Auto-generated from source signatures and docstrings.
 
+## `fileroute.tabular`
+
+### Constants
+
+- `Cell = str | int | float | bool | None`
+- `Row = tuple[Cell, ...]`
+- `Grid = tuple[Row, ...]`
+
+### Functions
+
+- `def table_from_grid(grid: Grid, *, header_row: int = 1) -> Table`
+  - Use the one-based header within a range, retaining every subsequent row.
+- `def select(table: Table, columns: Sequence[str]) -> Table`
+  - Project exact column names in the requested order.
+- `def filter_rows(table: Table, predicate: Callable[[Mapping[str, Cell]], bool]) -> Table`
+  - Apply a local predicate to each read-only record, preserving order and duplicates.
+- `def where_eq(table: Table, column: str, value: Cell) -> Table`
+  - Match scalar values, keeping booleans distinct from numeric zero and one.
+- `def slice_rows(table: Table, *, offset: int = 0, limit: int | None = None) -> Table`
+  - Return a zero-based window without changing the schema.
+
+### Classes
+
+#### `Table`
+- Immutable scalar rows with unique, ordered, case-sensitive labels.
+- Fields:
+  - `columns: tuple[str, ...]`
+  - `rows: Grid`
+
+#### `TabularReader`
+- A single bound worksheet. Addresses are local, bounded A1 rectangles.
+- Methods:
+  - `def read_range(self, address: str) -> Grid`
+    - Return row-major computed values with blanks padded to the requested size.
+
+#### `Tabular`
+- Writable worksheet with positional updates and no record version checks.
+- Methods:
+  - `def write_range(self, address: str, values: Grid) -> None`
+    - Write an exact rectangle, skipping None cells. Reconcile uncertain writes.
+
+
+## `fileroute.clients.googlesheets`
+
+### Classes
+
+#### `GoogleSheetsClient`
+- Borrow the authenticated HTTP operation from GoogleDriveClient.sheets.
+- Methods:
+  - `def worksheet(self, spreadsheet_id: str, sheet_id: int, *, max_cells: int = DEFAULT_MAX_CELLS) -> 'GoogleWorksheet'`
+    - Bind the spreadsheet ID and numeric tab ID (gid), including zero.
+
+#### `GoogleWorksheet`
+- A tab bound by identity even when a user changes its title.
+- Fields:
+  - `spreadsheet_id: str`
+  - `sheet_id: int`
+  - `max_cells: int`
+- Methods:
+  - `def read_range(self, address: str) -> Grid`
+    - Read unformatted values with date serials and pad omitted trailing cells.
+  - `def write_range(self, address: str, values: Grid) -> None`
+    - Write RAW literals using one GridRange. None skips a cell.
+
+
+## `fileroute.clients.graphexcel`
+
+### Classes
+
+#### `GraphExcelClient`
+- Borrow the authenticated Graph operation from SharepointClient.excel.
+- Methods:
+  - `def worksheet(self, drive_id: str, item_id: str, worksheet_id: str, *, max_cells: int = DEFAULT_MAX_CELLS) -> 'ExcelWorksheet'`
+    - Bind a drive, workbook item and worksheet ID without downloading the file.
+
+#### `ExcelWorksheet`
+- A worksheet bound to one workbook item. Workbook edits are positional.
+- Fields:
+  - `drive_id: str`
+  - `item_id: str`
+  - `worksheet_id: str`
+  - `max_cells: int`
+- Methods:
+  - `def read_range(self, address: str) -> Grid`
+    - Read calculated values, mapping Excel Empty to None and retaining error strings.
+  - `def write_range(self, address: str, values: Grid) -> None`
+    - Patch only values. Reject formula-like strings and implicit clearing.
+
+
 ## `fileroute.conversion`
 
 ### Functions
 
+- `def records_to_table(records: Sequence[Mapping[str, Cell]], *, columns: Sequence[str]) -> Table`
+  - Require exact fields and preserve explicit column order even without records.
+- `def table_to_records(table: Table) -> list[dict[str, Cell]]`
+  - Return independent field dictionaries in row order.
 - `def docx_to_markdown(request: DocxToMarkdownRequest) -> ConversionResult`
   - Import comments, named styles, media, and source evidence into review-v1.
 - `def markdown_to_docx(request: MarkdownToDocxRequest) -> ConversionResult`
@@ -417,6 +510,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Classes
 
+#### `WorksheetWriteUnconfirmed`
+- A range write may have succeeded. Inspect the target before any retry.
+
 #### `AmbiguousPathError`
 - Raised when a path segment matches more than one remote item.
 
@@ -685,6 +781,8 @@ Auto-generated from source signatures and docstrings.
 #### `GoogleDriveClient`
 - Google Drive client (ID-first) with read/write and full export coverage.
 - Methods:
+  - `def sheets(self) -> GoogleSheetsClient`
+    - Bind Sheets ranges without a Drive lookup, borrowing this client's session.
   - `def list_files(self, folder_file_id: str | None = None, queries: list[str] | None = None, params: Dict[str, Any] | None = None, page_size: int = 100) -> list[GDriveApiFile]`
     - List all files the authenticated user has access to.
   - `def list_children(self, parent_id: str, *, drive_id: str | None = None, name: str | None = None) -> list[GDriveApiFile]`
@@ -967,6 +1065,8 @@ Auto-generated from source signatures and docstrings.
   - `auth_methods: ClassVar[list[str]]`
   - `capabilities: ClassVar[ClientCapabilities]`
 - Methods:
+  - `def excel(self) -> GraphExcelClient`
+    - Bind Excel workbooks using this client's delegated Graph session.
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
   - `def build_default(cls, *, interactive: bool = True) -> 'SharepointClient'`

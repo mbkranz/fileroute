@@ -23,6 +23,51 @@ For a library or folder URL, `sharepoint columns` shows the library schema.
 Omit titles to inspect all columns returned by Graph. Requested display titles
 must match exactly and uniquely.
 
+## Worksheet ranges and records
+
+Use a bound worksheet for live data. File downloads and exports still use
+the ordinary Drive or SharePoint APIs. With configured clients and IDs:
+
+```python
+from fileroute.conversion import records_to_table, table_to_records
+from fileroute.tabular import TabularReader, select, table_from_grid, where_eq
+
+
+def pending(sheet: TabularReader):
+    table = table_from_grid(sheet.read_range("A1:D200"))
+    return select(where_eq(table, "Status", "Pending"), ("ID", "Owner"))
+
+
+google = drive.sheets.worksheet(spreadsheet_id, sheet_id=0)
+excel = sp.excel.worksheet(drive_id, item_id, worksheet_id)
+rows = table_to_records(pending(google))
+report = records_to_table(rows, columns=("ID", "Owner"))
+excel_rows = pending(excel)
+```
+
+Use the worksheet while its parent client is open. Enable Google Sheets v4
+and grant access to the spreadsheet. Numeric tab IDs survive renames.
+Excel range reads and writes require delegated Graph `Files.ReadWrite`.
+App-only authentication still works for supported SharePoint operations.
+A raw token's permissions are checked by Graph.
+
+Each bounded read returns tuple rows padded to the requested dimensions.
+The default limit is 100,000 cells per request, configurable with
+`worksheet(..., max_cells=...)`. Use unique text headers. Local selection,
+filtering and slicing retain empty rows unless explicitly excluded.
+For SharePoint records project scalar fields first. Keep item IDs and ETags
+with the observation used for conditional updates.
+
+To update one cell use `excel.write_range("C4", (("Approved",),))`.
+Supply the exact rectangular shape. None skips a cell. Both providers
+reject empty strings and all-skipped writes. Sheets writes RAW literals.
+Excel rejects formula prefixes and may interpret numbers or dates according
+to cell formatting. Updates target coordinates and can overwrite formulas.
+Never infer a row identity from a filtered result. If a write raises
+`fileroute.exceptions.WorksheetWriteUnconfirmed`, inspect the destination
+before deciding whether to retry. See the [worksheet design](docs/plans/fileroute-sheets-review.md)
+and the [optional SQL idea](docs/ideas/fileroute-sql-idea.md).
+
 ## Catalogs and resources
 
 Both `plan_pull()` and `plan_push()` accept a path or a Python `Catalog`.

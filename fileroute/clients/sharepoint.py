@@ -18,10 +18,13 @@ from urllib.parse import quote, unquote, urlparse
 
 import requests
 
+from fileroute.clients.graphexcel import GraphExcelClient
 from fileroute.clients.base import ClientCapabilities, BaseClient
+from fileroute.clients._http import graph_segment as _segment
 from fileroute.clients._http import is_transient_status, retry_delay
 from fileroute.exceptions import (
     GraphApiDriveError,
+    GraphAuthError,
     GraphApiSiteError,
     GraphApiError,
     SharepointWriteUnconfirmed,
@@ -30,19 +33,6 @@ from fileroute.item import ServiceItem
 
 if TYPE_CHECKING:
     from fileroute.auth.microsoft import MicrosoftAuth
-
-
-def _segment(value: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or value in (".", "..")
-        or "/" in value
-        or chr(92) in value
-        or any(ord(c) < 32 for c in value)
-    ):
-        raise ValueError("Expected a single nonempty provider ID or filename segment")
-    return quote(value, safe="")
 
 
 @dataclass(frozen=True)
@@ -113,6 +103,13 @@ class SharepointClient(BaseClient):
         self._owns_session = session is None
         self.session = requests.Session() if session is None else session
         self.timeout = timeout
+
+    @property
+    def excel(self) -> GraphExcelClient:
+        """Bind Excel workbooks using this client's delegated Graph session."""
+        if getattr(self._auth, "app_only", False):
+            raise GraphAuthError("Excel requires delegated Files.ReadWrite permissions")
+        return GraphExcelClient(self._request)
 
     def close(self) -> None:
         """Close an internally created session; leave injected sessions open."""

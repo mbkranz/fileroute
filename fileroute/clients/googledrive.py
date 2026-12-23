@@ -19,6 +19,7 @@ from google.auth.credentials import Credentials
 from fileroute.item import ServiceItem
 
 from fileroute.auth.google import GoogleAuth
+from fileroute.clients.googlesheets import GoogleSheetsClient
 from fileroute.clients.base import BaseClient, ClientCapabilities
 from fileroute.exceptions import GoogleApiError, GoogleDriveError
 from fileroute.models import Location, ServiceType
@@ -117,7 +118,9 @@ class GoogleBaseClient(BaseClient):
     def refresh(self) -> None:
         self._auth.refresh()
 
-    def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+    def _request(
+        self, method: str, url: str, *, sensitive: bool = False, **kwargs
+    ) -> requests.Response:
         headers = kwargs.pop("headers", {})
         merged_headers = {**self._hdrs, **headers}
 
@@ -130,8 +133,15 @@ class GoogleBaseClient(BaseClient):
                 **kwargs,
             )
         except requests.RequestException as exc:
+            if sensitive:
+                raise GoogleApiError("Google API transport error") from None
             raise self.api_error_cls(f"HTTP request failed: {exc}") from exc
 
+        if sensitive and not 200 <= response.status_code < 300:
+            raise GoogleApiError(
+                f"Google API returned HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
         if response.ok:
             return response
 
@@ -269,6 +279,11 @@ class GoogleDriveClient(GoogleBaseClient):
     capabilities = ClientCapabilities(supports_download=True, supports_upload=True)
     _multipart_limit = 5 * 1024 * 1024
     _upload_chunk_size = 8 * 1024 * 1024  # Drive requires multiples of 256 KiB.
+
+    @property
+    def sheets(self) -> GoogleSheetsClient:
+        """Bind Sheets ranges without a Drive lookup, borrowing this client's session."""
+        return GoogleSheetsClient(self._request)
 
     def __init__(
         self,

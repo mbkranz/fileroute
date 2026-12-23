@@ -26,6 +26,8 @@ nav:
       - CLI: cli.md
       - Python API: api.md
   - Development:
+      - Worksheet design: plans/fileroute-sheets-review.md
+      - SQL extension idea: ideas/fileroute-sql-idea.md
       - Contributing and releases: contributing.md
       - Release notes: release-notes.md
 

@@ -1,4 +1,4 @@
-"""Opinionated DOCX ↔ Markdown review documents, using Pandoc's native model.
+"""Scalar record/table conversions and opinionated DOCX ↔ Markdown review documents, using Pandoc's native model.
 
 The versioned YAML profile records comments and pinned retained files. Explicit
 body markers preserve comment ranges through edits; style assignments stay on
@@ -9,7 +9,7 @@ See https://pandoc.org/MANUAL.html#custom-styles and #option--track-changes.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
@@ -27,6 +27,8 @@ from zipfile import BadZipFile, ZipFile
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
+
+from fileroute.tabular import Cell, Table
 
 _CONFIG = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -816,7 +818,30 @@ def markdown_to_docx(request: MarkdownToDocxRequest) -> ConversionResult:
     )
 
 
+def records_to_table(
+    records: Sequence[Mapping[str, Cell]], *, columns: Sequence[str]
+) -> Table:
+    """Require exact fields and preserve explicit column order even without records."""
+    if isinstance(columns, str):
+        raise TypeError("Pass a sequence of column names")
+    names = tuple(columns)
+    fields = set(names)
+    rows = []
+    for index, record in enumerate(records):
+        if record.keys() != fields:
+            raise ValueError(f"Record {index} does not match the specified columns")
+        rows.append(tuple(record[name] for name in names))
+    return Table(names, tuple(rows))
+
+
+def table_to_records(table: Table) -> list[dict[str, Cell]]:
+    """Return independent field dictionaries in row order."""
+    return [dict(zip(table.columns, row, strict=True)) for row in table.rows]
+
+
 __all__ = [
+    "records_to_table",
+    "table_to_records",
     "DocxToMarkdownRequest",
     "MarkdownToDocxRequest",
     "ConversionResult",

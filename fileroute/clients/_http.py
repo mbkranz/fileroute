@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 from random import uniform
 from typing import Mapping
+from urllib.parse import quote
 
 TRANSIENT_HTTP_STATUSES = frozenset({
     HTTPStatus.TOO_MANY_REQUESTS,
@@ -52,3 +53,16 @@ def retry_delay(
     if server_delay is not None:
         return server_delay
     return uniform(0, min(max_delay, 2 ** max(0, attempt)))
+
+
+def graph_segment(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value in (".", "..")
+        or "/" in value
+        or chr(92) in value
+        or any(ord(c) < 32 for c in value)
+    ):
+        raise ValueError("Expected a single nonempty provider ID or filename segment")
+    return quote(value, safe="")

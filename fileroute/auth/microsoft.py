@@ -106,6 +106,7 @@ class MicrosoftAuth:
     def __init__(self, access_token: str) -> None:
         """Low-level escape hatch: supply a raw access token directly."""
         self._access_token = access_token
+        self.app_only = False
         self._token_provider: Callable[[], str] | None = None
 
     # ------------------------------------------------------------------
@@ -146,6 +147,7 @@ class MicrosoftAuth:
             return _extract_access_token(result or {})
 
         auth = cls(acquire())
+        auth.app_only = True
         auth._token_provider = acquire
         return auth
 

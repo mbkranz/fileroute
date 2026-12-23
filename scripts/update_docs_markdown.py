@@ -10,6 +10,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 API_MODULES = [
+    {"module": "fileroute.tabular", "path": ROOT / "fileroute" / "tabular.py"},
+    {
+        "module": "fileroute.clients.googlesheets",
+        "path": ROOT / "fileroute" / "clients" / "googlesheets.py",
+    },
+    {
+        "module": "fileroute.clients.graphexcel",
+        "path": ROOT / "fileroute" / "clients" / "graphexcel.py",
+    },
     {"module": "fileroute.conversion", "path": ROOT / "fileroute" / "conversion.py"},
     {"module": "fileroute.acquisition", "path": ROOT / "fileroute" / "acquisition.py"},
     {"module": "fileroute.discovery", "path": ROOT / "fileroute" / "discovery.py"},
