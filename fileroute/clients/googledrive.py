@@ -2,6 +2,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import json
 import mimetypes
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
@@ -641,6 +642,69 @@ class GoogleDriveClient(GoogleBaseClient):
             supports_all_drives=supports_all_drives,
         )
         return GDriveItem._from_api_response(GDriveApiFile(**response), self)
+
+    def replace_binary_if_match(
+        self, expected: SourceObservation, content: bytes
+    ) -> None:
+        """Verify or conditionally replace a small Drive binary with one media PATCH.
+
+        Use only where stale If-Match rejection has been tested for media uploads.
+        Never fall back to an unconditional upload. Reconcile ambiguous writes
+        by ID, location, checksum and downloaded bytes without replaying them.
+        """
+        if (
+            not isinstance(content, bytes)
+            or not 0 < len(content) <= self._multipart_limit
+            or expected.trashed
+            or not expected.version
+            or not expected.checksum
+            or expected.mime_type.startswith("application/vnd.google-apps.")
+        ):
+            raise ValueError(
+                "Expected a versioned Drive binary and 1 byte to 5 MiB of data"
+            )
+        digest = sha256(content).hexdigest()
+        key = expected.id
+        if digest != expected.checksum:
+            item, tag = self.get_file_with_etag(key)
+            if not tag or not re.fullmatch(r'"[!#-~]+"', tag):
+                raise ValueError("Conditional Drive replacement requires a strong ETag")
+            if not expected.same_revision(
+                _observe_file(self, key, item, expected.root_id)
+            ):
+                raise GoogleDriveError(
+                    "Drive file changed before replacement", status_code=412
+                )
+            try:
+                self._request(
+                    "PATCH",
+                    f"{UPLOAD_URL}/{key}",
+                    params={"supportsAllDrives": "true", "uploadType": "media"},
+                    headers={"If-Match": tag, "Content-Type": expected.mime_type},
+                    data=content,
+                    allow_redirects=False,
+                )
+            except GoogleDriveError as exc:
+                if not _ambiguous_write(exc):
+                    raise
+        try:
+            data = self.download_file(key)
+            actual = observe_drive(self, key, root_id=expected.root_id)
+        except (GoogleDriveError, ValueError) as exc:
+            raise DriveEffectUnconfirmed("Cannot verify the Drive replacement") from exc
+        if (
+            actual.trashed
+            or actual.name != expected.name
+            or actual.parent_ids != expected.parent_ids
+            or actual.relative_path != expected.relative_path
+            or actual.mime_type != expected.mime_type
+            or not actual.version
+            or actual.checksum != digest
+            or data != content
+        ):
+            raise DriveEffectUnconfirmed(
+                "Drive location or content differs after replacement"
+            )
 
     def update_file(
         self,

@@ -983,6 +983,106 @@ class SharepointClient(BaseClient):
         ):
             raise GraphApiDriveError("SharePoint file binding differs", status_code=409)
 
+    def _upload_fragments(self, url: str, content: bytes) -> str:
+        """Upload to a preauthenticated Graph session without replaying writes."""
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise GraphApiDriveError("Missing secure SharePoint upload URL")
+        chunk_size = 10 * 320 * 1024
+        for offset in range(0, len(content), chunk_size):
+            end = min(offset + chunk_size, len(content))
+            response = self._request(
+                "PUT",
+                url,
+                authenticated=False,
+                allow_redirects=False,
+                headers={"Content-Range": f"bytes {offset}-{end - 1}/{len(content)}"},
+                data=content[offset:end],
+            )
+            if end < len(content):
+                if response.status_code != 202 or response.json().get(
+                    "nextExpectedRanges"
+                ) != [f"{end}-"]:
+                    raise GraphApiDriveError(
+                        "Unexpected SharePoint fragment acknowledgement"
+                    )
+            elif response.status_code in (200, 201):
+                return response.json()["id"]
+            else:
+                raise GraphApiDriveError("Unexpected SharePoint upload acknowledgement")
+        raise ValueError("Empty upload")
+
+    def replace_file_if_match(
+        self, drive_id: str, expected: dict, content: bytes
+    ) -> tuple[dict, str]:
+        """Replace one observed file via Graph createUploadSession with If-Match.
+
+        Return stable item metadata and the version ID after reading back the
+        exact bytes in the original folder. Reconcile a lost reply without replay.
+        """
+        self._check_file(expected, drive_id)
+        tag = expected["eTag"]
+        if (
+            not isinstance(tag, str)
+            or tag.strip() in ("", "*")
+            or not isinstance(content, bytes)
+            or not content
+        ):
+            raise ValueError("Expected a specific ETag and nonempty file bytes")
+        item_id = expected["id"]
+        session = self._request(
+            "POST",
+            self._item_endpoint(drive_id, item_id) + "/createUploadSession",
+            headers={"If-Match": tag},
+            json={},
+            sensitive=True,
+            allow_redirects=False,
+        )
+        try:
+            url = session.json()["uploadUrl"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GraphApiDriveError("Invalid SharePoint upload session") from exc
+        if self.get_file_metadata(drive_id, item_id) != expected:
+            raise GraphApiDriveError(
+                "SharePoint file changed before upload", status_code=412
+            )
+        try:
+            uploaded = self._upload_fragments(url, content)
+        except (GraphApiDriveError, KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, GraphApiDriveError) and exc.status_code in (
+                400,
+                401,
+                403,
+                409,
+                412,
+                413,
+                415,
+                422,
+            ):
+                raise
+        else:
+            if uploaded != item_id:
+                raise SharepointWriteUnconfirmed(
+                    "SharePoint returned a different file ID"
+                )
+        try:
+            observed = self.get_file_metadata(drive_id, item_id)
+            version, data = self.download_current_version(drive_id, item_id)
+            if (
+                observed["parentReference"] == expected["parentReference"]
+                and observed["name"] == expected["name"]
+                and observed["eTag"] != tag
+                and data == content
+                and observed == self.get_file_metadata(drive_id, item_id)
+            ):
+                return observed, version["id"]
+        except GraphApiDriveError as exc:
+            raise SharepointWriteUnconfirmed(
+                "Could not read back the SharePoint replacement"
+            ) from exc
+        raise SharepointWriteUnconfirmed(
+            "SharePoint replacement differs from the expected file"
+        )
+
     def create_file_if_absent(
         self,
         drive_id: str,
@@ -1069,32 +1169,7 @@ class SharepointClient(BaseClient):
                 },
             )
             url = response.json()["uploadUrl"]
-            chunk_size = 10 * 320 * 1024
-            for offset in range(0, len(content), chunk_size):
-                end = min(offset + chunk_size, len(content))
-                response = self._request(
-                    "PUT",
-                    url,
-                    authenticated=False,
-                    allow_redirects=False,
-                    headers={
-                        "Content-Range": f"bytes {offset}-{end - 1}/{len(content)}"
-                    },
-                    data=content[offset:end],
-                )
-                if end < len(content):
-                    if response.status_code != 202 or response.json().get(
-                        "nextExpectedRanges"
-                    ) != [f"{end}-"]:
-                        raise GraphApiDriveError(
-                            "Unexpected SharePoint fragment acknowledgement"
-                        )
-                elif response.status_code in (200, 201):
-                    uploaded_id = response.json()["id"]
-                else:
-                    raise GraphApiDriveError(
-                        "Unexpected SharePoint upload acknowledgement"
-                    )
+            uploaded_id = self._upload_fragments(url, content)
         except (GraphApiDriveError, KeyError, ValueError, TypeError) as exc:
             if isinstance(exc, GraphApiDriveError) and exc.status_code in (
                 400,

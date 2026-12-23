@@ -525,3 +525,49 @@ def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
     )
     with pytest.raises(GraphApiDriveError, match=error):
         client.resolve_column_names("library", ["Title", "Code"])
+
+
+@pytest.mark.parametrize("case", ["lost", "moved", "stale", "different", "replaced"])
+def test_conditional_replacement_reconciles_one_bound_file(case):
+    from unittest.mock import Mock
+    from fileroute.exceptions import SharepointWriteUnconfirmed
+
+    client = SharepointClient(access_token="test")
+    before = dict(
+        id="item",
+        eTag="original",
+        name="file.docx",
+        file={},
+        parentReference={"id": "dir", "driveId": "drive"},
+    )
+    after = dict(before, eTag="new")
+    if case == "moved":
+        after["parentReference"] = {"id": "other", "driveId": "drive"}
+    client.get_file_metadata = Mock(
+        side_effect=[after if case == "stale" else before, after, after]
+    )
+    client.download_current_version = Mock(
+        return_value=({"id": "2"}, b"bad" if case == "different" else b"new")
+    )
+    client._request = Mock(
+        side_effect=[
+            DummyResponse(
+                status_code=200, payload={"uploadUrl": "https://example.org/upload"}
+            ),
+            GraphApiDriveError("lost")
+            if case == "lost"
+            else DummyResponse(status_code=200, payload={"id": "item"}),
+        ]
+    )
+    if case in ("lost", "replaced"):
+        assert client.replace_file_if_match("drive", before, b"new") == (after, "2")
+    else:
+        with pytest.raises(
+            GraphApiDriveError if case == "stale" else SharepointWriteUnconfirmed
+        ):
+            client.replace_file_if_match("drive", before, b"new")
+    calls = client._request.call_args_list
+    assert calls[0].kwargs["headers"] == {"If-Match": "original"}
+    assert len(calls) == (1 if case == "stale" else 2)
+    if len(calls) == 2:
+        assert calls[1].kwargs["authenticated"] is False
