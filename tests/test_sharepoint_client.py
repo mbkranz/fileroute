@@ -80,7 +80,8 @@ def test_download_content_raises_graph_error_for_http_failure(
     client = SharepointClient(access_token="token")
 
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda *_args, **_kwargs: DummyResponse(
             status_code=503, reason="Service Unavailable", text="upstream down"
         ),
@@ -101,7 +102,8 @@ def test_download_raises_graph_error_before_writing_failed_response(
     target = tmp_path / "report.csv"
 
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda *_args, **_kwargs: DummyResponse(
             status_code=500, reason="Server Error", text="bad gateway", ok=False
         ),
@@ -153,7 +155,11 @@ def test_update_file_replaces_existing_content(
             },
         )
 
-    monkeypatch.setattr(client.session, "request", lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]))
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]),
+    )
 
     item = client.update_file(
         site_name="Test", folder_path="/reports", local_file_path=local_file
@@ -194,7 +200,11 @@ def test_upload_file_creates_missing_content(
         )
 
     monkeypatch.setattr(client, "get_item_metadata", missing)
-    monkeypatch.setattr(client.session, "request", lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]))
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda method, url, **kw: fake_put(url, headers=kw["headers"], data=kw["data"]),
+    )
 
     item = client.upload_file(
         site_name="Test", folder_path="/reports", local_file_path=local_file
@@ -428,7 +438,8 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
 
     monkeypatch.setattr(client, "get_item_metadata", metadata)
     monkeypatch.setattr(
-        client.session, "request",
+        client.session,
+        "request",
         lambda method, url, **kw: (
             calls.append(("post", kw["json"]["name"]))
             or SimpleNamespace(
@@ -527,7 +538,9 @@ def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
         client.resolve_column_names("library", ["Title", "Code"])
 
 
-@pytest.mark.parametrize("case", ["lost", "moved", "stale", "different", "replaced"])
+@pytest.mark.parametrize(
+    "case", ["lost", "moved", "stale", "different", "replaced", "concurrent"]
+)
 def test_conditional_replacement_reconciles_one_bound_file(case):
     from unittest.mock import Mock
     from fileroute.exceptions import SharepointWriteUnconfirmed
@@ -544,11 +557,14 @@ def test_conditional_replacement_reconciles_one_bound_file(case):
     if case == "moved":
         after["parentReference"] = {"id": "other", "driveId": "drive"}
     client.get_file_metadata = Mock(
-        side_effect=[after if case == "stale" else before, after, after]
+        side_effect=[
+            after if case == "stale" else before,
+            after,
+            before if case == "concurrent" else after,
+        ]
     )
-    client.download_current_version = Mock(
-        return_value=({"id": "2"}, b"bad" if case == "different" else b"new")
-    )
+    client.latest_version = Mock(return_value={"id": "2"})
+    client._content_bytes = Mock(return_value=b"bad" if case == "different" else b"new")
     client._request = Mock(
         side_effect=[
             DummyResponse(

@@ -661,8 +661,8 @@ Auto-generated from source signatures and docstrings.
 
 - `def observe_drive(client: GoogleDriveClient, file_id: str, *, root_id: str | None = None) -> SourceObservation`
   - Inspect exact ID and, optionally, its current path below root. 404 remains ambiguous.
-- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: Path, mime_type: str, properties: dict[str, str]) -> SourceObservation`
-  - Create at most one binary object, verifying ownership after a conflict or lost response.
+- `def ensure_reserved_binary(client: GoogleDriveClient, file_id: str, *, parent: str, name: str, source: bytes | Path, mime_type: str, properties: dict[str, str], retain_revision_sha256: str | None = None) -> SourceObservation`
+  - Create or recover one binary by reserved ID without replaying an uncertain write.
 - `def checked_move(client: GoogleDriveClient, expected: SourceObservation, destination: str, *, conditional_supported: bool = False) -> MoveResult`
   - Move only with operator-verified conditional support, then read back the exact ID.
 
@@ -1010,10 +1010,10 @@ Auto-generated from source signatures and docstrings.
     - takes in the components needed to download content --
   - `def latest_version(self, drive_id: str, item_id: str) -> dict`
     - Read the newest version metadata in Graph's newest-first order.
-  - `def download_current_version(self, drive_id: str, item_id: str) -> tuple[dict, bytes]`
-    - Read metadata and current bytes. Compare item ETags around this call for stability.
+  - `def download_current_version(self, drive_id: str, item_id: str, *, expected: dict | None = None) -> tuple[dict, bytes]`
+    - Read current bytes, optionally checking the observed file and ETag across the read.
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
-    - Read one retrievable historical version. Graph may reject the current version.
+    - Read an exact version, including a current version absent from the history endpoint.
   - `def get_file_metadata(self, drive_id: str, item_id: str) -> dict`
     - Read a direct file by ID with its parent, ETag and web URL. No byte check.
   - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharepointItem`

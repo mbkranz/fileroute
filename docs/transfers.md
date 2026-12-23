@@ -332,8 +332,10 @@ uncertain upload. A binding or content conflict raises HTTP 409. If a write
 cannot be confirmed at the destination, it raises `SharepointWriteUnconfirmed`.
 
 `download_version(drive_id, item_id, version_id)` returns the selected metadata
-and original bytes. Select a retrievable historical version when Graph refuses
-the current version. The method never reads latest content as a fallback.
+and original bytes. A history 404 permits a current-file read only when its
+version ID matches the requested version and the file stays stable during
+the read. Other errors propagate. For current content, pass the result of
+`get_file_metadata` as `expected` to `download_current_version` to detect changes.
 
 ### Approval and recovery
 
@@ -369,8 +371,7 @@ and compare with the approved evidence. Stop if that version is unavailable.
 
 For Drive staging, record the reserved binary ID before calling
 `ensure_reserved_binary` from `fileroute.clients.googledrive`. Reuse that ID
-after an interrupted response. Check the observed parent and application
-properties, then use `fileroute.acquisition.acquire_verified` to acquire the
-binary and compare its SHA-256 with the approved digest. Recheck staging
-before a separate production decision. A push receipt identifies the submitted
-payload. It cannot establish approval or remote byte equality.
+after an interrupted response. To retain the approved binary, supply
+`retain_revision_sha256` with its digest. The returned observation identifies
+the verified revision. Record that revision and the reserved ID together.
+Use `acquire_verified` separately when a local copy is needed.

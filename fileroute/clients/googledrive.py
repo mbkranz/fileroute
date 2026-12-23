@@ -1693,13 +1693,23 @@ def ensure_reserved_binary(
     *,
     parent: str,
     name: str,
-    source: Path,
+    source: bytes | Path,
     mime_type: str,
     properties: dict[str, str],
+    retain_revision_sha256: str | None = None,
 ) -> SourceObservation:
-    """Create at most one binary object, verifying ownership after a conflict or lost response."""
+    """Create or recover one binary by reserved ID without replaying an uncertain write.
+
+    With a retention digest, verify the intended destination and content before
+    retaining the head revision. Read that revision once and recheck its binding.
+    """
     if mime_type.startswith("application/vnd.google-apps."):
         raise ValueError("Reserved ID creation requires a binary MIME type")
+    if retain_revision_sha256 is not None:
+        if isinstance(source, Path):
+            source = source.read_bytes()
+        if sha256(source).hexdigest() != retain_revision_sha256:
+            raise ValueError("The source differs from the expected retention digest")
     try:
         file = observe_drive(client, file_id)
     except GoogleDriveError as exc:
@@ -1726,7 +1736,35 @@ def ensure_reserved_binary(
             ) from read_error
     if file.trashed or file.mime_type != mime_type or file.properties != properties:
         raise ValueError("Reserved Drive file differs from its expected binding")
-    return file
+    if retain_revision_sha256 is None:
+        return file
+    if (
+        file.parent_ids != (parent,)
+        or file.name != name
+        or not file.version
+        or not file.revision_id
+        or file.checksum != retain_revision_sha256
+    ):
+        raise ValueError("Reserved Drive destination or content differs")
+    try:
+        data = client.read_binary_revision(file_id, file.revision_id, retain=True)
+        current = observe_drive(client, file_id)
+    except (GoogleDriveError, ValueError) as exc:
+        raise DriveEffectUnconfirmed(
+            "Could not verify retained Drive revision"
+        ) from exc
+    # Retention can change metadata. Require the same binary revision and binding.
+    if (
+        data != source
+        or not current.version
+        or not file.model_copy(update={"version": current.version}).same_revision(
+            current
+        )
+    ):
+        raise DriveEffectUnconfirmed(
+            "Drive content or binding changed during retention"
+        )
+    return current
 
 
 class MoveResult(BaseModel):

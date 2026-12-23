@@ -892,24 +892,47 @@ class SharepointClient(BaseClient):
         return self._version_metadata(rows[0])
 
     def download_current_version(
-        self, drive_id: str, item_id: str
+        self, drive_id: str, item_id: str, *, expected: dict | None = None
     ) -> tuple[dict, bytes]:
-        """Read metadata and current bytes. Compare item ETags around this call for stability."""
-        return self.latest_version(drive_id, item_id), self._content_bytes(
-            self._item_endpoint(drive_id, item_id) + "/content"
+        """Read current bytes, optionally checking the observed file and ETag across the read."""
+        if expected is not None:
+            self._check_file(expected, drive_id, expected_id=item_id)
+        return self.latest_version(drive_id, item_id), self._current_content(
+            drive_id, item_id, expected
         )
+
+    def _current_content(
+        self, drive_id: str, item_id: str, expected: dict | None
+    ) -> bytes:
+        data = self._content_bytes(self._item_endpoint(drive_id, item_id) + "/content")
+        if (
+            expected is not None
+            and self.get_file_metadata(drive_id, item_id) != expected
+        ):
+            raise GraphApiDriveError(
+                "SharePoint file changed during download", status_code=412
+            )
+        return data
 
     def download_version(
         self, drive_id: str, item_id: str, version_id: str
     ) -> tuple[dict[str, Any], bytes]:
-        """Read one retrievable historical version. Graph may reject the current version."""
-        endpoint = (
-            self._item_endpoint(drive_id, item_id) + "/versions/" + _segment(version_id)
-        )
-        metadata = self._request_json(endpoint, sensitive=True)
-        return self._version_metadata(metadata, version_id), self._content_bytes(
-            endpoint + "/content"
-        )
+        """Read an exact version, including a current version absent from the history endpoint."""
+        endpoint = self._item_endpoint(drive_id, item_id)
+        historical = endpoint + "/versions/" + _segment(version_id)
+        try:
+            metadata = self._request_json(historical, sensitive=True)
+            return self._version_metadata(metadata, version_id), self._content_bytes(
+                historical + "/content"
+            )
+        except GraphApiDriveError as exc:
+            if exc.status_code != 404:
+                raise
+            before = self.get_file_metadata(drive_id, item_id)
+            meta = self.latest_version(drive_id, item_id)
+            if meta["id"] != version_id:
+                raise
+            return meta, self._current_content(drive_id, item_id, before)
 
     @staticmethod
     def _version_metadata(metadata, version_id=None):
@@ -1066,13 +1089,14 @@ class SharepointClient(BaseClient):
                 )
         try:
             observed = self.get_file_metadata(drive_id, item_id)
-            version, data = self.download_current_version(drive_id, item_id)
+            version, data = self.download_current_version(
+                drive_id, item_id, expected=observed
+            )
             if (
                 observed["parentReference"] == expected["parentReference"]
                 and observed["name"] == expected["name"]
                 and observed["eTag"] != tag
                 and data == content
-                and observed == self.get_file_metadata(drive_id, item_id)
             ):
                 return observed, version["id"]
         except GraphApiDriveError as exc:

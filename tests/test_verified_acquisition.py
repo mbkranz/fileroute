@@ -1,4 +1,6 @@
 from pathlib import Path
+from unittest.mock import Mock
+from hashlib import sha256
 
 import pytest
 
@@ -148,6 +150,50 @@ def test_reserved_upload_lost_response_and_unsupported_and_stale_move(tmp_path):
         checked_move(drive, source, "done", conditional_supported=True).outcome
         == "stale"
     )
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "moved", "bad-bytes", "changed", "wrong-source"]
+)
+def test_reservation_can_verify_one_retained_revision(case):
+    from fileroute.clients.googledrive import DriveEffectUnconfirmed
+
+    drive = Drive()
+    digest = sha256(b"approved").hexdigest()
+    file = drive.files["doc"]
+    file.mimeType = "application/binary"
+    file.headRevisionId = "r1"
+    file.sha256Checksum = digest
+    if case == "moved":
+        file.parents = ["elsewhere"]
+
+    def read(*args, **kwargs):
+        file.version = "2"
+        if case == "changed":
+            file.headRevisionId = "r2"
+        return b"bad" if case == "bad-bytes" else b"approved"
+
+    drive.read_binary_revision = Mock(side_effect=read)
+    options = dict(
+        parent="folder",
+        name="Proposal",
+        properties={},
+        mime_type=file.mimeType,
+        source=b"approved",
+        retain_revision_sha256=digest,
+    )
+    if case == "wrong-source":
+        options["source"] = b"wrong"
+    if case == "ok":
+        assert ensure_reserved_binary(drive, "doc", **options).revision_id == "r1"
+    else:
+        invalid = case in ("moved", "wrong-source")
+        with pytest.raises(ValueError if invalid else DriveEffectUnconfirmed):
+            ensure_reserved_binary(drive, "doc", **options)
+        if invalid:
+            drive.read_binary_revision.assert_not_called()
+            return
+    drive.read_binary_revision.assert_called_once_with("doc", "r1", retain=True)
 
 
 def test_segment_inventory_skips_other_roots_and_compares_the_live_path(tmp_path):
@@ -327,8 +373,6 @@ def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
     "case", ["lost", "stale", "moved", "missing", "different", "same", "conflict"]
 )
 def test_drive_conditional_replacement(case):
-    from hashlib import sha256
-    from unittest.mock import Mock
     from fileroute.clients.googledrive import GoogleDriveClient, DriveEffectUnconfirmed
 
     drive = Drive()

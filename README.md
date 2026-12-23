@@ -244,9 +244,10 @@ Use `file_in_folder` to inspect an exact filename under a known parent.
 remote items and folders, and returns the current parent, ETag and web URL.
 Callers check the expected folder and file type for their workflow.
 `latest_version` returns version metadata alone. `download_current_version`
-also returns the current bytes. Compare the drive item identity and ETag
-before and after the read to detect concurrent changes. Use `download_version`
-for a pinned historical version.
+also returns the current bytes. Pass `expected=get_file_metadata(...)` to
+check that the item and ETag stay stable across the read. `download_version`
+reads a pinned version. On a history 404 it accepts current bytes only for
+the same version ID and a stable file. Permission failures propagate.
 
 ## Root catalogs and profile schemas
 
@@ -395,7 +396,10 @@ checks the exact file, version, MIME type and optional root lineage around a
 download or explicit native export. It returns a `VerifiedReceipt` with the
 observation, local file, digest and time after promoting the verified bytes.
 `ensure_reserved_binary` checks the reserved ID, MIME type and application
-properties. Callers check the intended location and bytes before adopting it.
+properties. Pass `retain_revision_sha256` to require the expected source
+digest, name, parent and remote checksum, retain the exact binary revision
+and verify its bytes and binding before use. Otherwise the caller checks
+the intended location and bytes before adopting it.
 `checked_move` defaults to unsupported. Enable its conditional capability only
 after testing stale precondition rejection in the intended provider environment.
 

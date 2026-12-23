@@ -163,17 +163,30 @@ def test_permission_denial_does_not_create():
     assert error.value.status_code == 403 and SIGNED not in str(error.value)
 
 
-@pytest.mark.parametrize("status", [200, 404])
-def test_selected_version_content_stays_pinned(status):
+@pytest.mark.parametrize(
+    "case", ["historical", "current", "wrong", "changed", "denied"]
+)
+def test_selected_version_content_stays_pinned(case):
     meta = {"id": "1.2", "lastModifiedDateTime": "2026-12-01T14:00:00Z"}
-    session = Session(("GET", 200, meta), ("GET", status, b"historical"))
+    latest = dict(meta, id="2" if case == "wrong" else "1.2")
+    session = Session(
+        ("GET", 200, meta),
+        ("GET", {"historical": 200, "denied": 403}.get(case, 404), b"historical"),
+        ("GET", 200, FILE),
+        ("GET", 200, {"value": [latest]}),
+        ("GET", 200, b"current"),
+        ("GET", 200, dict(FILE, eTag="v2") if case == "changed" else FILE),
+    )
     client = SharepointClient(session=session, access_token="test")
-    if status == 200:
-        assert client.download_version("drive", "file", "1.2") == (meta, b"historical")
+    if case in ("current", "historical"):
+        assert client.download_version("drive", "file", "1.2") == (meta, case.encode())
     else:
-        with pytest.raises(GraphApiDriveError):
+        with pytest.raises(GraphApiDriveError) as exc:
             client.download_version("drive", "file", "1.2")
-    assert session.calls[1][1].endswith("/versions/1.2/content")
+        assert (
+            exc.value.status_code == {"wrong": 404, "changed": 412, "denied": 403}[case]
+        )
+    assert len(session.calls) == {"historical": 2, "denied": 2, "wrong": 4}.get(case, 6)
 
 
 @pytest.mark.parametrize("value", ["unknown", "2026-12-01T14:00:00"])
