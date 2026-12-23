@@ -450,14 +450,28 @@ with an observation from `get_file_metadata`. Graph checks the ETag when
 opening the upload session. Fileroute checks the item again before uploading
 and returns its metadata and version ID only after stable byte readback.
 
-Use `GoogleDriveClient.replace_binary_if_match(expected, content)` with
-`observe_drive` for binary files up to 5 MiB. First verify that the target
-honors stale If-Match rejection on media PATCH. A changed file requires a
-strong ETag. Identical bytes skip the write. The Drive method returns the
-verified `SourceObservation` after checking the destination and reading back
-the exact bytes. Both methods reconcile a lost
-reply by reading the bound ID without replaying the upload. Callers handle
-conflicts and unresolved effects before retrying.
+### Exclusive-writer Sheet replacement
+
+For a dedicated text-only spreadsheet, call
+`drive.require_exclusive_writer(file_id, writer_email)` to check the signed-in
+Drive user and every page of listed file permissions. Only the designated
+writer or owner and read-only viewers are accepted. An inherited editor,
+group writer, shared-drive manager or commenter blocks replacement.
+Provision access separately. A permission check observes access at one instant.
+Serialize all writers, including other users of the same credentials.
+
+Use `sheet.read_literal_grid("A1:K1000", title="Report")` for one visible
+tab of exactly that size. It checks entered strings and blanks and rejects
+formulas. Call `sheet.replace_grid("A1:K1000", rows)` only after validating
+the target. Pass nonempty rectangular tuple rows of text and None.
+Unlike a patch, None clears a cell and omitted trailing rows are cleared.
+The single update changes only entered values and preserves formatting.
+The request budget is 2 MB. Sheets provides no conditional revision check.
+Read back the entire grid and recheck destination metadata after a change,
+including after an uncertain reply. Never replay an unresolved write.
+
+This branch removes `GoogleDriveClient.replace_binary_if_match`. The
+worksheet operation has different semantics and does not update binary files.
 
 For Google Drive, import `observe_drive`, `ensure_reserved_binary`, and
 `checked_move` from `fileroute.clients.googledrive`. Their original

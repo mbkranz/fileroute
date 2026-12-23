@@ -1,6 +1,7 @@
 """Google Sheets v4 values via ID-based data filters, independent of Drive export."""
 
 from dataclasses import dataclass, field
+import json
 import re
 
 from fileroute.clients._worksheet import (
@@ -10,7 +11,18 @@ from fileroute.clients._worksheet import (
     worksheet_request,
 )
 from fileroute.exceptions import GoogleApiError, WorksheetWriteUnconfirmed
-from fileroute.tabular import Grid
+from fileroute.tabular import Grid, _check_grid
+
+
+def _literal(cell: dict) -> str | None:
+    if cell == {}:
+        return None
+    if set(cell) != {"userEnteredValue"}:
+        raise ValueError
+    value = cell["userEnteredValue"]
+    if set(value) != {"stringValue"} or not isinstance(value["stringValue"], str):
+        raise ValueError
+    return value["stringValue"]
 
 
 @dataclass(frozen=True)
@@ -53,7 +65,101 @@ class GoogleWorksheet:
 
     @property
     def _url(self) -> str:
-        return f"https://sheets.googleapis.com/v4/spreadsheets/{self.spreadsheet_id}/values"
+        return f"https://sheets.googleapis.com/v4/spreadsheets/{self.spreadsheet_id}"
+
+    def read_literal_grid(self, address: str, *, title: str) -> Grid:
+        """Read a dedicated, visible, text-only sheet of exactly the specified shape.
+
+        Inspect entered values rather than formula results. Reject other tabs,
+        merged or hidden data, notes and rich content that a value write cannot clear.
+        """
+        bounds = Bounds.parse(address, self.max_cells)
+        if bounds.row or bounds.column or not title:
+            raise ValueError("Expected a named whole sheet starting at A1")
+        fields = (
+            "spreadsheetId,sheets(properties(sheetId,title,sheetType,hidden,"
+            "gridProperties(rowCount,columnCount)),merges,basicFilter,"
+            "data(startRow,startColumn,rowMetadata(hiddenByUser,hiddenByFilter),"
+            "columnMetadata(hiddenByUser,hiddenByFilter),"
+            "rowData(values(userEnteredValue,note,textFormatRuns,chipRuns))))"
+        )
+        data = worksheet_request(
+            self._request, "GET", self._url, writing=False, params={"fields": fields}
+        )
+        try:
+            (sheet,) = data["sheets"]
+            props = sheet["properties"]
+            shape = props["gridProperties"]
+            if (
+                data["spreadsheetId"] != self.spreadsheet_id
+                or props["sheetId"] != self.sheet_id
+                or props["title"] != title
+                or props["sheetType"] != "GRID"
+                or props.get("hidden")
+                or (shape["rowCount"], shape["columnCount"])
+                != (bounds.height, bounds.width)
+                or sheet.get("merges")
+                or "basicFilter" in sheet
+            ):
+                raise ValueError
+            (block,) = sheet["data"]
+            if block.get("startRow", 0) or block.get("startColumn", 0):
+                raise ValueError
+            for axis in ("rowMetadata", "columnMetadata"):
+                if any(
+                    item.get("hiddenByUser") or item.get("hiddenByFilter")
+                    for item in block.get(axis, [])
+                ):
+                    raise ValueError
+            rows = [
+                [_literal(cell) for cell in row.get("values", [])]
+                for row in block.get("rowData", [])
+            ]
+            return bounds.grid(rows, pad=True)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            raise GoogleApiError(
+                "Expected one visible, unfiltered text grid with the approved identity and dimensions"
+            ) from None
+
+    def replace_grid(self, address: str, values: Grid) -> None:
+        """Atomically replace a managed text rectangle, clearing None and trailing rows.
+
+        Requires exclusive access. No revision precondition is available. Inspect
+        the target before replacement and read it back even after an uncertain reply.
+        """
+        bounds = Bounds.parse(address, self.max_cells)
+        if not 0 < len(values) <= bounds.height:
+            raise ValueError("Replacement rows must fit the managed range")
+        _check_grid(values, bounds.width)
+        rows = []
+        for row in values:
+            cells = []
+            for value in row:
+                if value is None:
+                    cells.append({})
+                elif isinstance(value, str) and value:
+                    cells.append({"userEnteredValue": {"stringValue": value}})
+                else:
+                    raise ValueError("Expected nonempty literal text or None to clear")
+            rows.append({"values": cells})
+        # With a range (not a starting cell), UpdateCells clears uncovered fields.
+        update = {
+            "range": self._filter(bounds)["gridRange"],
+            "fields": "userEnteredValue",
+            "rows": rows,
+        }
+        body = {"requests": [{"updateCells": update}]}
+        if len(json.dumps(body)) > 2_000_000:
+            raise ValueError("Replacement exceeds the 2 MB single-request budget")
+        result = worksheet_request(
+            self._request, "POST", self._url + ":batchUpdate", writing=True, json=body
+        )
+        if result.get("spreadsheetId") != self.spreadsheet_id or result.get(
+            "replies"
+        ) != [{}]:
+            raise WorksheetWriteUnconfirmed(
+                "Unexpected Sheets replacement acknowledgement"
+            )
 
     def read_range(self, address: str) -> Grid:
         """Read unformatted values with date serials and pad omitted trailing cells."""
@@ -61,7 +167,7 @@ class GoogleWorksheet:
         data = worksheet_request(
             self._request,
             "POST",
-            self._url + ":batchGetByDataFilter",
+            self._url + "/values:batchGetByDataFilter",
             writing=False,
             json={
                 "dataFilters": [self._filter(bounds)],
@@ -93,7 +199,7 @@ class GoogleWorksheet:
         data = worksheet_request(
             self._request,
             "POST",
-            self._url + ":batchUpdateByDataFilter",
+            self._url + "/values:batchUpdateByDataFilter",
             writing=True,
             json={
                 "valueInputOption": "RAW",

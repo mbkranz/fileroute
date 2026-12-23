@@ -234,3 +234,102 @@ def test_sheets_rejects_mismatched_filter_on_write():
     with pytest.raises(WorksheetWriteUnconfirmed):
         sheet.write_range("A1", ((1,),))
     session.request.assert_called_once()
+
+
+def test_literal_grid_checks_identity_and_clears_the_whole_owned_area():
+    session = Mock()
+    sheet = GoogleDriveClient(
+        credentials=Credentials(token="test"), session=session
+    ).sheets.worksheet("book", 0)
+    response = session.request.return_value
+    response.status_code = 200
+    properties = {
+        "sheetId": 0,
+        "title": "Report",
+        "sheetType": "GRID",
+        "gridProperties": {"rowCount": 3, "columnCount": 2},
+    }
+    cell = {"userEnteredValue": {"stringValue": "001"}}
+    tab = {"properties": properties, "data": [{"rowData": [{"values": [cell]}]}]}
+    response.json.return_value = {"spreadsheetId": "book", "sheets": [tab]}
+    assert sheet.read_literal_grid("A1:B3", title="Report") == (
+        ("001", None),
+        (None, None),
+        (None, None),
+    )
+    for invalid in (
+        dict(tab, merges=[{}]),
+        dict(tab, properties=dict(properties, sheetId=1)),
+        dict(tab, properties=dict(properties, hidden=True)),
+        dict(
+            tab,
+            data=[
+                {
+                    "rowData": [
+                        {"values": [{"userEnteredValue": {"formulaValue": '="001"'}}]}
+                    ]
+                }
+            ],
+        ),
+    ):
+        response.json.return_value["sheets"] = [invalid]
+        with pytest.raises(RemoteApiError):
+            sheet.read_literal_grid("A1:B3", title="Report")
+    response.json.return_value = {"spreadsheetId": "book", "replies": [{}]}
+    sheet.replace_grid("A1:B3", (("001", None),))
+    call = session.request.call_args.kwargs
+    assert call["url"].endswith("/book:batchUpdate")
+    assert call["json"]["requests"] == [
+        {
+            "updateCells": {
+                "fields": "userEnteredValue",
+                "rows": [{"values": [cell, {}]}],
+                "range": {
+                    "sheetId": 0,
+                    "startRowIndex": 0,
+                    "endRowIndex": 3,
+                    "startColumnIndex": 0,
+                    "endColumnIndex": 2,
+                },
+            }
+        }
+    ]
+    session.request.reset_mock()
+    for invalid_rows in (
+        (),
+        (("x", "y"),) * 4,
+        ((1, None),),
+        (("x" * 2_000_000, None),),
+    ):
+        with pytest.raises(ValueError):
+            sheet.replace_grid("A1:B3", invalid_rows)
+    session.request.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "other", ["reader", "writer", "organizer", "commenter", "unknown"]
+)
+def test_only_authenticated_writer_and_readers_across_drive_pages(other):
+    session = Mock()
+    drive = GoogleDriveClient(credentials=Credentials(token="test"), session=session)
+    email = "writer@example.org"
+
+    def reply(data):
+        response = Mock(status_code=200, ok=True)
+        response.json.return_value = data
+        return response
+
+    session.request.side_effect = [
+        reply({"user": {"emailAddress": email, "permissionId": "user"}}),
+        reply({
+            "permissions": [{"type": "user", "id": "user", "role": "writer"}],
+            "nextPageToken": "more",
+        }),
+        reply({"permissions": [{"type": "group", "id": "other", "role": other}]}),
+    ]
+    if other == "reader":
+        drive.require_exclusive_writer("book", email)
+    else:
+        with pytest.raises(RemoteApiError, match="exclusive"):
+            drive.require_exclusive_writer("book", email)
+    assert session.request.call_args.kwargs["params"]["pageToken"] == "more"
