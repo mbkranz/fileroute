@@ -19,6 +19,7 @@ from fileroute.clients.s3 import S3Item
 from fileroute.clients.sharepoint import SharepointItem
 from fileroute.descriptor import (
     _local_artifact_path,
+    _match,
     counterparts,
     find,
     load,
@@ -219,10 +220,10 @@ def _prepare_discovery(
         ):
             raise ValueError(f"Discovery output aliases an input descriptor: {output}")
 
-    selected = find(document, selector) if selector is not None else document
+    entry, selected, _ = _match(rows, selector if selector is not None else "$")
     if not isinstance(selected, Catalog):
         raise ValueError("Discovery must select a catalog")
-    pointer = next(row.json_pointer for row in rows if row.model is selected)
+    pointer = entry.json_pointer
 
     sources = []
     targets_by_pointer: dict[str, dict[str, Location]] = {}

@@ -30,6 +30,7 @@ from fileroute.descriptor import (
     resolve_selection,
     select as select_entry,
     _pointer_json_path,
+    _match,
     _local_artifact_path,
 )
 from fileroute.models import (
@@ -712,27 +713,22 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             if kind not in {"all", "catalog", "resource"}:
                 raise ValueError("--kind must be all, catalog, or resource")
             model = load(descriptor_path, resolve_references=True)
-            references = list(walk(model))
+            rows = list(walk(model, include_self=True))
+            references = rows[1:]
             location_rows = [
                 (f"{row.json_pointer}/{field_name}/{key}", location)
-                for row in walk(model, include_self=True)
+                for row in rows
                 if not isinstance(row.model, CatalogLink)
                 for field_name in ("sources", "targets")
                 for key, location in (getattr(row.model, field_name) or {}).items()
             ]
             if select is not None and select != "$":
-                selected = find(model, select)
+                row, selected, suffix = _match(rows, select)
+                pointer = row.json_pointer
                 if isinstance(selected, Location):
                     references = []
-                    location_rows = [
-                        (pointer, location)
-                        for pointer, location in location_rows
-                        if location is selected
-                    ]
+                    location_rows = [(pointer + suffix, selected)]
                 else:
-                    pointer = next(
-                        row.json_pointer for row in references if row.model is selected
-                    )
                     references = [
                         row
                         for row in references

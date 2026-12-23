@@ -319,49 +319,52 @@ def find(
     Use fileroute list for names and addresses. Only catalog/resource map keys
     and final source/target map keys are addressable.
     """
-    is_path = (
-        name.startswith(("$", ".", "["))
-        or re.match(r"^(?:resources|catalogs|sources|targets)[.\[]", name) is not None
-    )
-    rows = list(walk(catalog, include_self=True))
-    if not name.startswith(("$", ".", "[", "/")) and any(
-        row.name and name.casefold() in {row.name_path.casefold(), row.name.casefold()}
-        for row in rows
-    ):
-        is_path = (
-            False  # Registered names win; $ explicitly requests a structural address.
+    return _match(list(walk(catalog, include_self=True)), name, kind)[1]
+
+
+def _match(
+    rows: list[EntityPath],
+    name: str,
+    kind: type[Catalog] | type[Resource] | type[Location] | None = None,
+) -> tuple[EntityPath, Catalog | Resource | CatalogLink | Location, str]:
+    """Keep the matched registration and location suffix even when models are shared."""
+    if not name.startswith(("$", ".", "[", "/")):
+        key = name.casefold()
+        named = [
+            row
+            for row in rows
+            if row.name and key in (row.name_path.casefold(), row.name.casefold())
+        ]
+        matches = [row for row in named if kind is None or isinstance(row.model, kind)]
+        if len(matches) > 1:
+            candidates = [row.name_path for row in matches]
+            raise ValueError(
+                f'Entity selector "{name}" is ambiguous; use a qualified name: {candidates}'
+            )
+        if matches:
+            return matches[0], matches[0].model, ""
+        structural = not named and re.match(
+            r"^(?:resources|catalogs|sources|targets)(?:\.|\[)", name
         )
-    pointer = _json_path_pointer(name) if is_path else name
-    matches = []
-    for row in rows:
-        if is_path or name.startswith("/"):
-            if row.json_pointer == pointer and (
+    else:
+        structural = True
+    if structural:
+        pointer = name if name.startswith("/") else _json_path_pointer(name)
+        for row in rows:
+            if pointer == row.json_pointer and (
                 kind is None or isinstance(row.model, kind)
             ):
-                matches.append(row.model)
+                return row, row.model, ""
             if isinstance(row.model, CatalogLink):
                 continue
             for field in ("sources", "targets"):
                 for key, location in (getattr(row.model, field) or {}).items():
-                    if f"{row.json_pointer}/{field}/{key}" == pointer and (
+                    suffix = f"/{field}/{key}"
+                    if pointer == row.json_pointer + suffix and (
                         kind is None or isinstance(location, kind)
                     ):
-                        matches.append(location)
-        elif row.name and (kind is None or isinstance(row.model, kind)):
-            if name.casefold() in {row.name_path.casefold(), row.name.casefold()}:
-                matches.append(row.model)
-    if not matches:
-        raise ValueError(f'Entity selector "{name}" was not found; use fileroute list')
-    if len(matches) > 1:
-        candidates = [
-            row.name_path
-            for row in walk(catalog)
-            if any(row.model is m for m in matches)
-        ]
-        raise ValueError(
-            f'Entity selector "{name}" is ambiguous; use a qualified name: {candidates}'
-        )
-    return matches[0]
+                        return row, location, suffix
+    raise ValueError(f'Entity selector "{name}" was not found; use fileroute list')
 
 
 # Tokenize only exact keys; validate the entity grammar separately.
@@ -696,27 +699,8 @@ class Selection:
 
 def select(catalog: Catalog, selector: str) -> Selection:
     """Select a node with origin and inherited target context; never perform I/O."""
-    selected = find(catalog, selector)
-    rows = list(walk(catalog, include_self=True))
-    for row in rows:
-        pointer = row.origin_pointer
-        if row.model is selected:
-            break
-        if isinstance(row.model, CatalogLink):
-            continue
-        found = False
-        for field in ("sources", "targets"):
-            for key, location in (getattr(row.model, field) or {}).items():
-                if location is selected:
-                    pointer += f"/{field}/{key}"
-                    found = True
-                    break
-            if found:
-                break
-        if found:
-            break
-    else:
-        raise ValueError(f"No origin for {selector}")
+    row, selected, suffix = _match(list(walk(catalog, include_self=True)), selector)
+    pointer = row.origin_pointer + suffix
     sources, targets = (
         ({}, {})
         if isinstance(selected, Location)

@@ -35,6 +35,7 @@ from fileroute.descriptor import (
     save,
     local_path,
     _local_artifact_path,
+    _match,
 )
 from fileroute.item import ServiceItem
 from fileroute.resolution import (
@@ -197,33 +198,32 @@ def _promote(source: Path, target: Path, root: Path) -> None:
 
 def _scope(
     document: Catalog, selector: str | None, recursive: bool
-) -> tuple[Catalog, Catalog | Resource | None, list[EntityPath]]:
-    """Select the same registered subtree for pull and push."""
-    selected = find(document, selector) if selector is not None else None
-    if isinstance(selected, Location):
-        raise ValueError(
-            "Transfers select a resource or catalog, not a location; select its owning resource or catalog"
-        )
-    if selector is not None and not isinstance(selected, (Catalog, Resource)):
-        raise ValueError(f"{selector!r} must select a resource or catalog")
-    if recursive:
-        _recursive_scope(selected)
+) -> tuple[EntityPath | None, list[EntityPath]]:
+    """Select the registered subtree once for either transfer direction."""
     rows = list(walk(document, include_self=True))
     if any(isinstance(row.model, CatalogLink) for row in rows):
         raise ValueError(
             "Load linked catalogs with resolve_references=True before planning"
         )
-    if selected is not None:
-        pointer = next(row.json_pointer for row in rows if row.model is selected)
+    selected = None
+    if selector is not None:
+        selected, model, _ = _match(rows, selector)
+        if isinstance(model, Location):
+            raise ValueError(
+                "Transfers select a resource or catalog, not a location; select its owning resource or catalog"
+            )
+        prefix = selected.json_pointer + "/"
         rows = [
             row
             for row in rows
-            if row.json_pointer == pointer or row.json_pointer.startswith(pointer + "/")
+            if row is selected or row.json_pointer.startswith(prefix)
         ]
-    return document, selected, rows
+    if recursive:
+        _recursive_scope(selected.model if selected else None)
+    return selected, rows
 
 
-def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
+def _recursive_scope(selected: Catalog | Resource | CatalogLink | None) -> None:
     if (
         not isinstance(selected, Catalog)
         or not selected.path
@@ -237,7 +237,6 @@ def _recursive_scope(selected: Catalog | Resource | None) -> Catalog:
         raise ValueError(
             "Recursive transfer requires --select for one registered empty catalog with an explicit directory and no discovery source"
         )
-    return selected
 
 
 @dataclass(frozen=True)
@@ -270,16 +269,15 @@ def plan_pull(
     not a download instruction. Targets are never used for retrieval.
     """
     root = (root or Path.cwd()).resolve()
-    document, selected, rows = _scope(
-        load(descriptor, resolve_references=True), selector, recursive
-    )
+    document = load(descriptor, resolve_references=True)
+    selected, rows = _scope(document, selector, recursive)
     descriptors = {
         row.origin_descriptor for row in walk(document, include_self=True)
     } - {None}
     entries = []
     for row in rows:
         entity = row.model
-        if not isinstance(entity, Resource) and not (recursive and entity is selected):
+        if not isinstance(entity, Resource) and not (recursive and row is selected):
             if (
                 isinstance(entity, Catalog)
                 and not entity.resources
@@ -862,7 +860,7 @@ def plan_push(
         if isinstance(descriptor, Catalog)
         else load(descriptor, resolve_references=True)
     )
-    document, selected, rows = _scope(document, selector, recursive)
+    selected, rows = _scope(document, selector, recursive)
     entries: list[PushEntry] = []
     destinations: dict[str, PushEntry] = {}
 
@@ -976,7 +974,7 @@ def plan_push(
         entries.append(entry)
 
     for row in rows:
-        if recursive and row.model is selected:
+        if recursive and row is selected:
             directory = _local_artifact_path(row.effective_path, root)
             if not directory.is_dir():
                 raise ValueError(f"Upload directory missing: {directory}")
