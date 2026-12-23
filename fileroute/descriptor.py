@@ -530,12 +530,13 @@ def resolve(
 
 @dataclass(frozen=True)
 class Counterpart:
-    """A selected location, its declaring catalog and any child-relative address."""
+    """An authored location, its scope and its parsed address for offline planning."""
 
     location: Location
     owner: str
     relative: str | None
     boundaries: tuple[Location, ...]
+    address: Location | None = dataclass_field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> dict:
         return {
@@ -612,11 +613,11 @@ def counterparts(
                 raise ValueError(f"{key}: catalog locations must identify folders")
             if collection:
                 next_roots[key] = (*enclosing, loc)
-            selected[key] = (ancestor, loc, enclosing)
+            selected[key] = (ancestor, loc, enclosing, address)
         if next_roots:
             roots = next_roots
     result = {}
-    for key, (owner, loc, enclosing) in selected.items():
+    for key, (owner, loc, enclosing, address) in selected.items():
         rel = None
         if isinstance(row.model, Resource) and isinstance(owner.model, Catalog):
             if loc.resource_path_template:
@@ -639,7 +640,7 @@ def counterparts(
             ):
                 relative = relative.with_suffix("." + loc.format.lower())
             rel = relative.as_posix()
-        result[key] = Counterpart(loc, owner.name_path, rel, enclosing)
+        result[key] = Counterpart(loc, owner.name_path, rel, enclosing, address)
     return result
 
 

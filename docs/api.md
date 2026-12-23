@@ -331,12 +331,13 @@ Auto-generated from source signatures and docstrings.
 ### Classes
 
 #### `Counterpart`
-- A selected location, its declaring catalog and any child-relative address.
+- An authored location, its scope and its parsed address for offline planning.
 - Fields:
   - `location: Location`
   - `owner: str`
   - `relative: str | None`
   - `boundaries: tuple[Location, ...]`
+  - `address: Location | None`
 - Methods:
   - `def as_dict(self) -> dict`
 

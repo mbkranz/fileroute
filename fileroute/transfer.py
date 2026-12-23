@@ -317,7 +317,7 @@ def plan_pull(
         ((source_name, route),) = routes.items()
         source = route.location
         field, locator = source.source_locator()
-        address = source_address(source)
+        address = route.address
         if address is None or address.service_type is None:
             raise ValueError(
                 f"Source {field} {locator!r} is not a supported provider address; provenance alone cannot be pulled"
@@ -869,12 +869,10 @@ def plan_push(
     destinations: dict[str, PushEntry] = {}
 
     def add(
-        local: Path,
-        target: Location,
-        relative: Path | None,
-        resource: str | None,
-        route: Counterpart,
+        local: Path, relative: Path | None, resource: str | None, route: Counterpart
     ) -> None:
+        target = route.address
+        assert target is not None
         service = target.service_type
         provider = get_provider(service)
         if not provider.capabilities.supports_upload:
@@ -993,7 +991,6 @@ def plan_push(
                         relative = local.relative_to(directory)
                         add(
                             local,
-                            target_address(route.location),
                             relative,
                             row.name_path,
                             replace(route, relative=relative.as_posix()),
@@ -1001,7 +998,8 @@ def plan_push(
         if not isinstance(row.model, Resource):
             continue
         for route in counterparts(document, row, "push").values():
-            target = target_address(route.location)
+            target = route.address
+            assert target is not None
             if route.location.resource_path_template:
                 raise ValueError(
                     "resourcePathTemplate is supported only on discovery sources"
@@ -1030,7 +1028,7 @@ def plan_push(
                 if folder
                 else None
             )
-            add(local, target, relative, row.name_path, route)
+            add(local, relative, row.name_path, route)
     if not entries:
         raise ValueError(
             f"Upload needs at least one local file with targets{f' in {selector!r}' if selector else ''}"
