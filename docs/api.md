@@ -225,7 +225,7 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def plan_pull(descriptor: Path, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
+- `def plan_pull(descriptor: Path | Catalog, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PullEntry, ...]`
   - Plan remote sources to local paths, offline.
 - `def plan_push(descriptor: Path | Catalog, *, root: Path | None = None, selector: str | None = None, recursive: bool = False) -> tuple[PushEntry, ...]`
   - Publish path to targets, never sources; validate everything before auth.
@@ -975,6 +975,8 @@ Auto-generated from source signatures and docstrings.
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.
+  - `def parse_list_url(cls, url: str, *, host_url: str | None = None) -> str`
+    - Validate a canonical list URL offline and return its decoded site name.
   - `def resolve_list(self, url: str) -> SharepointList`
     - Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant.
   - `def library_list_id(self, drive_id: str) -> str`

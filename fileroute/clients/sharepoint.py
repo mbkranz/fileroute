@@ -347,15 +347,17 @@ class SharepointClient(BaseClient):
 
         return drive_data["id"]
 
-    def resolve_list(self, url: str) -> SharepointList:
-        """Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant."""
+    @classmethod
+    def parse_list_url(cls, url: str, *, host_url: str | None = None) -> str:
+        """Validate a canonical list URL offline and return its decoded site name."""
         parsed = urlparse(url)
         path = unquote(parsed.path).rstrip("/")
-        match = re.fullmatch(r"/sites/([^/]+)/Lists/[^/]+", path)
+        match = re.fullmatch(r"/sites/([^/]+)/Lists/([^/]+)", path)
         if (
             not match
             or parsed.scheme != "https"
-            or parsed.netloc != self.host_url
+            or (parsed.netloc != host_url if host_url else not cls.recognizes_url(url))
+            or parsed.username is not None
             or parsed.query
             or parsed.fragment
             or parsed.params
@@ -363,7 +365,15 @@ class SharepointClient(BaseClient):
             raise ValueError(
                 "Expected a canonical SharePoint list URL on the configured host"
             )
-        site = self.get_site_id(_segment(match[1]))
+        _segment(match[1])
+        _segment(match[2])
+        return match[1]
+
+    def resolve_list(self, url: str) -> SharepointList:
+        """Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant."""
+        site = self.get_site_id(
+            _segment(self.parse_list_url(url, host_url=self.host_url))
+        )
         rows = self._request_json(
             f"https://graph.microsoft.com/v1.0/sites/{_segment(site)}/lists",
             params={"$select": "id,webUrl,list"},

@@ -255,6 +255,14 @@ def test_list_lookup_and_conditional_update():
         ("GET", 200, FILE),
     )
     client = SharepointClient(session=session, access_token="test")
+    assert SharepointClient.parse_list_url(url) == "site"
+    for invalid in (
+        url + "?view=1",
+        url.replace(".sharepoint.com", ".example.org"),
+        url + "%2Fother",
+    ):
+        with pytest.raises(ValueError):
+            SharepointClient.parse_list_url(invalid)
     source = client.resolve_list(url)
     assert source == SharepointList("site", "queue")
     assert client.list_columns(source, ["Stage"]) == {"Stage": column}

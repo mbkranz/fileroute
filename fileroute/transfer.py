@@ -196,6 +196,12 @@ def _promote(source: Path, target: Path, root: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _catalog(descriptor: Path | Catalog) -> Catalog:
+    if isinstance(descriptor, Catalog):
+        return descriptor
+    return load(descriptor, resolve_references=True)
+
+
 def _scope(
     document: Catalog, selector: str | None, recursive: bool
 ) -> tuple[EntityPath | None, list[EntityPath]]:
@@ -256,7 +262,7 @@ class PullEntry:
 
 
 def plan_pull(
-    descriptor: Path,
+    descriptor: Path | Catalog,
     *,
     root: Path | None = None,
     selector: str | None = None,
@@ -264,12 +270,14 @@ def plan_pull(
 ) -> tuple[PullEntry, ...]:
     """Plan remote sources to local paths, offline.
 
+    Pass a descriptor path or a Catalog with links expanded. Only entries
+    with a recorded descriptor origin can persist source metadata.
     Multiple sources can describe a transformation; Fileroute cannot reproduce
     that transformation and refuses to choose one. Local provenance is likewise
     not a download instruction. Targets are never used for retrieval.
     """
     root = (root or Path.cwd()).resolve()
-    document = load(descriptor, resolve_references=True)
+    document = _catalog(descriptor)
     selected, rows = _scope(document, selector, recursive)
     descriptors = {
         row.origin_descriptor for row in walk(document, include_self=True)
@@ -855,11 +863,7 @@ def plan_push(
     directory targets without an entityType hint.
     """
     root = (root or Path.cwd()).resolve()
-    document = (
-        descriptor
-        if isinstance(descriptor, Catalog)
-        else load(descriptor, resolve_references=True)
-    )
+    document = _catalog(descriptor)
     selected, rows = _scope(document, selector, recursive)
     entries: list[PushEntry] = []
     destinations: dict[str, PushEntry] = {}

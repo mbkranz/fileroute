@@ -12,9 +12,14 @@ Pull and push infer the built-in DOCX/Markdown review conversion from source, lo
 
 ## Catalogs and resources
 
-Python callers can pass a constructed `Catalog` directly to
-`fileroute.transfer.plan_push(catalog, root=project_root)`. For linked files,
-pass the descriptor path or use `load(path, resolve_references=True)` first.
+Both `plan_pull()` and `plan_push()` accept a path or a Python `Catalog`.
+Use `load(path, resolve_references=True)` to expand links and retain the
+descriptor origins required for `pull(..., write=True)`. A catalog built
+entirely in memory can download files and return receipts without writeback.
+
+For SharePoint lists, `SharepointClient.parse_list_url(url)` checks the URL
+offline. `client.resolve_list(url)` checks the configured tenant and retrieves
+the list identity from Graph.
 If two catalogs share a Python resource object, select its qualified name to
 use the intended parent directory and destination.
 

@@ -13,7 +13,7 @@ from fileroute.cli import app
 from fileroute.clients.sharepoint import SharepointClient, SharepointItem
 from fileroute.descriptor import load, save
 from fileroute.models import Catalog, Location, Resource
-from fileroute.transfer import PullEntry, plan_pull, pull
+from fileroute.transfer import plan_pull, pull
 
 REMOTE = "https://tenant.sharepoint.com/sites/dev/Docs"
 
@@ -127,7 +127,10 @@ def test_write_updates_only_selected_physical_origin(tmp_path, remote):
         "  untouched:\n    descriptor: untouched.yaml\n"
     )
     root_before, untouched_before = root.read_bytes(), untouched.read_bytes()
-    pull(plan_pull(root, root=tmp_path, selector="linked.report"), write=True)
+    expanded = load(root, resolve_references=True)
+    plan = plan_pull(expanded, root=tmp_path, selector="linked.report")
+    assert plan == plan_pull(root, root=tmp_path, selector="linked.report")
+    pull(plan, write=True)
     assert load(child).resources["report"].sources["source"].service_id == "id-file.csv"
     assert root.read_bytes() == root_before
     assert untouched.read_bytes() == untouched_before
@@ -345,13 +348,11 @@ def test_write_preflight_protects_root_descriptor_and_requires_origins(
     root.write_text("catalogs:\n  linked:\n    descriptor: catalog.yaml\n")
     before = root.read_bytes(), child.read_bytes()
     with pytest.raises(ValueError, match="overlaps a descriptor"):
-        pull(plan_pull(root, root=tmp_path), write=True)
+        plan_pull(load(root, resolve_references=True), root=tmp_path)
     assert (root.read_bytes(), child.read_bytes()) == before
     with pytest.raises(ValueError, match="created by plan_pull"):
-        pull(
-            (PullEntry(tmp_path / "file", REMOTE + "/file.csv", "SharePoint"),),
-            write=True,
-        )
+        memory = Catalog(resources={"report": document.resources["report"]})
+        pull(plan_pull(memory, root=tmp_path), write=True)
     assert requests == []
 
 
