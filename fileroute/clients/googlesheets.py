@@ -51,16 +51,14 @@ class GoogleWorksheet:
     sheet_id: int
     max_cells: int
 
-    def _filter(self, bounds: Bounds) -> dict[str, dict[str, int]]:
+    def _grid_range(self, bounds: Bounds) -> dict[str, int]:
         # GridRange ends are exclusive. Sheet names and tab order are irrelevant.
         return {
-            "gridRange": {
-                "sheetId": self.sheet_id,
-                "startRowIndex": bounds.row,
-                "endRowIndex": bounds.row + bounds.height,
-                "startColumnIndex": bounds.column,
-                "endColumnIndex": bounds.column + bounds.width,
-            }
+            "sheetId": self.sheet_id,
+            "startRowIndex": bounds.row,
+            "endRowIndex": bounds.row + bounds.height,
+            "startColumnIndex": bounds.column,
+            "endColumnIndex": bounds.column + bounds.width,
         }
 
     @property
@@ -144,15 +142,20 @@ class GoogleWorksheet:
             rows.append({"values": cells})
         # With a range (not a starting cell), UpdateCells clears uncovered fields.
         update = {
-            "range": self._filter(bounds)["gridRange"],
+            "range": self._grid_range(bounds),
             "fields": "userEnteredValue",
             "rows": rows,
         }
-        body = {"requests": [{"updateCells": update}]}
-        if len(json.dumps(body)) > 2_000_000:
+        body = json.dumps({"requests": [{"updateCells": update}]}).encode()
+        if len(body) > 2_000_000:
             raise ValueError("Replacement exceeds the 2 MB single-request budget")
         result = worksheet_request(
-            self._request, "POST", self._url + ":batchUpdate", writing=True, json=body
+            self._request,
+            "POST",
+            self._url + ":batchUpdate",
+            writing=True,
+            headers={"Content-Type": "application/json"},
+            data=body,
         )
         if result.get("spreadsheetId") != self.spreadsheet_id or result.get(
             "replies"
@@ -164,13 +167,14 @@ class GoogleWorksheet:
     def read_range(self, address: str) -> Grid:
         """Read unformatted values with date serials and pad omitted trailing cells."""
         bounds = Bounds.parse(address, self.max_cells)
+        filters = [{"gridRange": self._grid_range(bounds)}]
         data = worksheet_request(
             self._request,
             "POST",
             self._url + "/values:batchGetByDataFilter",
             writing=False,
             json={
-                "dataFilters": [self._filter(bounds)],
+                "dataFilters": filters,
                 "majorDimension": "ROWS",
                 "valueRenderOption": "UNFORMATTED_VALUE",
             },
@@ -179,9 +183,7 @@ class GoogleWorksheet:
             (match,) = data["valueRanges"]
             result = match["valueRange"]
             # A response to this single filter cannot describe another tab or area.
-            if "dataFilters" in match and match["dataFilters"] != [
-                self._filter(bounds)
-            ]:
+            if match.get("dataFilters", filters) != filters:
                 raise ValueError
             if (
                 data["spreadsheetId"] != self.spreadsheet_id
@@ -196,6 +198,7 @@ class GoogleWorksheet:
         """Write RAW literals using one GridRange. None skips a cell."""
         bounds = Bounds.parse(address, self.max_cells)
         bounds.check_write(values)
+        data_filter = {"gridRange": self._grid_range(bounds)}
         data = worksheet_request(
             self._request,
             "POST",
@@ -205,7 +208,7 @@ class GoogleWorksheet:
                 "valueInputOption": "RAW",
                 "data": [
                     {
-                        "dataFilter": self._filter(bounds),
+                        "dataFilter": data_filter,
                         "majorDimension": "ROWS",
                         "values": values,
                     }
@@ -219,10 +222,7 @@ class GoogleWorksheet:
             or len(replies) != 1
             or not isinstance(replies[0], dict)
             or not replies[0].get("updatedRange")
-            or (
-                "dataFilter" in replies[0]
-                and replies[0]["dataFilter"] != self._filter(bounds)
-            )
+            or replies[0].get("dataFilter", data_filter) != data_filter
         ):
             raise WorksheetWriteUnconfirmed("Missing Sheets range acknowledgement")
 

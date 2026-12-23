@@ -1,3 +1,4 @@
+import json
 from typing import Any
 from google.oauth2.credentials import Credentials
 from unittest.mock import Mock
@@ -121,7 +122,7 @@ def test_invalid_addresses_and_shapes_never_send(provider):
     for address in ("A:A", "A1:", "A0", "Tab!A1", "A1,B2", "B2:A1", "A1:A13", "A1')"):
         with pytest.raises(ValueError):
             sheet.read_range(address)
-    for grid in (((1,),), ((1, 2), (3,)), ((None, None),) * 2):
+    for grid in (((1,),), ((1, 2), (3,)), ((None, None),) * 2, (("", 1), (2, 3))):
         with pytest.raises(ValueError):
             sheet.write_range("A1:B2", grid)
     request.assert_not_called()
@@ -190,10 +191,18 @@ def test_excel_formula_and_out_of_bounds_rejected():
     session.request.assert_not_called()
 
 
-def test_google_blank_range_and_raw_formula_text():
-    session = Mock()
-    request = session.request
-    request.return_value = Mock(status_code=200, ok=True)
+@pytest.fixture
+def google_sheet():
+    session = Mock(spec=requests.Session)
+    session.request.return_value = Mock(status_code=200, ok=True)
+    with GoogleDriveClient(
+        credentials=Credentials(token="test"), session=session
+    ) as client:
+        yield client.sheets.worksheet("book", 3), session.request
+
+
+def test_google_blank_range_and_raw_formula_text(google_sheet):
+    sheet, request = google_sheet
     request.return_value.json.side_effect = [
         {
             "spreadsheetId": "book",
@@ -201,9 +210,6 @@ def test_google_blank_range_and_raw_formula_text():
         },
         {"spreadsheetId": "book", "responses": [{"updatedRange": "Tab!B2"}]},
     ]
-    sheet = GoogleDriveClient(
-        credentials=Credentials(token="test"), session=session
-    ).sheets.worksheet("book", 3)
     assert sheet.read_range("A1:B2") == ((None, None), (None, None))
     sheet.write_range("B2", (("=1+1",),))
     body = request.call_args.kwargs["json"]
@@ -212,39 +218,24 @@ def test_google_blank_range_and_raw_formula_text():
     assert body["data"][0]["values"] == (("=1+1",),)
 
 
-def test_implicit_clear_rejected(provider):
-    _, sheet, request = provider
-    with pytest.raises(ValueError):
-        sheet.write_range("A1", (("",),))
-    request.assert_not_called()
-
-
-def test_sheets_rejects_mismatched_filter_on_write():
-    session = Mock()
-    session.request.return_value = Mock(status_code=200, ok=True)
-    session.request.return_value.json.return_value = {
+def test_sheets_rejects_mismatched_filter_on_write(google_sheet):
+    sheet, request = google_sheet
+    request.return_value.json.return_value = {
         "spreadsheetId": "book",
         "responses": [
             {"updatedRange": "Other!A1", "dataFilter": {"gridRange": {"sheetId": 7}}}
         ],
     }
-    sheet = GoogleDriveClient(
-        credentials=Credentials(token="test"), session=session
-    ).sheets.worksheet("book", 3)
     with pytest.raises(WorksheetWriteUnconfirmed):
         sheet.write_range("A1", ((1,),))
-    session.request.assert_called_once()
+    request.assert_called_once()
 
 
-def test_literal_grid_checks_identity_and_clears_the_whole_owned_area():
-    session = Mock()
-    sheet = GoogleDriveClient(
-        credentials=Credentials(token="test"), session=session
-    ).sheets.worksheet("book", 0)
-    response = session.request.return_value
-    response.status_code = 200
+def test_literal_grid_requires_a_single_visible_text_tab(google_sheet):
+    sheet, request = google_sheet
+    response = request.return_value
     properties = {
-        "sheetId": 0,
+        "sheetId": 3,
         "title": "Report",
         "sheetType": "GRID",
         "gridProperties": {"rowCount": 3, "columnCount": 2},
@@ -257,44 +248,42 @@ def test_literal_grid_checks_identity_and_clears_the_whole_owned_area():
         (None, None),
         (None, None),
     )
+    formula = {"userEnteredValue": {"formulaValue": '="001"'}}
     for invalid in (
         dict(tab, merges=[{}]),
         dict(tab, properties=dict(properties, sheetId=1)),
         dict(tab, properties=dict(properties, hidden=True)),
-        dict(
-            tab,
-            data=[
-                {
-                    "rowData": [
-                        {"values": [{"userEnteredValue": {"formulaValue": '="001"'}}]}
-                    ]
-                }
-            ],
-        ),
+        dict(tab, data=[{"rowData": [{"values": [formula]}]}]),
     ):
         response.json.return_value["sheets"] = [invalid]
         with pytest.raises(RemoteApiError):
             sheet.read_literal_grid("A1:B3", title="Report")
-    response.json.return_value = {"spreadsheetId": "book", "replies": [{}]}
+
+
+def test_replace_grid_clears_blanks_and_unused_rows(google_sheet):
+    sheet, request = google_sheet
+    request.return_value.json.return_value = {"spreadsheetId": "book", "replies": [{}]}
     sheet.replace_grid("A1:B3", (("001", None),))
-    call = session.request.call_args.kwargs
+    call = request.call_args.kwargs
     assert call["url"].endswith("/book:batchUpdate")
-    assert call["json"]["requests"] == [
-        {
-            "updateCells": {
-                "fields": "userEnteredValue",
-                "rows": [{"values": [cell, {}]}],
-                "range": {
-                    "sheetId": 0,
-                    "startRowIndex": 0,
-                    "endRowIndex": 3,
-                    "startColumnIndex": 0,
-                    "endColumnIndex": 2,
-                },
-            }
-        }
+    assert call["headers"]["Content-Type"] == "application/json"
+    (action,) = json.loads(call["data"])["requests"]
+    update = action["updateCells"]
+    assert update["fields"] == "userEnteredValue"
+    assert update["rows"] == [
+        {"values": [{"userEnteredValue": {"stringValue": "001"}}, {}]}
     ]
-    session.request.reset_mock()
+    assert update["range"] == {
+        "sheetId": 3,
+        "startRowIndex": 0,
+        "endRowIndex": 3,
+        "startColumnIndex": 0,
+        "endColumnIndex": 2,
+    }
+
+
+def test_reject_invalid_replacement_before_sending(google_sheet):
+    sheet, request = google_sheet
     for invalid_rows in (
         (),
         (("x", "y"),) * 4,
@@ -303,4 +292,4 @@ def test_literal_grid_checks_identity_and_clears_the_whole_owned_area():
     ):
         with pytest.raises(ValueError):
             sheet.replace_grid("A1:B3", invalid_rows)
-    session.request.assert_not_called()
+    request.assert_not_called()
