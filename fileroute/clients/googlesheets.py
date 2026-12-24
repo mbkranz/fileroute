@@ -1,6 +1,8 @@
 """Google Sheets v4 values via ID-based data filters, independent of Drive export."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 import json
 import re
 
@@ -10,7 +12,11 @@ from fileroute.clients._worksheet import (
     Request,
     worksheet_request,
 )
-from fileroute.exceptions import GoogleApiError, WorksheetWriteUnconfirmed
+from fileroute.exceptions import (
+    GoogleApiError,
+    RemoteApiError,
+    WorksheetWriteUnconfirmed,
+)
 from fileroute.tabular import Grid, _check_grid
 
 
@@ -65,15 +71,51 @@ class GoogleWorksheet:
     def _url(self) -> str:
         return f"https://sheets.googleapis.com/v4/spreadsheets/{self.spreadsheet_id}"
 
-    def read_literal_grid(self, address: str, *, title: str) -> Grid:
+    def _managed_tab(self, tabs: list[dict], expected: dict[int, str]) -> dict:
+        """Match the complete visible tab inventory independently of tab order."""
+        if len(tabs) != len(expected):
+            raise ValueError
+        by_id = {}
+        for tab in tabs:
+            props = tab["properties"]
+            key = props["sheetId"]
+            if (
+                type(key) is not int
+                or props["sheetType"] != "GRID"
+                or props.get("hidden")
+                or props["title"] != expected[key]
+            ):
+                raise ValueError
+            by_id[key] = tab
+        if len(by_id) != len(expected):
+            raise ValueError
+        return by_id[self.sheet_id]
+
+    def read_literal_grid(
+        self, address: str, *, title: str, companion: tuple[int, str] | None = None
+    ) -> Grid:
         """Read a dedicated, visible, text-only sheet of exactly the specified shape.
 
-        Inspect entered values rather than formula results. Reject other tabs,
-        merged or hidden data, notes and rich content that a value write cannot clear.
+        Require exactly the managed tab and, if specified, one visible companion
+        identified by (sheet ID, title). Only the managed grid is interpreted.
+        Reject formulas, merged or hidden data, notes and rich content there.
         """
         bounds = Bounds.parse(address, self.max_cells)
         if bounds.row or bounds.column or not title:
             raise ValueError("Expected a named whole sheet starting at A1")
+        expected = {self.sheet_id: title}
+        if companion is not None:
+            key, name = companion
+            if (
+                type(key) is not int
+                or key < 0
+                or key in expected
+                or not isinstance(name, str)
+                or not name.strip()
+                or name == title
+            ):
+                raise ValueError("Expected a distinct companion tab ID and title")
+            expected[key] = name
         fields = (
             "spreadsheetId,sheets(properties(sheetId,title,sheetType,hidden,"
             "gridProperties(rowCount,columnCount)),merges,basicFilter,"
@@ -85,15 +127,10 @@ class GoogleWorksheet:
             self._request, "GET", self._url, writing=False, params={"fields": fields}
         )
         try:
-            (sheet,) = data["sheets"]
-            props = sheet["properties"]
-            shape = props["gridProperties"]
+            sheet = self._managed_tab(data["sheets"], expected)
+            shape = sheet["properties"]["gridProperties"]
             if (
                 data["spreadsheetId"] != self.spreadsheet_id
-                or props["sheetId"] != self.sheet_id
-                or props["title"] != title
-                or props["sheetType"] != "GRID"
-                or props.get("hidden")
                 or (shape["rowCount"], shape["columnCount"])
                 != (bounds.height, bounds.width)
                 or sheet.get("merges")
@@ -116,7 +153,7 @@ class GoogleWorksheet:
             return bounds.grid(rows, pad=True)
         except (KeyError, AttributeError, TypeError, ValueError):
             raise GoogleApiError(
-                "Expected one visible, unfiltered text grid with the approved identity and dimensions"
+                "Check visible tab identities, managed grid dimensions and literal text"
             ) from None
 
     def replace_grid(self, address: str, values: Grid) -> None:
@@ -163,6 +200,44 @@ class GoogleWorksheet:
             raise WorksheetWriteUnconfirmed(
                 "Unexpected Sheets replacement acknowledgement"
             )
+
+    def refresh_literal_grid(
+        self,
+        address: str,
+        values: Grid,
+        *,
+        title: str,
+        confirm: Callable[[], None],
+        companion: tuple[int, str] | None = None,
+    ) -> bool:
+        """Refresh an exclusively managed text grid and verify all values and blanks.
+
+        Run confirm after inspection, including on unchanged grids. Return True
+        when a replacement was attempted and verified. Never replay a lost write.
+        """
+        read = partial(
+            self.read_literal_grid, address, title=title, companion=companion
+        )
+        if not values:
+            raise ValueError("Expected at least one replacement row")
+        current = read()
+        expected = values + ((None,) * len(current[0]),) * (len(current) - len(values))
+        confirm()
+        if current == expected:
+            return False
+        try:
+            self.replace_grid(address, values)
+        except WorksheetWriteUnconfirmed:
+            pass  # Reconcile the single request at its original destination.
+        try:
+            actual = read()
+        except (RemoteApiError, ValueError) as exc:
+            raise WorksheetWriteUnconfirmed(
+                "Could not verify the replacement grid"
+            ) from exc
+        if actual != expected:
+            raise WorksheetWriteUnconfirmed("Replacement grid differs on readback")
+        return True
 
     def read_range(self, address: str) -> Grid:
         """Read unformatted values with date serials and pad omitted trailing cells."""

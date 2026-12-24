@@ -61,10 +61,12 @@ Auto-generated from source signatures and docstrings.
   - `sheet_id: int`
   - `max_cells: int`
 - Methods:
-  - `def read_literal_grid(self, address: str, *, title: str) -> Grid`
+  - `def read_literal_grid(self, address: str, *, title: str, companion: tuple[int, str] | None = None) -> Grid`
     - Read a dedicated, visible, text-only sheet of exactly the specified shape.
   - `def replace_grid(self, address: str, values: Grid) -> None`
     - Atomically replace a managed text rectangle, clearing None and trailing rows.
+  - `def refresh_literal_grid(self, address: str, values: Grid, *, title: str, confirm: Callable[[], None], companion: tuple[int, str] | None = None) -> bool`
+    - Refresh an exclusively managed text grid and verify all values and blanks.
   - `def read_range(self, address: str) -> Grid`
     - Read unformatted values with date serials and pad omitted trailing cells.
   - `def write_range(self, address: str, values: Grid) -> None`

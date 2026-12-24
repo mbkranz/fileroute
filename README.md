@@ -467,15 +467,29 @@ setup and whenever access changes. Limit routine edits to the publisher,
 protect the tab against accidental edits and serialize all publishing jobs.
 The account check cannot prevent other principals from editing the file.
 
-Use `sheet.read_literal_grid("A1:K1000", title="Report")` for one visible
-tab of exactly that size. It checks entered strings and blanks and rejects
-formulas. Call `sheet.replace_grid("A1:K1000", rows)` only after validating
-the target. Pass nonempty rectangular tuple rows of text and None.
-Unlike a patch, None clears a cell and omitted trailing rows are cleared.
-The single update changes only entered values and preserves formatting.
-The request budget is 2 MB. Sheets provides no conditional revision check.
-Read back the entire grid and recheck destination metadata after a change,
-including after an uncertain reply. Never replay an unresolved write.
+For a report with one manually maintained tab, bind the numeric IDs and
+approved titles. Omit `companion` to require the managed tab alone.
+
+```python
+sheet = drive.sheets.worksheet(spreadsheet_id, sheet_id=0)
+changed = sheet.refresh_literal_grid(
+    "A1:B1000", (("ID", "Status"), ("001", "Pending")),
+    title="Report", companion=(42, "Instructions"), confirm=check_inputs,
+)
+```
+
+Supply a `check_inputs()` callback that raises if the source or destination
+changed since approval. It runs after inspection and before any write or
+unchanged result. The managed tab must be visible, unfiltered and exactly
+the given size. A companion must be a visible grid with the specified ID
+and title. Its contents are neither verified nor changed.
+
+`read_literal_grid` checks entered text and blanks. `replace_grid` sends one
+value-only update, preserving formatting and clearing `None` cells and unused
+trailing rows. `refresh_literal_grid` combines these operations, skips identical
+content and verifies the full grid even after an uncertain reply. Recheck Drive
+metadata after a change. Reconcile any `WorksheetWriteUnconfirmed` before retrying.
+Sheets has no conditional revision check. The request budget is 2 MB.
 
 For Google Drive, import `observe_drive`, `ensure_reserved_binary`, and
 `checked_move` from `fileroute.clients.googledrive`. Their original

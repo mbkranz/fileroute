@@ -260,6 +260,100 @@ def test_literal_grid_requires_a_single_visible_text_tab(google_sheet):
             sheet.read_literal_grid("A1:B3", title="Report")
 
 
+def test_companion_requires_exact_approved_tabs_in_any_order(google_sheet):
+    sheet, request = google_sheet
+    report = {
+        "sheetId": 3,
+        "title": "Report",
+        "sheetType": "GRID",
+        "gridProperties": {"rowCount": 1, "columnCount": 1},
+    }
+    managed = {"properties": report, "data": [{}]}
+    instructions = {"sheetId": 0, "title": "Guide", "sheetType": "GRID"}
+    guide = {"properties": instructions}
+    book = {"spreadsheetId": "book", "sheets": [guide, managed]}
+    request.return_value.json.return_value = book
+    with pytest.raises(RemoteApiError):
+        sheet.read_literal_grid("A1", title="Report")
+
+    def read():
+        return sheet.read_literal_grid("A1", title="Report", companion=(0, "Guide"))
+
+    assert read() == ((None,),)
+    for tabs in (
+        [managed],
+        [managed, guide, guide],
+        [managed, managed],
+        [managed, {"properties": dict(instructions, hidden=True)}],
+        [managed, {"properties": dict(instructions, title="Other")}],
+        [managed, {"properties": dict(instructions, sheetId=5)}],
+    ):
+        book["sheets"] = tabs
+        with pytest.raises(RemoteApiError):
+            read()
+
+
+@pytest.mark.parametrize(
+    "case", ["same", "changed", "lost", "mismatch", "unreadable", "blocked"]
+)
+def test_refresh_verifies_stale_rows_and_reconciles_once(google_sheet, case):
+    sheet, request = google_sheet
+
+    def book(stale):
+        rows = [{"values": [{"userEnteredValue": {"stringValue": "001"}}]}]
+        if stale:
+            rows.append(rows[0])
+        return {
+            "spreadsheetId": "book",
+            "sheets": [
+                {"properties": {"sheetId": 0, "title": "Guide", "sheetType": "GRID"}},
+                {
+                    "properties": {
+                        "sheetId": 3,
+                        "title": "Report",
+                        "sheetType": "GRID",
+                        "gridProperties": {"rowCount": 2, "columnCount": 1},
+                    },
+                    "data": [{"rowData": rows}],
+                },
+            ],
+        }
+
+    ack = {"spreadsheetId": "book", "replies": [{}]}
+    request.return_value.json.side_effect = [
+        book(case != "same"),
+        ValueError() if case == "lost" else ack,
+        {} if case == "unreadable" else book(case == "mismatch"),
+    ]
+    confirm = Mock(side_effect=RuntimeError if case == "blocked" else None)
+
+    def refresh():
+        return sheet.refresh_literal_grid(
+            "A1:A2",
+            (("001",),),
+            title="Report",
+            companion=(0, "Guide"),
+            confirm=confirm,
+        )
+
+    if case in ("unreadable", "mismatch"):
+        with pytest.raises(WorksheetWriteUnconfirmed):
+            refresh()
+    elif case == "blocked":
+        with pytest.raises(RuntimeError):
+            refresh()
+    else:
+        assert refresh() is (case != "same")
+    confirm.assert_called_once_with()
+    methods = [call.kwargs["method"] for call in request.call_args_list]
+    assert methods == (
+        ["GET"] if case in ("same", "blocked") else ["GET", "POST", "GET"]
+    )
+    if "POST" in methods:
+        body = json.loads(request.call_args_list[1].kwargs["data"])
+        assert body["requests"][0]["updateCells"]["range"]["sheetId"] == 3
+
+
 def test_replace_grid_clears_blanks_and_unused_rows(google_sheet):
     sheet, request = google_sheet
     request.return_value.json.return_value = {"spreadsheetId": "book", "replies": [{}]}
