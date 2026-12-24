@@ -1852,6 +1852,7 @@ def checked_move(
 
 __all__ = [
     "GoogleBaseClient",
+    "GoogleMimeTypes",
     "GoogleDriveClient",
     "GDriveItem",
     "SourceObservation",

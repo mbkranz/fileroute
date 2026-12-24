@@ -784,6 +784,9 @@ Auto-generated from source signatures and docstrings.
   - `def check_auth(cls) -> None`
     - Validate that Google credentials are available.
 
+#### `GoogleMimeTypes`
+- Google-native MIME types.
+
 #### `GoogleDriveClient`
 - Google Drive client (ID-first) with read/write and full export coverage.
 - Methods:

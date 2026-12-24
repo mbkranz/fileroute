@@ -81,14 +81,13 @@ class GoogleWorksheet:
             key = props["sheetId"]
             if (
                 type(key) is not int
+                or key in by_id
                 or props["sheetType"] != "GRID"
                 or props.get("hidden")
                 or props["title"] != expected[key]
             ):
                 raise ValueError
             by_id[key] = tab
-        if len(by_id) != len(expected):
-            raise ValueError
         return by_id[self.sheet_id]
 
     def read_literal_grid(
