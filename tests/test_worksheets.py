@@ -365,3 +365,108 @@ def test_reject_invalid_replacement_before_sending(google_sheet):
         with pytest.raises(ValueError):
             sheet.replace_grid("A1:B3", invalid_rows)
     request.assert_not_called()
+
+
+@pytest.fixture
+def sheets_client():
+    session = Mock(spec=requests.Session)
+    session.request.return_value = Mock(status_code=200, ok=True)
+    with GoogleDriveClient(
+        credentials=Credentials(token="test"), session=session
+    ) as client:
+        yield client.sheets, session.request
+
+
+def test_spreadsheet_get_reads_named_fields_and_explicit_grid(sheets_client):
+    sheets, request = sheets_client
+    request.return_value.json.return_value = {"spreadsheetId": "book", "sheets": []}
+    assert sheets.get("book", fields="sheets(properties)") == {
+        "spreadsheetId": "book",
+        "sheets": [],
+    }
+    assert request.call_args.kwargs["params"] == [("fields", "sheets(properties)")]
+    sheets.get(
+        "book", fields="sheets(data)", ranges=("'Tab'!A1:B2",), include_grid_data=True
+    )
+    assert request.call_args.kwargs["params"] == [
+        ("fields", "sheets(data)"),
+        ("ranges", "'Tab'!A1:B2"),
+        ("includeGridData", "true"),
+    ]
+    request.return_value.json.return_value = {"spreadsheetId": "other"}
+    with pytest.raises(RemoteApiError):
+        sheets.get("book", fields="spreadsheetId")
+    calls = request.call_count
+    for invalid in (
+        lambda: sheets.get("book", fields=""),
+        lambda: sheets.get("book/x", fields="spreadsheetId"),
+        lambda: sheets.get("book", fields="sheets", include_grid_data=True),
+    ):
+        with pytest.raises(ValueError):
+            invalid()
+    assert request.call_count == calls
+
+
+def test_batch_update_is_sent_once_and_requires_acknowledgement(sheets_client):
+    sheets, request = sheets_client
+    batch = [{"addSheet": {"properties": {"title": "Tab"}}}]
+    request.return_value.json.return_value = {"spreadsheetId": "book", "replies": [{}]}
+    assert sheets.batch_update("book", batch)["replies"] == [{}]
+    assert request.call_args.kwargs["method"] == "POST"
+    assert (
+        request.call_args.kwargs["url"]
+        == "https://sheets.googleapis.com/v4/spreadsheets/book:batchUpdate"
+    )
+    assert request.call_args.kwargs["json"] == {"requests": batch}
+    with pytest.raises(ValueError):
+        sheets.batch_update("book", [])
+    for reply in (
+        {},
+        {"spreadsheetId": "other"},
+        {"spreadsheetId": "book", "replies": [{}, {}]},
+    ):
+        request.reset_mock()
+        request.return_value.json.return_value = reply
+        with pytest.raises(WorksheetWriteUnconfirmed):
+            sheets.batch_update("book", batch)
+        request.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "server"])
+def test_batch_update_and_create_are_never_replayed(sheets_client, failure):
+    sheets, request = sheets_client
+    if failure == "timeout":
+        request.side_effect = requests.Timeout("private")
+    else:
+        request.return_value = Mock(status_code=503, ok=False, text="private")
+    for call in (
+        lambda: sheets.batch_update("book", [{"addSheet": {}}]),
+        lambda: sheets.create("Book"),
+    ):
+        request.reset_mock()
+        with pytest.raises(WorksheetWriteUnconfirmed) as exc:
+            call()
+        assert "private" not in str(exc.value)
+        request.assert_called_once()
+
+
+def test_create_returns_verified_identity(sheets_client):
+    sheets, request = sheets_client
+    created = {
+        "spreadsheetId": "new_1",
+        "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/new_1/edit",
+    }
+    request.return_value.json.return_value = created
+    assert sheets.create("Book", ("Tab",)) == created
+    assert request.call_args.kwargs["json"] == {
+        "properties": {"title": "Book"},
+        "sheets": [{"properties": {"title": "Tab"}}],
+    }
+    request.return_value.json.return_value = {"spreadsheetId": "new_1"}
+    with pytest.raises(WorksheetWriteUnconfirmed):
+        sheets.create("Book")
+    calls = request.call_count
+    for title, tabs in (("", ()), ("Book", ("Tab", "Tab")), ("Book", ("",))):
+        with pytest.raises(ValueError):
+            sheets.create(title, tabs)
+    assert request.call_count == calls

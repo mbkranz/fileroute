@@ -31,6 +31,15 @@ def _literal(cell: dict) -> str | None:
     return value["stringValue"]
 
 
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+
+
+def _spreadsheet_id(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("Invalid spreadsheet ID")
+    return value
+
+
 @dataclass(frozen=True)
 class GoogleSheetsClient:
     """Borrow the authenticated HTTP operation from GoogleDriveClient.sheets."""
@@ -41,11 +50,83 @@ class GoogleSheetsClient:
         self, spreadsheet_id: str, sheet_id: int, *, max_cells: int = DEFAULT_MAX_CELLS
     ) -> "GoogleWorksheet":
         """Bind the spreadsheet ID and numeric tab ID (gid), including zero."""
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", spreadsheet_id):
-            raise ValueError("Invalid spreadsheet ID")
+        _spreadsheet_id(spreadsheet_id)
         if type(sheet_id) is not int or sheet_id < 0:
             raise ValueError("Expected a nonnegative numeric sheet ID")
         return GoogleWorksheet(self._request, spreadsheet_id, sheet_id, max_cells)
+
+    def get(
+        self,
+        spreadsheet_id: str,
+        *,
+        fields: str,
+        ranges: tuple[str, ...] = (),
+        include_grid_data: bool = False,
+    ) -> dict:
+        """Read only the named spreadsheet fields; grid data only for explicit ranges."""
+        _spreadsheet_id(spreadsheet_id)
+        if not fields or not isinstance(fields, str):
+            raise ValueError("Name the spreadsheet fields to read")
+        if include_grid_data and not ranges:
+            raise ValueError("Grid data requires explicit ranges")
+        params = [("fields", fields), *(("ranges", r) for r in ranges)]
+        if include_grid_data:
+            params.append(("includeGridData", "true"))
+        data = worksheet_request(
+            self._request,
+            "GET",
+            f"{SHEETS_API}/{spreadsheet_id}",
+            writing=False,
+            params=params,
+        )
+        if data.get("spreadsheetId", spreadsheet_id) != spreadsheet_id:
+            raise GoogleApiError("Sheets returned another spreadsheet")
+        return data
+
+    def batch_update(self, spreadsheet_id: str, requests: list[dict]) -> dict:
+        """Send one atomic batch once. Reconcile WorksheetWriteUnconfirmed by reading."""
+        _spreadsheet_id(spreadsheet_id)
+        if not isinstance(requests, list) or not requests:
+            raise ValueError("Send at least one Sheets request")
+        data = worksheet_request(
+            self._request,
+            "POST",
+            f"{SHEETS_API}/{spreadsheet_id}:batchUpdate",
+            writing=True,
+            json={"requests": requests},
+        )
+        replies = data.get("replies", [])
+        if (
+            data.get("spreadsheetId") != spreadsheet_id
+            or not isinstance(replies, list)
+            or len(replies) > len(requests)
+        ):
+            raise WorksheetWriteUnconfirmed("Missing Sheets batch acknowledgement")
+        return data
+
+    def create(self, title: str, sheet_titles: tuple[str, ...] = ()) -> dict:
+        """Create one spreadsheet once. Never retried: a retry could create a second file."""
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Spreadsheet title is required")
+        if any(not isinstance(t, str) or not t.strip() for t in sheet_titles):
+            raise ValueError("Sheet titles must be nonempty")
+        if len(set(sheet_titles)) != len(sheet_titles):
+            raise ValueError("Sheet titles must be distinct")
+        body: dict = {"properties": {"title": title}}
+        if sheet_titles:
+            body["sheets"] = [{"properties": {"title": t}} for t in sheet_titles]
+        data = worksheet_request(
+            self._request, "POST", SHEETS_API, writing=True, json=body
+        )
+        try:
+            _spreadsheet_id(data["spreadsheetId"])
+            if not str(data["spreadsheetUrl"]).startswith("https://docs.google.com/"):
+                raise ValueError
+        except (KeyError, ValueError):
+            raise WorksheetWriteUnconfirmed(
+                "Missing created spreadsheet identity. Search Drive before retrying"
+            ) from None
+        return data
 
 
 @dataclass(frozen=True)
@@ -69,7 +150,7 @@ class GoogleWorksheet:
 
     @property
     def _url(self) -> str:
-        return f"https://sheets.googleapis.com/v4/spreadsheets/{self.spreadsheet_id}"
+        return f"{SHEETS_API}/{self.spreadsheet_id}"
 
     def _managed_tab(self, tabs: list[dict], expected: dict[int, str]) -> dict:
         """Match the complete visible tab inventory independently of tab order."""

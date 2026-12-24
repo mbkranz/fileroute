@@ -53,6 +53,12 @@ Auto-generated from source signatures and docstrings.
 - Methods:
   - `def worksheet(self, spreadsheet_id: str, sheet_id: int, *, max_cells: int = DEFAULT_MAX_CELLS) -> 'GoogleWorksheet'`
     - Bind the spreadsheet ID and numeric tab ID (gid), including zero.
+  - `def get(self, spreadsheet_id: str, *, fields: str, ranges: tuple[str, ...] = (), include_grid_data: bool = False) -> dict`
+    - Read only the named spreadsheet fields; grid data only for explicit ranges.
+  - `def batch_update(self, spreadsheet_id: str, requests: list[dict]) -> dict`
+    - Send one atomic batch once. Reconcile WorksheetWriteUnconfirmed by reading.
+  - `def create(self, title: str, sheet_titles: tuple[str, ...] = ()) -> dict`
+    - Create one spreadsheet once. Never retried: a retry could create a second file.
 
 #### `GoogleWorksheet`
 - A tab bound by identity even when a user changes its title.
