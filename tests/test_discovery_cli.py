@@ -32,11 +32,11 @@ def test_discovery_output_cannot_alias_acquired_artifact(
     )
     save(document, descriptor)
     generated = document.model_copy(deep=True)
-    generated.resources["term"] = Resource(
-        path="term.md",
+    generated.resources["brief"] = Resource(
+        path="brief.md",
         sources={"source": Location(uri="https://drive.google.com/file/d/file/view")},
     )
-    output = tmp_path / "data/term.md"
+    output = tmp_path / "data/brief.md"
     if existing:
         output.parent.mkdir()
         output.write_text("definition: existing authored text\n")
@@ -61,7 +61,7 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     )
     catalog = Catalog(path="acquired", targets={}, sources={"source": source})
     discovered = Resource(
-        path="term.docx",
+        path="brief.docx",
         sources={
             "source": Location(
                 uri="https://drive.google.com/file/d/existing-file/view",
@@ -70,8 +70,8 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
                 locateBy="serviceId",
                 discovery={
                     "scope": "",
-                    "relativePath": "term.docx",
-                    "name": "term.docx",
+                    "relativePath": "brief.docx",
+                    "name": "brief.docx",
                     "version": "1",
                 },
             )
@@ -80,7 +80,7 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     report = reconcile_discovery(
         ReconcileDiscoveryRequest(
             catalog=catalog,
-            scans=[DiscoveryScan(scope="", resources={"term": discovered})],
+            scans=[DiscoveryScan(scope="", resources={"brief": discovered})],
             descriptor=descriptor,
             root=tmp_path,
         )
@@ -88,8 +88,8 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     save(Catalog.model_validate(report.catalog.model_dump(by_alias=True)), descriptor)
     entries = plan_pull(descriptor, root=tmp_path)
     assert len(entries) == 1
-    assert entries[0].local == tmp_path / "acquired/term.docx"
-    assert set(load(descriptor).resources) == {"term"}
+    assert entries[0].local == tmp_path / "acquired/brief.docx"
+    assert set(load(descriptor).resources) == {"brief"}
     assert load(descriptor).sources["source"].resource_path_template == "{filename}"
 
 
@@ -120,7 +120,7 @@ def test_incomplete_discovery_cli_reports_observations_without_writing(
             complete=False,
             errors=["listing interrupted"],
             observations=[
-                DiscoveryObservation(resource="term", scope="", statuses=["unknown"])
+                DiscoveryObservation(resource="brief", scope="", statuses=["unknown"])
             ],
         ),
     )

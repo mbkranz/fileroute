@@ -23,12 +23,12 @@ Retain the useful independent document functions and their current standalone
 `convert`/`render` commands for this bounded pass. Their request/result contracts
 stay beside the functions in `conversion.py`. This keeps a concrete document
 use case available without requiring a workflow runtime. Reassess their package
-ownership from real usage; survey-specific cleaning and governance belong in
+ownership from real usage; domain-specific workflows belong in
 their owning applications.
 
 Retain removal of the obsolete runtime Poe adapter and old `steps` commands.
 Keep repository developer tasks and the separately installed Poe bootstrap.
-Add no Hamilton, Dagster, private PRS dependency, replacement task language,
+Add no Hamilton, Dagster, replacement task language,
 processor registry, or automatic plugin/import discovery.
 
 The earlier root-pipeline implementation and subsequent lifecycle-hook proposal
@@ -38,21 +38,7 @@ its acceptance criteria; completion evidence is recorded under Implementation re
 
 ## Evidence and architectural boundary
 
-- `ppsc-survey-prs` commit `1596072` replaced executable operation classes with
-  typed ordinary functions; `201e519` simplified descriptor-heavy registration.
-  Current `cleaning/columns.py` co-locates TypedDict arguments and functions;
-  `cleaning/registration.py` maps argument annotations to the same callables.
-  Its remaining dispatch supports actual authored cleaning rules and does not
-  imply that Fileroute needs a generic execution model.
-- `ppsc-calculations-gov` commit `851384e43` removed `pipeline.yaml` and custom
-  workflow execution models. `456c7af2a` extracted explicit domain handoffs.
-  Current `products.py` pairs `ProductRequest`/`ProductResult` with
-  `build_products`; `integration.py` injects parsing and provider dependencies.
-  Its repository conventions assign artifact locations to Fileroute and
-  governance/parser behavior to Python.
-- Those local reference checkouts were inspected under
-  `$HOME/projects/allofus/`; they are design evidence, not dependencies or files
-  to modify during this implementation.
+Keep workflow decisions in ordinary application functions. Fileroute owns artifact locations and provider operations.
 
 The intended flow is:
 
@@ -120,8 +106,7 @@ required to call this function or test it with an injected converter.
    metadata. Lowercase snake_case is a recommended new identifier convention,
    not a reason to change existing names or tighten the current name grammar.
 7. **Preserve compatibility floors.** Support Python 3.11 and the declared
-   Pydantic floor of 2.10.6. PRS's newer typing/Pydantic conveniences are not a
-   reason to increase those requirements. On Python 3.11, runtime-validated
+   Pydantic floor of 2.10.6. On Python 3.11, runtime-validated
    TypedDict contracts use `typing_extensions.TypedDict`; declare a direct
    dependency if such an import is actually introduced, rather than relying on
    a transitive installation. Retain public `__all__` declarations
@@ -412,11 +397,6 @@ local Markdown; transporting remote Markdown review bundles remains separate.
 
 - Repository `AGENTS.md` and the supplied
   `python-clean-architecture` skill (Standard depth).
-- Local PRS design records: `docs/specs/cleaning-simplification-plan.md` and
-  `docs/specs/cleaning-rule-dispatcher-simplification-plan.md`, plus the commits
-  and current modules cited above.
-- Local governance conventions and `docs/implementation-plan.md`, especially
-  its removal of overlapping workflow runners.
 - [Data Resource standard](https://datapackage.org/standard/data-resource/):
   artifact metadata/provenance vocabulary, not a processing language.
 - [Data-engineering orchestration reference](https://github.com/vaquarkhan/data-engineering-agent-skills/blob/main/references/pipeline-orchestration-patterns.md),

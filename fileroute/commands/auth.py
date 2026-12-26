@@ -146,7 +146,8 @@ def _run_microsoft_login(
     config = MicrosoftAuthConfig(**config_kwargs)
     config.to_auth()
     typer.echo(
-        f"Microsoft login succeeded using {config.auth_mode.value} mode for {config.host_url}"
+        f"Microsoft login succeeded using {config.auth_mode.value} mode"
+        + (f" for {config.host_url}" if config.host_url else "")
     )
 
 
@@ -493,7 +494,7 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         epilog=examples_epilog(
             "fileroute auth login microsoft",
             "fileroute auth login microsoft --auth-mode delegated",
-            "fileroute auth login microsoft --host-url norc.sharepoint.com",
+            "fileroute auth login microsoft --host-url contoso.sharepoint.com",
         ),
     )
     def auth_login_microsoft(
@@ -503,7 +504,7 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         host_url: Optional[str] = typer.Option(
             None,
             "--host-url",
-            help="SharePoint host for validating Graph-backed access, for example norc.sharepoint.com.",
+            help="SharePoint host for validating Graph-backed access, for example contoso.sharepoint.com.",
         ),
         scope: Optional[list[str]] = typer.Option(
             None, "--scope", help="Microsoft Graph scope. Repeat for multiple scopes."
@@ -541,7 +542,7 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         epilog=examples_epilog(
             "fileroute auth login sharepoint",
             "fileroute auth login sharepoint --auth-mode delegated",
-            "fileroute auth login sharepoint --host-url norc.sharepoint.com",
+            "fileroute auth login sharepoint --host-url contoso.sharepoint.com",
         ),
     )
     def auth_login_sharepoint(
@@ -551,7 +552,9 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
             help="Microsoft auth mode for SharePoint: app_only or delegated.",
         ),
         host_url: Optional[str] = typer.Option(
-            None, "--host-url", help="SharePoint host, for example norc.sharepoint.com."
+            None,
+            "--host-url",
+            help="SharePoint host, for example contoso.sharepoint.com.",
         ),
         scope: Optional[list[str]] = typer.Option(
             None, "--scope", help="Microsoft Graph scope. Repeat for multiple scopes."

@@ -2,6 +2,190 @@
 
 Auto-generated from source signatures and docstrings.
 
+## `fileroute.clients.sharepointrest`
+
+### Functions
+
+- `def resource_version(entity: dict) -> str | None`
+- `def is_computed_title_alias(field: dict) -> bool`
+- `def sign_in(target: SharePointTarget, browser: str, *, wait_for_user: Callable[[], None])`
+- `def check_site(page, target: SharePointTarget) -> None`
+- `def open_library_settings(page, target: SharePointTarget, library: str) -> None`
+
+### Classes
+
+#### `SharePointRest`
+- Borrow a signed-in page for same-origin REST metadata operations.
+- Methods:
+  - `def request(self, path: str) -> dict`
+  - `def create(self, path: str, payload: dict) -> str`
+  - `def delete(self, path: str, *, etag: str | None) -> None`
+  - `def merge(self, path: str, payload: dict, *, etag: str | None) -> str | None`
+  - `def post(self, path: str, payload: dict, *, etag: str | None = None) -> str | None`
+  - `def collection(self, path: str) -> list[dict]`
+  - `def resolve(self, path: str, base_type: int) -> str`
+  - `def lookup(self, path: str, base_type: int) -> str | None`
+  - `def check_creation_title(self, path: str, base_type: int, *, replacing: str | None = None) -> None`
+  - `def list_body(path: str, base_type: int) -> dict`
+    - Use the configured path leaf for the list or library name.
+  - `def create_list(self, path: str, base_type: int, *, record: Callable[[str], None] | None = None) -> str`
+  - `def checked_version(self, entity: dict, endpoint: str, fields: str) -> str | None`
+    - Require a resource tag and reject endpoints ignoring conditional reads.
+
+#### `SharePointTarget`
+- Fields:
+  - `origin: str`
+  - `site: str`
+  - `list_path: str`
+  - `library_path: str`
+- Methods:
+  - `def list_uri(self) -> str`
+    - Canonical list address under the verified tenant.
+  - `def from_urls(cls, list_uri: str, library_uri: str)`
+    - Bind a list and lookup library (or its child folder) to one HTTPS site.
+
+#### `SharePointConflict`
+- Configuration changed or the requested target is unsafe.
+
+#### `SharePointUnconfirmed`
+- Verify the resource before any subsequent write.
+
+#### `SharePointRejected`
+- The server rejected a metadata write.
+
+
+## `fileroute.clients.listform`
+
+### Functions
+
+- `def field_xml(column: Column, library: str) -> str`
+
+### Classes
+
+#### `Column`
+- Fields:
+  - `name: str`
+  - `kind: str`
+  - `help: str`
+  - `required: bool`
+  - `choices: tuple[str, ...]`
+  - `max_length: int | None`
+  - `builtin_title: bool`
+  - `hidden_input: bool`
+  - `minimum: int | None`
+  - `decimals: int | None`
+  - `indexed: bool`
+  - `default: str | None`
+- Methods:
+  - `def creation_body(self, library: str) -> dict`
+    - Use identical XML and field options for preview and creation.
+
+#### `ListForm`
+- Bind list reconciliation to one borrowed session and the requested field contract.
+- Fields:
+  - `client: SharePointRest`
+  - `columns: tuple[Column, ...]`
+  - `choice: str`
+  - `layout: Callable[[str], dict]`
+  - `lookup_list: UUID | None`
+- Methods:
+  - `def plan(self, list_id: str | None = None, library: str | None = None) -> ListFormPlan`
+  - `def apply(self, plan: ListFormPlan)`
+    - Recheck the reviewed state, then update only the planned fields and layout.
+  - `def verify(self, plan: ListFormPlan, *, published: bool)`
+
+#### `ListFormPlan`
+- Fields:
+  - `list_id: str`
+  - `library_id: str`
+  - `content_type: str`
+  - `columns: list[Change]`
+  - `previous: dict`
+  - `layout: dict`
+  - `baseline: tuple`
+  - `layout_etag: str | None`
+- Methods:
+  - `def unversioned(self) -> list[str]`
+  - `def require_versions(self) -> None`
+  - `def summary(self)`
+
+
+## `fileroute.clients.googleforms`
+
+### Classes
+
+#### `GoogleForms`
+- Use caller-supplied eligible choices per branch for one lookup question.
+- Fields:
+  - `lookup: str`
+  - `choices: dict[str, list[str]]`
+- Methods:
+  - `def destination(target: Location) -> tuple[dict, str]`
+    - Validate and return the authored Drive scope and relative form path.
+  - `def check_destination(drive: GoogleDriveClient, target: Location) -> str`
+    - Return the verified parent ID using a borrowed Drive client.
+  - `def create(self, client: GoogleDriveClient, schema: FormSchema, target: Location, *, record: Callable[[str], None] | None) -> str`
+    - Create once, checkpoint the ID, place through Drive, then verify the draft.
+  - `def plan(self, schema: FormSchema, target: Location) -> dict`
+    - Create sections first, then insert the routing question at index zero.
+
+
+## `fileroute.clients.sharepointforms`
+
+### Classes
+
+#### `SharePointForms`
+- Reuse the built-in Title and bind one lookup to a same-site list GUID.
+- Fields:
+  - `title_field: str`
+  - `lookup: str`
+  - `lookup_list: UUID | None`
+- Methods:
+  - `def create(self, client: SharePointRest, schema: FormSchema, target: Location, *, record: Callable[[str], None], blank_only: bool = False) -> str`
+    - Create the list and default item form using an existing Playwright REST session.
+  - `def setup(self, client: SharePointRest, schema: FormSchema, *, extra: tuple[Column, ...] = (), layout: Callable[[str], dict] | None = None) -> ListForm`
+    - Prepare a reviewable diff for existing list fields and the default item layout.
+  - `def columns(self, schema: FormSchema) -> tuple[Column, ...]`
+    - Map the respondent schema to field definitions shared by creation and repair.
+  - `def layout(self, schema: FormSchema, choice: str) -> dict`
+    - Show branch guidance using the actual internal choice field name.
+  - `def plan(self, schema: FormSchema, target: Location) -> dict`
+    - Preview creation without opening a browser. The URL names the list.
+
+
+## `fileroute.forms`
+
+### Functions
+
+- `def form_source(catalog: Catalog, selector: str, *, root: Path) -> tuple[FormSchema, dict[str, Location]]`
+  - Read the selected respondent schema and its explicit authored destinations.
+- `def plan_forms(catalog: Catalog, selector: str, *, root: Path, providers: dict[ServiceType, FormProvisioner]) -> dict[str, dict]`
+  - Render all explicit targets without provider I/O.
+
+### Classes
+
+#### `FormCreationUnconfirmed`
+- Reconcile the recorded ID before retrying. Never infer ownership by name.
+
+#### `FormProvisioner`
+- Plan offline and explicitly create with a borrowed provider transport.
+- Methods:
+  - `def create(self, client: _Transport, schema: FormSchema, target: Location, *, record: Callable[[str], None]) -> str`
+    - Record newly allocated identity before configuration. Verify bound targets read-only.
+  - `def plan(self, schema: FormSchema, target: Location) -> dict`
+    - Return provider payloads and the bindings needed for readback.
+
+#### `FormSchema`
+- Closed string variants. Omitted properties are forbidden on that path.
+- Fields:
+  - `title: str`
+  - `discriminator: dict[Literal['propertyName'], str]`
+  - `oneOf: list[_Variant]`
+- Methods:
+  - `def branches(self) -> dict[str, _Variant]`
+    - Index the input by discriminator value, rejecting ambiguous paths.
+
+
 ## `fileroute.tabular`
 
 ### Constants
@@ -993,11 +1177,10 @@ Auto-generated from source signatures and docstrings.
   - `tenant_id: str | None`
   - `client_id: str | None`
   - `client_secret: SecretStr | None`
-  - `host_url: str`
+  - `host_url: str | None`
   - `scopes: Annotated[list[str], NoDecode]`
 - Methods:
   - `def empty_string_to_none(cls, value: str | None) -> str | None`
-  - `def normalize_host_url(cls, value: str | None) -> str`
   - `def to_scope_list(cls, value: str | list[str] | tuple[str, ...] | None) -> list[str]`
   - `def validate_for_mode(self) -> MicrosoftAuthConfig`
   - `def to_auth(self, *, interactive: bool = True) -> MicrosoftAuth`
@@ -1090,7 +1273,7 @@ Auto-generated from source signatures and docstrings.
     - Construct from environment variables / settings.
   - `def check_auth(cls) -> None`
     - Validate that Microsoft Graph credentials are available.
-  - `def get_site_id(self, site_name)`
+  - `def get_site_id(self, site_name, *, host_url: str | None = None)`
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.

@@ -503,7 +503,7 @@ $ fileroute auth login microsoft [OPTIONS]
 **Options**:
 
 * `--auth-mode TEXT`: Microsoft auth mode: app_only or delegated.
-* `--host-url TEXT`: SharePoint host for validating Graph-backed access, for example norc.sharepoint.com.
+* `--host-url TEXT`: SharePoint host for validating Graph-backed access, for example contoso.sharepoint.com.
 * `--scope TEXT`: Microsoft Graph scope. Repeat for multiple scopes.
 * `--env-file PATH`: Path to .env file for credentials. Defaults to .env in the current directory.
 * `--profile TEXT`: Use a saved SharePoint profile.
@@ -521,7 +521,7 @@ fileroute auth login microsoft --auth-mode delegated
 ```
 
 ```bash
-fileroute auth login microsoft --host-url norc.sharepoint.com
+fileroute auth login microsoft --host-url contoso.sharepoint.com
 ```
 
 #### `fileroute auth login sharepoint`
@@ -537,7 +537,7 @@ $ fileroute auth login sharepoint [OPTIONS]
 **Options**:
 
 * `--auth-mode TEXT`: Microsoft auth mode for SharePoint: app_only or delegated.
-* `--host-url TEXT`: SharePoint host, for example norc.sharepoint.com.
+* `--host-url TEXT`: SharePoint host, for example contoso.sharepoint.com.
 * `--scope TEXT`: Microsoft Graph scope. Repeat for multiple scopes.
 * `--env-file PATH`: Path to .env file for credentials. Defaults to .env in the current directory.
 * `--profile TEXT`: Use a saved SharePoint profile.
@@ -555,7 +555,7 @@ fileroute auth login sharepoint --auth-mode delegated
 ```
 
 ```bash
-fileroute auth login sharepoint --host-url norc.sharepoint.com
+fileroute auth login sharepoint --host-url contoso.sharepoint.com
 ```
 
 #### `fileroute auth login s3`

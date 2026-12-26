@@ -52,11 +52,11 @@ def source(data: bytes = b"original DOCX bytes", *, mime_type=None, name="source
     )
 
 
-@pytest.mark.parametrize("name", ["Term.doc", "Term.md", "Term", "Term.docx"])
+@pytest.mark.parametrize("name", ["Brief.doc", "Brief.md", "Brief", "Brief.docx"])
 def test_google_native_document_uses_actual_export_extension(tmp_path, name):
     from fileroute.transfer import _source_name
 
-    entry = PullEntry(tmp_path / "term.md", "remote", ServiceType.GOOGLE_DRIVE)
+    entry = PullEntry(tmp_path / "brief.md", "remote", ServiceType.GOOGLE_DRIVE)
     actual = _source_name(
         source(mime_type="application/vnd.google-apps.document", name=name), entry
     )
@@ -92,7 +92,7 @@ def test_explicit_run_directory_retains_plain_download_and_workspace_export_exte
 ):
     client(
         monkeypatch,
-        item=source(mime_type="application/vnd.google-apps.document", name="Term"),
+        item=source(mime_type="application/vnd.google-apps.document", name="Brief"),
     )
     entry = PullEntry(
         tmp_path / "document.docx",
@@ -101,20 +101,20 @@ def test_explicit_run_directory_retains_plain_download_and_workspace_export_exte
         root=tmp_path,
     )
     (receipt,) = pull((entry,), run_dir=tmp_path / "runs")
-    assert receipt.raw_source.name == "Term.docx"
+    assert receipt.raw_source.name == "Brief.docx"
     assert receipt.raw_source.read_bytes() == receipt.output.read_bytes()
 
 
 def test_lost_upload_response_records_unknown_and_preserves_completed_publication(
     tmp_path, monkeypatch
 ):
-    (tmp_path / "term.csv").write_text("reviewed")
+    (tmp_path / "brief.csv").write_text("reviewed")
     descriptor = catalog(
         tmp_path,
         Catalog(
             resources={
-                "term": Resource(
-                    path="term.csv",
+                "brief": Resource(
+                    path="brief.csv",
                     targets={
                         "primary": Location(path="s3://bucket/one.csv"),
                         "secondary": Location(path="s3://bucket/two.csv"),

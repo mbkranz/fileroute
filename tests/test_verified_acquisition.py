@@ -275,13 +275,13 @@ def test_listing_refresh_preserves_current_provider_facts():
     from fileroute.clients.googledrive import GDriveItem
 
     drive = Drive()
-    drive.files["doc"].appProperties = {"term": "one"}
+    drive.files["doc"].appProperties = {"brief": "one"}
     item = GDriveItem._from_api_response(drive.files["doc"], drive)
-    drive.files["doc"].appProperties = {"term": "two"}
+    drive.files["doc"].appProperties = {"brief": "two"}
     drive.files["doc"].sha256Checksum = "a" * 64
-    assert item.observed_metadata["appProperties"] == {"term": "one"}
+    assert item.observed_metadata["appProperties"] == {"brief": "one"}
     item.refresh()
-    assert item.observed_metadata["appProperties"] == {"term": "two"}
+    assert item.observed_metadata["appProperties"] == {"brief": "two"}
     assert item.observed_metadata["sha256Checksum"] == "a" * 64
     drive.files["doc"].appProperties = {}
     drive.files["doc"].sha256Checksum = None

@@ -226,7 +226,7 @@ def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
         "children": [
             {
                 "id": "folder-1",
-                "name": "01-proposal-process",
+                "name": "01-drafts",
                 "folder": {},
                 "parentReference": {"id": "root", "driveId": "drive-1"},
                 "children": [
@@ -236,7 +236,7 @@ def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
                         "file": {},
                         "webUrl": (
                             "https://contoso.sharepoint.com/sites/Test/"
-                            "Shared Documents/Approvals/01-proposal-process/"
+                            "Shared Documents/Approvals/01-drafts/"
                             "approval.docx"
                         ),
                         "parentReference": {"id": "folder-1", "driveId": "drive-1"},
@@ -259,7 +259,7 @@ def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
 
     assert root.path == "Approvals"
     assert len(files) == 1
-    assert files[0].path == "Approvals/01-proposal-process/approval.docx"
+    assert files[0].path == "Approvals/01-drafts/approval.docx"
 
 
 def test_sharepoint_item_from_path_resolves_library_relative_path(

@@ -178,31 +178,31 @@ def test_google_base_client_uses_generic_google_api_error() -> None:
 def test_gdrive_item_iter_files_paths_are_relative_to_weburl_root() -> None:
     creds = DummyCreds(valid=True)
     root_metadata = DummyResponse(
-        payload={"id": "root", "name": "NIH approvals", "mimeType": FOLDER_MIME}
+        payload={"id": "root", "name": "Team approvals", "mimeType": FOLDER_MIME}
     )
     flat_inventory = DummyResponse(
         payload={
             "files": [
                 {
                     "id": "proposal-folder",
-                    "name": "01-proposal-process",
+                    "name": "01-drafts",
                     "mimeType": FOLDER_MIME,
                     "parents": ["root"],
                 },
                 {
-                    "id": "term-folder",
-                    "name": "PPI000001",
+                    "id": "brief-folder",
+                    "name": "DOC000001",
                     "mimeType": FOLDER_MIME,
                     "parents": ["proposal-folder"],
                 },
                 {
                     "id": "doc-1",
-                    "name": "PPI000001 approval.docx",
+                    "name": "DOC000001 approval.docx",
                     "mimeType": (
                         "application/vnd.openxmlformats-officedocument."
                         "wordprocessingml.document"
                     ),
-                    "parents": ["term-folder"],
+                    "parents": ["brief-folder"],
                     "webViewLink": "https://drive.google.com/file/d/doc-1/view",
                 },
                 {
@@ -220,25 +220,25 @@ def test_gdrive_item_iter_files_paths_are_relative_to_weburl_root() -> None:
     root = client.get_from_weburl("https://drive.google.com/drive/folders/root")
     files = list(root.iter_files())
 
-    assert root.path in ("", "NIH approvals")
+    assert root.path in ("", "Team approvals")
     assert len(files) == 1
     assert files[0].id == "doc-1"
-    assert files[0].name == "PPI000001 approval.docx"
+    assert files[0].name == "DOC000001 approval.docx"
     assert (
         files[0].path
-        == "NIH approvals/01-proposal-process/PPI000001/PPI000001 approval.docx"
+        == "Team approvals/01-drafts/DOC000001/DOC000001 approval.docx"
     )
     assert files[0].service_type == "GoogleDrive"
     all_items = list(root.iter_items())
     assert [item.name for item in all_items] == [
-        "01-proposal-process",
-        "PPI000001",
-        "PPI000001 approval.docx",
+        "01-drafts",
+        "DOC000001",
+        "DOC000001 approval.docx",
     ]
     by_name = {item.name: item for item in all_items}
-    assert by_name["01-proposal-process"].parent is root
-    assert by_name["PPI000001"].parent is by_name["01-proposal-process"]
-    assert by_name["PPI000001 approval.docx"].parent is by_name["PPI000001"]
+    assert by_name["01-drafts"].parent is root
+    assert by_name["DOC000001"].parent is by_name["01-drafts"]
+    assert by_name["DOC000001 approval.docx"].parent is by_name["DOC000001"]
     assert list(root.iter_files()) == files
     assert len(session.calls) == 2
 

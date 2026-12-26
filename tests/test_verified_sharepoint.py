@@ -11,7 +11,7 @@ from fileroute.exceptions import GraphApiDriveError, SharepointWriteUnconfirmed
 FOLDER = {"id": "folder", "folder": {}, "parentReference": {"driveId": "drive"}}
 FILE = {
     "id": "file",
-    "name": "term.docx",
+    "name": "brief.docx",
     "eTag": "v1",
     "file": {},
     "webUrl": "https://example.sharepoint.com/document",
@@ -46,7 +46,7 @@ class Session:
 
 def ensure(session, payload=b"original", **kwargs):
     return SharepointClient(access_token="test", session=session).create_file_if_absent(
-        "drive", "folder", "term.docx", payload, **kwargs
+        "drive", "folder", "brief.docx", payload, **kwargs
     )
 
 
@@ -228,7 +228,7 @@ def test_verify_fragmented_create_with_a_preauthenticated_download():
 def test_list_lookup_and_conditional_update():
     from fileroute.clients.sharepoint import SharepointList
 
-    url = "https://norc.sharepoint.com/sites/site/Lists/Review%20queue"
+    url = "https://contoso.sharepoint.com/sites/site/Lists/Review%20queue"
     column = {"displayName": "Stage", "name": "Stage_0", "indexed": True}
     row = {"id": "7", "eTag": "a", "fields": {"Stage_0": "New"}}
     session = Session(
@@ -254,7 +254,9 @@ def test_list_lookup_and_conditional_update():
         ("GET", 200, {"id": "library"}),
         ("GET", 200, FILE),
     )
-    client = SharepointClient(session=session, access_token="test")
+    client = SharepointClient(
+        session=session, access_token="test", host_url="contoso.sharepoint.com"
+    )
     assert SharepointClient.parse_list_url(url) == "site"
     for invalid in (
         url + "?view=1",
@@ -277,7 +279,7 @@ def test_list_lookup_and_conditional_update():
     assert client.lookup_drive_item(library, "3") == FILE
     assert session.calls[-1][1].endswith("/lists/library/items/3/driveItem")
     with pytest.raises(ValueError):
-        client.resolve_list(url.replace("norc", "other"))
+        client.resolve_list(url.replace("contoso", "other"))
 
 
 def test_library_write_and_move_use_distinct_etags_and_never_replay():
@@ -315,12 +317,12 @@ def test_current_version_and_exact_file_are_read_without_writing():
         ("GET", 200, FILE),
     )
     client = SharepointClient(session=session, access_token="test")
-    assert client.file_in_folder("drive", "folder", "term.docx").id == "file"
+    assert client.file_in_folder("drive", "folder", "brief.docx").id == "file"
     assert client.get_file_metadata("drive", "file") == FILE
     assert client.download_current_version("drive", "file") == (meta, b"current")
     assert "Authorization" not in session.calls[4][2]["headers"]
     with pytest.raises(GraphApiDriveError, match="binding"):
-        client.file_in_folder("drive", "other", "term.docx")
+        client.file_in_folder("drive", "other", "brief.docx")
 
 
 def test_file_by_id_rejects_a_different_item_and_naive_version():
@@ -345,7 +347,7 @@ def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
     from typer.testing import CliRunner
     from fileroute.cli import app
 
-    site = "https://norc.sharepoint.com/sites/demo"
+    site = "https://contoso.sharepoint.com/sites/demo"
     url = site + "/Lists/Intake"
     entry = {"id": "queue", "webUrl": url, "list": {"template": "genericList"}}
     lookup = {

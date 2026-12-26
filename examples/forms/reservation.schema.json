@@ -1,0 +1,133 @@
+{
+  "title": "Reservations",
+  "discriminator": {
+    "propertyName": "operation"
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "subject",
+        "notes"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "title": "Booking action",
+          "const": "New"
+        },
+        "subject": {
+          "type": "string",
+          "title": "Subject",
+          "description": "Describe the event.",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "title": "Notes",
+          "description": "Provide meeting details.",
+          "maxLength": 1200
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "room",
+        "notes"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "title": "Booking action",
+          "const": "Reschedule"
+        },
+        "room": {
+          "type": "string",
+          "title": "Room",
+          "description": "Select a room.",
+          "pattern": "^R[0-9]{3}$"
+        },
+        "subject": {
+          "type": "string",
+          "title": "Subject",
+          "description": "Describe the event.",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "title": "Notes",
+          "description": "Provide meeting details.",
+          "maxLength": 1200
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "room",
+        "subject",
+        "notes"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "title": "Booking action",
+          "const": "Repeat"
+        },
+        "room": {
+          "type": "string",
+          "title": "Room",
+          "description": "Select a room.",
+          "pattern": "^R[0-9]{3}$"
+        },
+        "subject": {
+          "type": "string",
+          "title": "Subject",
+          "description": "Describe the event.",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "title": "Notes",
+          "description": "Provide meeting details.",
+          "maxLength": 1200
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "room",
+        "notes"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "title": "Booking action",
+          "const": "Cancel"
+        },
+        "room": {
+          "type": "string",
+          "title": "Room",
+          "description": "Select a room.",
+          "pattern": "^R[0-9]{3}$"
+        },
+        "notes": {
+          "type": "string",
+          "title": "Notes",
+          "description": "Provide meeting details.",
+          "maxLength": 1200
+        }
+      }
+    }
+  ]
+}

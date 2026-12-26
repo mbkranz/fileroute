@@ -13,7 +13,7 @@ from fileroute.models import Location
 
 def test_google_item_move_obeys_real_client_signature():
     client = create_autospec(GoogleDriveClient, instance=True)
-    item = GDriveItem(client=client, id="file", name="term.docx", parent_id="old")
+    item = GDriveItem(client=client, id="file", name="brief.docx", parent_id="old")
     assert item.move("new") is item
     client.update_file.assert_called_once_with(
         "file", params={"addParents": "new", "removeParents": "old"}
@@ -25,8 +25,8 @@ def test_google_item_move_obeys_real_client_signature():
 def test_sharepoint_saved_folder_id_survives_moved_authored_path(
     tmp_path, monkeypatch, nested
 ):
-    local = tmp_path / "term.md"
-    local.write_text("# Term\n")
+    local = tmp_path / "brief.md"
+    local.write_text("# Brief\n")
     client = SharepointClient(access_token="test", host_url="contoso.sharepoint.com")
     calls = []
 
@@ -49,9 +49,9 @@ def test_sharepoint_saved_folder_id_survives_moved_authored_path(
         calls.append(("put", url))
         assert source == local
         parent = "nested" if nested else "stable-folder"
-        assert url.endswith(f"/items/{parent}:/term.md:/content")
+        assert url.endswith(f"/items/{parent}:/brief.md:/content")
         assert "Old%20folder" not in url
-        return {"id": "published", "name": "term.md", "file": {}}
+        return {"id": "published", "name": "brief.md", "file": {}}
 
     monkeypatch.setattr(client, "get_item_metadata", root_metadata)
     monkeypatch.setattr(client, "_request_json", child_metadata)
@@ -63,7 +63,7 @@ def test_sharepoint_saved_folder_id_survives_moved_authored_path(
             driveId="drive",
             remotePath="Old folder",
         ),
-        Path("nested folder/term.md" if nested else "term.md"),
+        Path("nested folder/brief.md" if nested else "brief.md"),
         local,
     )
     assert result.id == "published"
@@ -74,8 +74,8 @@ def test_sharepoint_saved_folder_id_survives_moved_authored_path(
 def test_sharepoint_saved_id_nested_creation_and_conflict_recheck_stay_id_relative(
     tmp_path, monkeypatch
 ):
-    local = tmp_path / "term.md"
-    local.write_text("# Term\n")
+    local = tmp_path / "brief.md"
+    local.write_text("# Brief\n")
     client = SharepointClient(access_token="test")
     monkeypatch.setattr(
         client,
@@ -97,14 +97,14 @@ def test_sharepoint_saved_id_nested_creation_and_conflict_recheck_stay_id_relati
         raise GraphApiDriveError("created concurrently", status_code=409)
 
     def put(url, source):
-        assert url.endswith("/items/child-id:/term.md:/content")
-        return {"id": "file", "name": "term.md", "file": {}}
+        assert url.endswith("/items/child-id:/brief.md:/content")
+        return {"id": "file", "name": "brief.md", "file": {}}
 
     monkeypatch.setattr(client, "_request_json", read)
     monkeypatch.setattr(client, "_request", create)
     monkeypatch.setattr(client, "_put_file", put)
     client._upload_to_drive_folder(
-        "drive", "old-name", Path("child/term.md"), local, folder_id="target"
+        "drive", "old-name", Path("child/brief.md"), local, folder_id="target"
     )
     assert len(reads) == 2
     client.close()
@@ -126,8 +126,8 @@ def test_sharepoint_saved_id_nested_creation_and_conflict_recheck_stay_id_relati
 def test_sharepoint_saved_id_rejects_conflicting_child_metadata(
     tmp_path, monkeypatch, child
 ):
-    local = tmp_path / "term.md"
-    local.write_text("# Term\n")
+    local = tmp_path / "brief.md"
+    local.write_text("# Brief\n")
     client = SharepointClient(access_token="test")
     monkeypatch.setattr(
         client,
@@ -140,6 +140,6 @@ def test_sharepoint_saved_id_rejects_conflicting_child_metadata(
     )
     with pytest.raises(ValueError, match="child folder metadata"):
         client._upload_to_drive_folder(
-            "drive", "old", Path("child/term.md"), local, folder_id="target"
+            "drive", "old", Path("child/brief.md"), local, folder_id="target"
         )
     client.close()

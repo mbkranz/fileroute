@@ -10,6 +10,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 API_MODULES = [
+    {
+        "module": "fileroute.clients.sharepointrest",
+        "path": ROOT / "fileroute" / "clients" / "sharepointrest.py",
+    },
+    {
+        "module": "fileroute.clients.listform",
+        "path": ROOT / "fileroute" / "clients" / "listform.py",
+    },
+    {
+        "module": "fileroute.clients.googleforms",
+        "path": ROOT / "fileroute" / "clients" / "googleforms.py",
+    },
+    {
+        "module": "fileroute.clients.sharepointforms",
+        "path": ROOT / "fileroute" / "clients" / "sharepointforms.py",
+    },
+    {"module": "fileroute.forms", "path": ROOT / "fileroute" / "forms.py"},
     {"module": "fileroute.tabular", "path": ROOT / "fileroute" / "tabular.py"},
     {
         "module": "fileroute.clients.googlesheets",

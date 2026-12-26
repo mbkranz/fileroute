@@ -23,6 +23,73 @@ For a library or folder URL, `sharepoint columns` shows the library schema.
 Omit titles to inspect all columns returned by Graph. Requested display titles
 must match exactly and uniquely.
 
+## Create forms from a local schema
+
+Run `python -m examples.forms.generate` for a credential-free preview of
+[the example](examples/forms/catalog.yaml). A local `jsonschema` resource has
+explicit `Form` targets. Use `plan_forms` to preview all targets. File push and
+online descriptor resolution reject forms. Only an explicit provider call writes.
+
+```python
+from fileroute.descriptor import load
+from fileroute.forms import form_source
+
+schema, targets = form_source(load(root / "catalog.yaml"), "reservations", root=root)
+google_id = google.create(drive, schema, targets["google"], record=save_google_id)
+list_id = sharepoint.create(rest, schema, targets["sharepoint"], record=save_list_id)
+```
+
+The two calls are independent. See [provider inputs](examples/forms/generate.py)
+and [the synthetic Playwright example](examples/forms/check_playwright.py).
+Both clients build their own plan. They never execute a caller-edited HTTP batch.
+The schema supports closed string variants selected by a required discriminator.
+The application owns eligible choices, authorization and answer validation.
+
+- `GoogleForms` borrows an authenticated `GoogleDriveClient`. Use an account with
+  Forms write and Drive placement rights. No scope is added automatically.
+  Supply one of `driveId`, `rootId` or a unique `drive` with a relative path.
+  The filename is the Drive document title. The schema title faces respondents.
+  [Forms create](https://developers.google.com/workspace/forms/api/reference/rest/v1/forms/create)
+  allocates an unpublished draft. Drive places it in the resolved existing parent.
+  A revision-controlled Forms batch adds verified email collection and questions.
+  Readback checks the unlinked draft, settings, routing and IDs. Publication and
+  response access remain separate. Keep the section and field map from the plan.
+- `SharePointForms` uses Fileroute's `SharePointRest(page, target)` from an existing
+  signed-in Playwright session. The caller retains the browser. The transport owns
+  same-origin requests, digests and ETags. The list URL, signed-in site and lookup
+  library must match. The client creates a generic list, reuses Title, adds input
+  fields, then sets the default item content type layout. It checks field metadata,
+  choices, lookup, visible links, required flags and layout. Conditional
+  guidance does not enforce validation. Workflow columns are a separate concern.
+
+For interactive setup, install the optional Python package `playwright>=1.51,<2`
+and the selected browser. A caller can also borrow a signed-in page directly.
+Provide the site explicitly for name-only Graph lookups via `SHAREPOINT_HOST_URL`
+or the client’s `host_url`. Canonical list URLs supply their own host.
+
+```python
+from fileroute.clients.sharepointrest import SharePointRest, SharePointTarget, sign_in
+
+target = SharePointTarget.from_urls(targets["sharepoint"].uri, lookup_library_url)
+with sign_in(target, "chromium", wait_for_user=lambda: input("Finish sign-in, then press Enter")) as page:
+    rest = SharePointRest(page, target)
+    session = sharepoint.setup(rest, schema)
+    changes = session.plan()  # existing list, read-only
+    # After review, session.apply(changes) checks the plan again before writing.
+```
+
+Serialize creation per destination. Before each new attempt persist a pending
+record. The required `record(id)` callback must durably save the allocated ID
+before configuration. Preserve the scope and path with `serviceId` and
+`locateBy: serviceId` for Google. Keep the list URI with `serviceId` and
+`locateBy: uri` for SharePoint. Bound calls verify without writing. An existing
+unbound name is a conflict. A partial creation is never automatically replaced.
+After interruption, reconcile the exact ID, including `FormCreationUnconfirmed.service_id`
+when available. If no ID was returned, inspect the provider before any new
+attempt. Errors from the borrowed REST adapter can propagate. A missing file at
+the final path cannot rule out an unplaced draft. Neither a name check nor two
+provider calls give an atomic transaction.
+
 ## Worksheet ranges and records
 
 Use a bound worksheet for live data. File downloads and exports still use

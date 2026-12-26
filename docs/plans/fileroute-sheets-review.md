@@ -114,7 +114,7 @@ assert table_to_records(table) == records
 assert records_to_table(table_to_records(table), columns=table.columns) == table
 ```
 
-These invariants cover the supported in-memory scalar domain. Empty record lists need explicit columns to recover schema. Provider round trips may lose formulas, formatting and type metadata. The [existing RequestList caller](https://github.com/mbkranz/ppsc-calculations-gov/blob/main/src/ppsc_calculations_gov/io/sharepoint.py#L30-L79) should retain its conditional patch and identity verification. A worksheet key lookup followed by a write remains vulnerable to an intervening sort.
+These invariants cover the supported in-memory scalar domain. Empty record lists need explicit columns to recover schema. Provider round trips may lose formulas, formatting and type metadata. A list client should retain its conditional patch and identity verification. A worksheet key lookup followed by a write remains vulnerable to an intervening sort.
 
 ## 6. Implementation and acceptance gates
 

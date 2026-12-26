@@ -129,8 +129,8 @@ class MicrosoftAuthConfig(BaseSettings):
     client_secret: SecretStr | None = Field(
         default=None, alias="AZURE_CLIENT_SECRET", validate_default=True
     )
-    host_url: str = Field(
-        default="norc.sharepoint.com",
+    host_url: str | None = Field(
+        default=None,
         validation_alias=AliasChoices("SHAREPOINT_HOST_URL", "AZURE_HOST_URL"),
     )
     scopes: Annotated[list[str], NoDecode] = Field(
@@ -138,21 +138,13 @@ class MicrosoftAuthConfig(BaseSettings):
         validation_alias=AliasChoices("SHAREPOINT_SCOPES", "AZURE_SCOPES"),
     )
 
-    @field_validator("tenant_id", "client_id", mode="before")
+    @field_validator("tenant_id", "client_id", "host_url", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: str | None) -> str | None:
         if value is None:
             return None
         normalized = value.strip()
         return normalized or None
-
-    @field_validator("host_url", mode="before")
-    @classmethod
-    def normalize_host_url(cls, value: str | None) -> str:
-        if value is None:
-            return "norc.sharepoint.com"
-        normalized = value.strip()
-        return normalized or "norc.sharepoint.com"
 
     @field_validator("scopes", mode="before")
     @classmethod

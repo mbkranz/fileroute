@@ -73,7 +73,7 @@ def test_nearest_template_inherits_declaring_base_and_can_override():
             ),
             "override": Catalog(
                 path="other",
-                resourcePathTemplate="{term:d}.yaml",
+                resourcePathTemplate="{brief:d}.yaml",
                 resources={"file": Resource(path="42.yaml")},
             ),
         },
@@ -83,7 +83,7 @@ def test_nearest_template_inherits_declaring_base_and_can_override():
         "phase": "review",
         "filename": "result",
     }
-    assert result.catalogs["override"].resources["file"].path_properties == {"term": 42}
+    assert result.catalogs["override"].resources["file"].path_properties == {"brief": 42}
 
 
 @pytest.mark.parametrize(

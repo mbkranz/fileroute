@@ -191,7 +191,7 @@ A scoped remote path needs a provider and namespace:
 ```yaml
 path: Reports/a.docx
 serviceType: SharePoint
-site: PPSC
+site: Facilities
 drive: Shared Documents
 ```
 

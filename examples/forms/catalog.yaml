@@ -1,0 +1,14 @@
+resources:
+  reservations:
+    path: reservation.schema.json
+    format: jsonschema
+    targets:
+      google:
+        serviceType: GoogleDrive
+        entityType: Form
+        driveId: synthetic-drive
+        path: Facilities/Room Bookings
+      sharepoint:
+        serviceType: SharePoint
+        entityType: Form
+        uri: https://example.sharepoint.com/sites/Synthetic/Lists/Reservations

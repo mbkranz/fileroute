@@ -80,13 +80,13 @@ class SharepointClient(BaseClient):
     def __init__(
         self,
         auth: "MicrosoftAuth | None" = None,
-        host_url: str = "norc.sharepoint.com",
+        host_url: str | None = None,
         *,
         access_token: str | None = None,
         session: requests.Session | None = None,
         timeout: int = 120,
     ):
-        self.host_url = host_url or "norc.sharepoint.com"
+        self.host_url = host_url or None
 
         if auth is not None and access_token is not None:
             raise ValueError("Provide either auth or access_token, not both.")
@@ -275,10 +275,11 @@ class SharepointClient(BaseClient):
         response_json.pop("@odata.nextLink", None)
         return response_json
 
-    def get_site_id(self, site_name):
-        endpoint = (
-            f"https://graph.microsoft.com/v1.0/sites/{self.host_url}:/sites/{site_name}"
-        )
+    def get_site_id(self, site_name, *, host_url: str | None = None):
+        host = host_url or self.host_url
+        if not host:
+            raise ValueError("Set SHAREPOINT_HOST_URL for site-name lookups")
+        endpoint = f"https://graph.microsoft.com/v1.0/sites/{host}:/sites/{site_name}"
         site_data = self._request(
             "GET", endpoint, error_cls=GraphApiSiteError, retry=True
         ).json()
@@ -369,7 +370,8 @@ class SharepointClient(BaseClient):
     def resolve_list(self, url: str) -> SharepointList:
         """Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant."""
         site = self.get_site_id(
-            _segment(self.parse_list_url(url, host_url=self.host_url))
+            _segment(self.parse_list_url(url, host_url=self.host_url)),
+            host_url=urlparse(url).hostname,
         )
         rows = self._request_json(
             f"https://graph.microsoft.com/v1.0/sites/{_segment(site)}/lists",

@@ -79,6 +79,11 @@ def test_google_403_reason(reason: str, expected: bool) -> None:
     assert GoogleDriveClient._retryable_upload_error(error) is expected
 
 
+def test_site_name_requires_host():
+    with pytest.raises(ValueError, match="SHAREPOINT_HOST_URL"):
+        SharepointClient(access_token="token").get_site_id("Example")
+
+
 def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps: list[float] = []
     monkeypatch.setattr("fileroute.clients.sharepoint.time.sleep", sleeps.append)
@@ -86,7 +91,7 @@ def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> 
         DummyResponse(status_code=429, headers={"Retry-After": "4"}, text="slow"),
         DummyResponse(status_code=200, payload={"id": "site"}),
     ])
-    client = SharepointClient(access_token="token")
+    client = SharepointClient(access_token="token", host_url="example.sharepoint.com")
     calls: list[dict] = []
 
     def request(method, url, **kwargs):
@@ -102,7 +107,7 @@ def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_graph_site_error_keeps_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharepointClient(access_token="token", host_url="example.sharepoint.com")
     monkeypatch.setattr(
         client.session,
         "request",

@@ -18,7 +18,7 @@ from fileroute.transfer import PullEntry, pull
 
 
 def observed(
-    name="term.docx", *, item_id="file-1", scope="", version="1", parent="folder"
+    name="brief.docx", *, item_id="file-1", scope="", version="1", parent="folder"
 ):
     return Resource(
         path=f"data/{name}",
@@ -58,7 +58,7 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
 ):
     original = observed()
     original = original.model_copy(
-        update={"path": "reviewed/term.md", "title": "Reviewed title"}
+        update={"path": "reviewed/brief.md", "title": "Reviewed title"}
     )
     original.sources["working"] = original.sources.pop("source")
     original.sources["working"].meta["custom"] = {"retain": True}
@@ -71,7 +71,7 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
 
     assert list(report.catalog.resources) == ["stable_term"]
     resource = report.catalog.resources["stable_term"]
-    assert resource.path == "reviewed/term.md" and resource.title == "Reviewed title"
+    assert resource.path == "reviewed/brief.md" and resource.title == "Reviewed title"
     assert list(resource.sources) == ["working"]
     assert resource.sources["working"].meta["custom"] == {"retain": True}
     assert report.observations[0].statuses == ["renamed", "moved", "changed"]
@@ -79,7 +79,7 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
 
 
 def test_complete_empty_scan_reports_missing_without_deletion(tmp_path):
-    catalog = Catalog(resources={"term": observed()})
+    catalog = Catalog(resources={"brief": observed()})
     report = reconcile(tmp_path, catalog, [DiscoveryScan(scope="")])
     assert report.complete and report.observations[0].statuses == ["missing_from_scope"]
     assert report.catalog == catalog
@@ -90,7 +90,7 @@ def test_incomplete_scan_never_reports_missing_and_preserves_positive_observatio
 ):
     catalog = Catalog(
         resources={
-            "term": observed(),
+            "brief": observed(),
             "absent": observed("other.docx", item_id="other"),
         }
     )
@@ -102,7 +102,7 @@ def test_incomplete_scan_never_reports_missing_and_preserves_positive_observatio
                 scope="",
                 complete=False,
                 error="incomplete listing",
-                resources={"term": observed(version="2")},
+                resources={"brief": observed(version="2")},
             )
         ],
     )
@@ -112,7 +112,7 @@ def test_incomplete_scan_never_reports_missing_and_preserves_positive_observatio
 
 
 def test_unchanged_metadata_and_same_name_new_identity(tmp_path):
-    catalog = Catalog(resources={"term": observed()})
+    catalog = Catalog(resources={"brief": observed()})
     report = reconcile(
         tmp_path,
         catalog,
@@ -123,14 +123,14 @@ def test_unchanged_metadata_and_same_name_new_identity(tmp_path):
         reconcile(
             tmp_path,
             catalog,
-            [DiscoveryScan(scope="", resources={"term": observed(item_id="new")})],
+            [DiscoveryScan(scope="", resources={"brief": observed(item_id="new")})],
         )
 
 
 def test_drive_optional_observations_are_retained_without_claiming_content_verification():
     api = GDriveApiFile.model_validate({
         "id": "file",
-        "name": "term.docx",
+        "name": "brief.docx",
         "mimeType": "application/octet-stream",
         "parents": ["folder"],
         "version": "12",
@@ -142,7 +142,7 @@ def test_drive_optional_observations_are_retained_without_claiming_content_verif
         api, GoogleDriveClient.__new__(GoogleDriveClient)
     )
     assert item.observed_metadata == {
-        "name": "term.docx",
+        "name": "brief.docx",
         "mimeType": "application/octet-stream",
         "parents": ["folder"],
         "version": "12",
@@ -159,7 +159,7 @@ def test_google_metadata_is_optional_and_retained_without_download():
     item = GDriveItem._from_api_response(
         GDriveApiFile(
             id="file",
-            name="term.docx",
+            name="brief.docx",
             mimeType="application/octet-stream",
             parents=["folder"],
             version="12",
@@ -181,7 +181,7 @@ def test_google_metadata_is_optional_and_retained_without_download():
 def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     tmp_path, monkeypatch
 ):
-    root = Catalog(catalogs={"terms": CatalogLink(descriptor="terms.yaml")})
+    root = Catalog(catalogs={"briefs": CatalogLink(descriptor="briefs.yaml")})
     child = Catalog(
         path="data",
         targets={},
@@ -193,7 +193,7 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
             )
         },
     )
-    root_path, child_path = tmp_path / "catalog.yaml", tmp_path / "terms.yaml"
+    root_path, child_path = tmp_path / "catalog.yaml", tmp_path / "briefs.yaml"
     save(root, root_path)
     save(child, child_path)
     initial = (root_path.read_bytes(), child_path.read_bytes())
@@ -208,13 +208,13 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     monkeypatch.setattr(
         "fileroute.discovery.lookup_item", lambda client, location: object()
     )
-    file = GDriveItem(id="file-1", name="term.docx", parent_id="folder", version="1")
+    file = GDriveItem(id="file-1", name="brief.docx", parent_id="folder", version="1")
     from fileroute.item import FileMatch
 
     monkeypatch.setattr(
         "fileroute.discovery._iter_file_matches",
         lambda root, parser, segments: iter([
-            FileMatch(file, "term.docx", {"name": "term"})
+            FileMatch(file, "brief.docx", {"name": "brief"})
         ]),
     )
     # Root validation only needs provider and directory identity before traversal.
@@ -227,13 +227,13 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     report = discover_report(root_path, root=tmp_path)
 
     assert report.complete and list(report.writes) == [child_path]
-    assert isinstance(load(root_path).catalogs["terms"], CatalogLink)
+    assert isinstance(load(root_path).catalogs["briefs"], CatalogLink)
     assert (root_path.read_bytes(), child_path.read_bytes()) == initial
     written = report.writes[child_path]
     assert written.sources["source"].resource_path_template == "{name}.docx"
-    assert next(iter(written.resources.values())).path == "term.docx"
-    assert report.observations[0].local_path == "data/term.docx"
-    assert list(written.resources) == ["term-docx"]
+    assert next(iter(written.resources.values())).path == "brief.docx"
+    assert report.observations[0].local_path == "data/brief.docx"
+    assert list(written.resources) == ["brief-docx"]
     assert report.as_dict()["complete"] is True
     # Applying only the reviewed owner proposal makes the next scan idempotent.
     save(written, child_path)
@@ -269,8 +269,8 @@ def test_disappearing_optional_metadata_reports_unknown(tmp_path):
     fresh.sources["source"].discovery.model_fields_set.discard("version")
     report = reconcile(
         tmp_path,
-        Catalog(resources={"term": current}),
-        [DiscoveryScan(scope="", resources={"term": fresh})],
+        Catalog(resources={"brief": current}),
+        [DiscoveryScan(scope="", resources={"brief": fresh})],
     )
     assert report.observations[0].statuses == ["unknown"]
 
@@ -283,7 +283,7 @@ def test_real_drive_item_version_reaches_retained_pull_receipt(tmp_path, monkeyp
     item = GDriveItem(
         client=client,
         id="file",
-        name="term.docx",
+        name="brief.docx",
         version="42",
         mime_type="application/octet-stream",
     )
@@ -295,7 +295,7 @@ def test_real_drive_item_version_reaches_retained_pull_receipt(tmp_path, monkeyp
 
     monkeypatch.setattr("fileroute.transfer._transfer_clients", clients)
     entry = PullEntry(
-        local=tmp_path / "term.docx",
+        local=tmp_path / "brief.docx",
         remote="https://drive.google.com/file/d/file/view",
         service_type=ServiceType.GOOGLE_DRIVE,
         root=tmp_path,
@@ -320,7 +320,7 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
             driveId="same-drive",
             discovery={"scope": "", "name": filename, "relativePath": filename},
         )
-        return Resource(path="authored/term.md", sources={"source": source})
+        return Resource(path="authored/brief.md", sources={"source": source})
 
     prior = resource("old.docx")
     fresh = resource("renamed.docx")
@@ -330,7 +330,7 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
         [DiscoveryScan(scope="", resources={"candidate": fresh})],
     )
     updated = report.catalog.resources["stable"]
-    assert updated.path == "authored/term.md"
+    assert updated.path == "authored/brief.md"
     assert updated.sources["source"].path == "renamed.docx"
     assert updated.sources["source"].service_id == "same-file"
 
@@ -399,20 +399,20 @@ def test_inventory_rejects_duplicate_acquisition_paths_before_writes(tmp_path):
 def test_remote_captures_survive_local_resolution_after_ancestor_rename(tmp_path):
     from fileroute.descriptor import resolve
 
-    prior = observed("Review/term.docx", parent="folder")
+    prior = observed("Review/brief.docx", parent="folder")
     prior.path_properties = {"stage": "Review"}
-    fresh = observed("Ready/term.docx", parent="folder")
+    fresh = observed("Ready/brief.docx", parent="folder")
     fresh.path_properties = {"stage": "Ready"}
     report = reconcile(
         tmp_path,
-        Catalog(resourcePathTemplate="{stage}/{filename}", resources={"term": prior}),
+        Catalog(resourcePathTemplate="{stage}/{filename}", resources={"brief": prior}),
         [DiscoveryScan(scope="", resources={"new_path": fresh})],
     )
     assert report.observations[0].statuses == ["moved"]
-    term = resolve(report.catalog).resources["term"]
-    assert term.path == prior.path
+    brief = resolve(report.catalog).resources["brief"]
+    assert brief.path == prior.path
     assert (
-        term.path_properties
+        brief.path_properties
         == report.observations[0].path_properties
         == {"stage": "Ready"}
     )
@@ -426,8 +426,8 @@ def test_report_compares_previous_complete_inventory_without_writing(
         "path: local\ntargets: {}\nsources:\n  source:\n    uri: https://drive.google.com/drive/folders/root\n    resourcePathTemplate: '{stage}/{filename}'\n"
     )
     scans = iter([
-        [DiscoveryScan(scope="", resources={"file": observed("Review/term.docx")})],
-        [DiscoveryScan(scope="", resources={"file": observed("Ready/term.docx")})],
+        [DiscoveryScan(scope="", resources={"file": observed("Review/brief.docx")})],
+        [DiscoveryScan(scope="", resources={"file": observed("Ready/brief.docx")})],
         [DiscoveryScan(scope="", complete=False, error="interrupted")],
         [DiscoveryScan(scope="")],
     ])
@@ -461,7 +461,7 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
         rootId="drive-root",
         locateBy="serviceId",
     )
-    authored = Location(serviceType="GoogleDrive", path="Review/term.docx", **scope)
+    authored = Location(serviceType="GoogleDrive", path="Review/brief.docx", **scope)
     uncovered = authored.model_copy(update={"path": "Other/report.docx"})
     skipped = authored.model_copy(update={"path": "Review/skipped.csv"})
     path = tmp_path / "catalog.yaml"
@@ -472,7 +472,7 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
             sources={"source": root_address},
             resources={
                 "authored": Resource(
-                    path="reviewed/term.md", sources={"source": authored}
+                    path="reviewed/brief.md", sources={"source": authored}
                 ),
                 "uncovered": Resource(
                     path="reviewed/report.md", sources={"source": uncovered}
@@ -489,7 +489,7 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     def scan(item_id):
         resource = observed(item_id=item_id)
         resource.sources["source"].root_id = "folder"
-        resource.sources["source"].path = "term.docx"
+        resource.sources["source"].path = "brief.docx"
         return [
             DiscoveryScan(
                 scope="", resources={"candidate": resource}, root=scanned_root
@@ -507,12 +507,12 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     assert rows["authored"].statuses == ["changed"]
     assert rows["authored"].service_id == "replacement"
     source = second.catalog.resources["authored"].sources["source"]
-    assert source.source_locator() == ("path", "Review/term.docx")
+    assert source.source_locator() == ("path", "Review/brief.docx")
     assert source.drive == scope.get("drive") and source.drive_id == scope.get(
         "driveId"
     )
     assert source.root_id is None
-    assert second.catalog.resources["authored"].path == "reviewed/term.md"
+    assert second.catalog.resources["authored"].path == "reviewed/brief.md"
     assert path.read_bytes() == before
 
 
@@ -627,7 +627,7 @@ sources:
     resourcePathTemplate: '{stage}/{filename}'
 """)
     scans = iter([
-        [DiscoveryScan(scope="", resources={"file": observed("Review/term.docx")})],
+        [DiscoveryScan(scope="", resources={"file": observed("Review/brief.docx")})],
         [DiscoveryScan(scope="")],
     ])
     monkeypatch.setattr("fileroute.discovery._scan_sources", lambda *args: next(scans))

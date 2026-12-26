@@ -519,6 +519,12 @@ def resolve(
                 for key, location in (row.model.targets or {}).items():
                     authored = _authored_target(location)
                     address = target_address(authored)
+                    if authored.entity_type == "Form":
+                        if online:
+                            raise ValueError(
+                                "Use offline resolution and explicit form creation clients"
+                            )
+                        continue
                     if online:
                         row.model.targets[key] = resolve_online(
                             location, client_for(address.service_type, location)

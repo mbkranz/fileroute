@@ -871,6 +871,10 @@ def plan_push(
     def add(
         local: Path, relative: Path | None, resource: str | None, route: Counterpart
     ) -> None:
+        if route.location.entity_type == "Form":
+            raise ValueError(
+                "Use plan_forms for form targets, which cannot receive file uploads"
+            )
         target = route.address
         assert target is not None
         service = target.service_type

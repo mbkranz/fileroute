@@ -294,6 +294,13 @@ def _authored_target(target: Location) -> Location:
 
 def target_address(target: Location) -> Location:
     """Resolve only the authored binding into a private provider execution address."""
+    if target.entity_type == "Form" and target.service_type == ServiceType.SHAREPOINT:
+        from fileroute.clients.sharepoint import SharepointClient
+
+        if not target.uri or target.source_locator()[0] != "uri":
+            raise ValueError("A SharePoint form needs a canonical list URI")
+        SharepointClient.parse_list_url(target.uri)
+        return target.model_copy(deep=True)
     if (
         target.path
         and re.match(_URI_PATTERN, target.path)

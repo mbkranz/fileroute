@@ -58,7 +58,7 @@ could be a separate project choice.
 
 ## Suggested pilot
 
-The PPSC Word evidence workflow is a candidate once the source locator rollout is
+A Word evidence workflow is a candidate once the source locator rollout is
 complete. Pilot one resource: pull and snapshot it, change or replace the remote
 file, then verify that the receipt and committed pointer history can recover the
 original bytes. Also verify that a successful push records the published DOCX,

@@ -268,13 +268,13 @@ def test_offline_provider_paths_and_url_ids():
                 "primary": Location(
                     path="Reports/a.docx",
                     serviceType="SharePoint",
-                    site="PPSC",
+                    site="Facilities",
                     drive="Shared Documents",
                 ),
                 "secondary": Location(
                     path="Reports/a.docx",
                     serviceType="GoogleDrive",
-                    drive="PPSC Shared Drive",
+                    drive="Facilities Shared Drive",
                 ),
                 "archive": Location(
                     path="reports/a.csv", serviceType="S3", bucket="data-bucket"
@@ -288,11 +288,11 @@ def test_offline_provider_paths_and_url_ids():
     )
     sp, google, s3, google_url, s3_url = doc.targets.values()
     assert (sp.site, sp.drive, sp.path) == (
-        "PPSC",
+        "Facilities",
         "Shared Documents",
         "Reports/a.docx",
     )
-    assert (google.drive, google.path) == ("PPSC Shared Drive", "Reports/a.docx")
+    assert (google.drive, google.path) == ("Facilities Shared Drive", "Reports/a.docx")
     assert (s3.bucket, s3.path) == ("data-bucket", "reports/a.csv")
     assert google_url.service_id == "abc_DEF-123"
     assert (s3_url.bucket, s3_url.path) == ("data-bucket", "reports/a.csv")
@@ -305,12 +305,12 @@ def test_provider_neutral_resolved_location_round_trip():
     loc = Location(
         path="Reports/a.docx",
         serviceType="SharePoint",
-        site="PPSC",
+        site="Facilities",
         drive="Docs",
         remotePath="Reports/a.docx",
     )
     resolved = ResolvedLocation.from_location(loc)
-    assert resolved.context == {"site": "PPSC", "drive": "Docs"}
+    assert resolved.context == {"site": "Facilities", "drive": "Docs"}
     assert resolved.remote_path == "Reports/a.docx"
     resolved.apply(loc)
     assert loc.service_type is ServiceType.SHAREPOINT
@@ -320,7 +320,7 @@ def test_provider_neutral_resolved_location_round_trip():
     "location,match",
     [
         (
-            Location(path="Reports/a.docx", serviceType="SharePoint", site="PPSC"),
+            Location(path="Reports/a.docx", serviceType="SharePoint", site="Facilities"),
             "drive",
         ),
         (Location(path="Reports/a.docx", serviceType="GoogleDrive"), "drive"),
@@ -328,7 +328,7 @@ def test_provider_neutral_resolved_location_round_trip():
         (Location(path="s3://bucket/a.csv", bucket="another"), "conflicts"),
         (
             Location(
-                path="https://tenant.sharepoint.com/sites/PPSC/Docs/file", site="Other"
+                path="https://tenant.sharepoint.com/sites/Facilities/Docs/file", site="Other"
             ),
             "conflicts",
         ),
@@ -364,7 +364,7 @@ def test_online_sharepoint_populates_site_drive_item_ids(monkeypatch):
     )
     monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
     location = Location(
-        path="Reports/a.docx", serviceType="SharePoint", site="PPSC", drive="Docs"
+        path="Reports/a.docx", serviceType="SharePoint", site="Facilities", drive="Docs"
     )
     result = resolve(Catalog(targets={"target": location}), online=True).targets[
         "target"
@@ -375,7 +375,7 @@ def test_online_sharepoint_populates_site_drive_item_ids(monkeypatch):
         "item-id",
         "File",
     )
-    assert calls == [("site", "PPSC"), ("drive", "Docs")]
+    assert calls == [("site", "Facilities"), ("drive", "Docs")]
     assert location.service_id is None
 
 
@@ -397,11 +397,11 @@ def test_sharepoint_site_url_uses_default_drive_online(monkeypatch):
     result = resolve(
         Catalog(
             targets={
-                "target": Location(path="https://tenant.sharepoint.com/sites/PPSC")
+                "target": Location(path="https://tenant.sharepoint.com/sites/Facilities")
             }
         )
     ).targets["target"]
-    assert (result.site, result.drive) == ("PPSC", None)
+    assert (result.site, result.drive) == ("Facilities", None)
     online = client.resolve_location(result)
     assert (
         online.context["site_id"],
@@ -511,7 +511,7 @@ def test_online_google_named_drive_and_id_url(monkeypatch):
             Catalog(
                 targets={
                     "target": Location(
-                        path="Reports/a.docx", serviceType="GoogleDrive", drive="PPSC"
+                        path="Reports/a.docx", serviceType="GoogleDrive", drive="Facilities"
                     )
                 }
             )
@@ -527,7 +527,7 @@ def test_online_google_named_drive_and_id_url(monkeypatch):
         )
     ).targets["target"]
     GoogleDriveClient.resolve_location(client, url)
-    assert calls == [("PPSC", "Reports/a.docx", None), (None, None, "abc")]
+    assert calls == [("Facilities", "Reports/a.docx", None), (None, None, "abc")]
 
 
 def test_online_s3_verifies_prefix_and_bucket():
@@ -562,7 +562,7 @@ def test_online_cli_write_preserves_url_and_enriches_ids(tmp_path, monkeypatch):
     from fileroute.clients.sharepoint import SharepointClient
 
     path = tmp_path / "catalog.yaml"
-    url = "https://tenant.sharepoint.com/sites/PPSC/Docs/Reports/a.docx"
+    url = "https://tenant.sharepoint.com/sites/Facilities/Docs/Reports/a.docx"
     path.write_text(f"targets:\n  target:\n    path: {url}\n")
     client = SharepointClient(access_token="fake")
     monkeypatch.setattr(SharepointClient, "build_default", lambda: client)

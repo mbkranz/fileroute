@@ -8,7 +8,7 @@ At the Fileroute revision pinned by this project, `Location.path` is required an
 can hold either a provider URL or a scoped path. `remotePath` adds a second path
 field. Discovery can write a URL into `path` alongside `serviceId`. Give `path`
 one meaning for remote sources so operators can read a source's location and
-paste a provider link without overloading the same field. [Dependency pin](../../pyproject.toml) · [Project catalog](../../projects/allofus-term-registry/catalog.yaml)
+paste a provider link without overloading the same field.
 
 Use `path` for a human-readable path relative to a known bucket, drive, or
 folder. Use `uri` for a supported provider locator, such as an `s3://` URI or a
