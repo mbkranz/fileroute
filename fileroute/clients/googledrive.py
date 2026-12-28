@@ -612,6 +612,69 @@ class GoogleDriveClient(BaseClient):
         )
         return GDriveItem._from_api_response(GDriveApiFile(**response), self)
 
+    def _binary_etag(self, expected: SourceObservation) -> str:
+        item, tag = self.get_file_with_etag(expected.id)
+        if not tag or not re.fullmatch(r'"[!#-~]+"', tag):
+            raise ValueError("Conditional Drive update requires a strong ETag")
+        if not expected.same_revision(
+            _observe_file(self, expected.id, item, expected.root_id)
+        ):
+            raise GoogleDriveError("Drive file changed before update", status_code=412)
+        return tag
+
+    def rename_binary_if_match(
+        self, expected: SourceObservation, name: str
+    ) -> SourceObservation:
+        """Rename one verified binary by ID. Never replay a lost PATCH.
+
+        Require a strong ETag and verify ancestry, name and checksum afterward.
+        Drive allows duplicate names. Callers own naming policy.
+        """
+        if (
+            not name.strip()
+            or name in {".", ".."}
+            or "/" in name
+            or "\\" in name
+            or expected.trashed
+            or not expected.version
+            or not expected.checksum
+            or expected.mime_type.startswith("application/vnd.google-apps.")
+        ):
+            raise ValueError("Expected a versioned binary and a single filename")
+        tag = self._binary_etag(expected)
+        if expected.name == name:
+            return expected
+        try:
+            self._request(
+                "PATCH",
+                f"{DRIVE_URL}/files/{expected.id}",
+                params={"supportsAllDrives": "true", "fields": "id"},
+                headers={"If-Match": tag},
+                json={"name": name},
+                allow_redirects=False,
+            )
+        except GoogleDriveError as exc:
+            if not _ambiguous_write(exc):
+                raise
+        try:
+            actual = observe_drive(self, expected.id, root_id=expected.root_id)
+        except (GoogleDriveError, ValueError) as exc:
+            raise DriveEffectUnconfirmed("Cannot verify Drive rename") from exc
+        path = expected.relative_path
+        if (
+            actual.trashed
+            or not actual.version
+            or actual.name != name
+            or actual.mime_type != expected.mime_type
+            or actual.checksum != expected.checksum
+            or actual.parent_ids != expected.parent_ids
+            or (
+                path and actual.relative_path != path.removesuffix(expected.name) + name
+            )
+        ):
+            raise DriveEffectUnconfirmed("Drive file differs after rename")
+        return actual
+
     def replace_binary_if_match(
         self, expected: SourceObservation, content: bytes
     ) -> SourceObservation:
@@ -635,15 +698,7 @@ class GoogleDriveClient(BaseClient):
         digest = sha256(content).hexdigest()
         key = expected.id
         if digest != expected.checksum:
-            item, tag = self.get_file_with_etag(key)
-            if not tag or not re.fullmatch(r'"[!#-~]+"', tag):
-                raise ValueError("Conditional Drive replacement requires a strong ETag")
-            if not expected.same_revision(
-                _observe_file(self, key, item, expected.root_id)
-            ):
-                raise GoogleDriveError(
-                    "Drive file changed before replacement", status_code=412
-                )
+            tag = self._binary_etag(expected)
             try:
                 self._request(
                     "PATCH",

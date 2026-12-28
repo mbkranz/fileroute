@@ -443,3 +443,44 @@ def test_drive_conditional_replacement(case, monkeypatch):
         with pytest.raises(error):
             client.replace_binary_if_match(before, b"new")
     assert client._request.call_count == int(case not in ("stale", "missing", "same"))
+
+
+@pytest.mark.parametrize("case", ["lost", "stale", "moved", "changed", "conflict"])
+def test_conditional_rename(case):
+    from fileroute.clients.googledrive import DriveEffectUnconfirmed, GoogleDriveClient
+
+    drive = Drive()
+    item = drive.files["doc"]
+    item.mimeType = "application/octet-stream"
+    item.sha256Checksum = "digest"
+    before = observe_drive(drive, "doc", root_id="root")
+    client = GoogleDriveClient(credentials=Mock(valid=True, token="fixture"))
+    client.get_file = drive.get_file
+    client.get_file_with_etag = Mock(return_value=(item, '"tag"'))
+    if case == "stale":
+        item.version = "2"
+
+    def patch(method, url, **kwargs):
+        assert method == "PATCH" and url.endswith("/doc")
+        assert kwargs["headers"] == {"If-Match": '"tag"'}
+        assert kwargs["json"] == {"name": "review.docx"}
+        if case == "conflict":
+            raise GoogleDriveError("changed", status_code=412)
+        item.name = "review.docx"
+        if case == "moved":
+            item.parents = ["root"]
+        if case == "changed":
+            item.sha256Checksum = "other"
+        raise GoogleDriveError("lost")
+
+    client._request = Mock(side_effect=patch)
+    if case == "lost":
+        assert client.rename_binary_if_match(before, "review.docx").name == item.name
+    else:
+        with pytest.raises(
+            GoogleDriveError
+            if case in ("conflict", "stale")
+            else DriveEffectUnconfirmed
+        ):
+            client.rename_binary_if_match(before, "review.docx")
+    assert client._request.call_count == int(case != "stale")
