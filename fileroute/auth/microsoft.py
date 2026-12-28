@@ -1,19 +1,25 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
+from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import msal
 from requests import RequestException
 
-from fileroute.exceptions import GraphAuthError
+import fileroute.auth as auth
 from fileroute.auth.token_store import atomic_private_write, private_file_lock
+from fileroute.exceptions import GraphAuthError
+
 
 DEFAULT_MICROSOFT_GRAPH_SCOPES = ("https://graph.microsoft.com/.default",)
 _LOGIN_REQUIRED_ERRORS = frozenset({
-    "consent_required", "interaction_required", "invalid_grant", "login_required",
+    "consent_required",
+    "interaction_required",
+    "invalid_grant",
+    "login_required",
 })
 
 
@@ -39,7 +45,7 @@ def normalize_microsoft_scopes(
     return normalized or list(default)
 
 
-def _extract_access_token(result: dict[str, object]) -> str:
+def _extract_access_token(result: Mapping[str, object]) -> str:
     token = result.get("access_token")
     if isinstance(token, str) and token:
         return token
@@ -271,17 +277,13 @@ class MicrosoftAuth:
         return auth
 
     @classmethod
-    def from_settings(cls, config: object | None = None) -> "MicrosoftAuth":
+    def from_settings(cls, config: auth.MicrosoftAuthConfig | None = None) -> "MicrosoftAuth":
         """Build from environment variables or a :class:`~fileroute.auth.settings.MicrosoftAuthConfig`.
 
         When *config* is ``None`` the settings are read from the environment
         (and any ``.env`` file in the working directory).
         """
-        from fileroute.auth.settings import MicrosoftAuthConfig
-
-        resolved: MicrosoftAuthConfig = (
-            config if config is not None else MicrosoftAuthConfig()
-        )  # type: ignore[assignment]
+        resolved = config if config is not None else auth.MicrosoftAuthConfig()
         return resolved.to_auth()
 
     # ------------------------------------------------------------------

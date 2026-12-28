@@ -3,16 +3,16 @@
 from pathlib import Path
 
 import pytest
+from expectations import required
 from typer.testing import CliRunner
 
 from fileroute.auth.profiles import ProfileConfig, load_profiles
 from fileroute.cli import app
-from fileroute.clients import get_provider
+from fileroute.clients import client_class_for
 from fileroute.descriptor import load, resolve, save, walk
 from fileroute.diagram import load_graph, render_mermaid, render_svg
 from fileroute.models import Catalog, Resource, ServiceType
 from fileroute.transfer import plan_pull, plan_push
-
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 PROFILE_TEMPLATE = EXAMPLES / "auth" / "profiles.yaml"
@@ -23,10 +23,10 @@ def _forbid_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*args: object, **kwargs: object) -> None:
         pytest.fail("synthetic examples must not read credentials or authenticate")
 
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", fail)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", fail)
     monkeypatch.setattr("fileroute.auth.profiles.load_profiles", fail)
     for provider in ServiceType:
-        monkeypatch.setattr(get_provider(provider), "build_default", fail)
+        monkeypatch.setattr(client_class_for(provider), "_open_default", fail)
 
 
 def test_profile_template_validates_without_resolving_credential_references(
@@ -73,7 +73,7 @@ def test_catalog_example_profile_references_match_template_and_survive_roundtrip
         if not isinstance(row.model, (Catalog, Resource)):
             continue
         for location in [
-            *row.model.sources.values(),
+            *required(row.model.sources).values(),
             *(row.model.targets or {}).values(),
         ]:
             name = location.auth_profile
@@ -105,7 +105,7 @@ def test_catalog_example_offline_plans_and_diagrams_need_no_credentials(
             local.write_text("synthetic example artifact")
     downloads = plan_pull(CATALOG_EXAMPLE, root=tmp_path)
     uploads = plan_push(CATALOG_EXAMPLE, root=tmp_path)
-    assert {entry.location.auth_profile for entry in downloads} == {
+    assert {required(entry.location).auth_profile for entry in downloads} == {
         "work-reader",
         "archive-reader",
     }

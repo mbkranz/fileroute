@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fileroute.clients._publication import BoundUpload
 from fileroute.descriptor import save
 from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.transfer import PullEntry, plan_push, pull, push
@@ -14,28 +15,21 @@ from fileroute.transfer import PullEntry, plan_push, pull, push
 def client(monkeypatch, *, item=None, uploads=None):
     uploads = uploads if uploads is not None else []
     value = SimpleNamespace(
-        get_from_weburl=lambda url: item,
-        get_from_location=lambda location: item,
-        upload_to_location=lambda location, relative, local: uploads.append((
-            location,
-            relative,
+        get_by_url=lambda url: item,
+        get_item=lambda location: item,
+        _upload=lambda target, local: uploads.append((
+            target.address,
+            target.remaining,
             local,
             local.read_bytes(),
         )),
-        upload_to_file=lambda location, local: uploads.append((
-            location,
-            None,
-            local,
-            local.read_bytes(),
-        )),
+        _bind_upload=lambda address, relative, boundaries: BoundUpload(
+            address, relative
+        ),
         close=lambda: None,
     )
     monkeypatch.setattr(
-        "fileroute.transfer.get_provider",
-        lambda service: SimpleNamespace(
-            capabilities=SimpleNamespace(supports_download=True, supports_upload=True),
-            build_default=lambda: value,
-        ),
+        "fileroute.clients.base.BaseClient.open", lambda *a, **kw: value
     )
     return value
 
@@ -96,12 +90,14 @@ def test_explicit_run_directory_retains_plain_download_and_workspace_export_exte
     )
     entry = PullEntry(
         tmp_path / "document.docx",
-        "s3://bucket/document",
-        ServiceType.S3,
+        "https://drive.google.com/file/d/source-id/view",
+        ServiceType.GOOGLE_DRIVE,
         root=tmp_path,
     )
     (receipt,) = pull((entry,), run_dir=tmp_path / "runs")
+    assert receipt.raw_source is not None
     assert receipt.raw_source.name == "Brief.docx"
+    assert receipt.raw_source is not None
     assert receipt.raw_source.read_bytes() == receipt.output.read_bytes()
 
 
@@ -126,12 +122,12 @@ def test_lost_upload_response_records_unknown_and_preserves_completed_publicatio
     calls = []
     value = client(monkeypatch)
 
-    def upload(location, local):
-        calls.append(location.path)
+    def upload(target, local):
+        calls.append(target.address.path)
         if len(calls) == 2:
             raise TimeoutError("response lost")
 
-    value.upload_to_file = upload
+    value._upload = upload
     with pytest.raises(TimeoutError, match="response lost"):
         push(plan_push(descriptor, root=tmp_path), run_dir=tmp_path / "runs")
     reports = sorted(receipts(tmp_path / "runs"), key=lambda row: row["destination"])
@@ -154,12 +150,12 @@ def test_push_uses_the_hashed_snapshot_for_each_upload(
     plan = plan_push(catalog(tmp_path, Catalog(resources=resources)), root=tmp_path)
     uploaded = []
 
-    def upload(location, local):
+    def upload(target, local):
         if not uploaded:
             (tmp_path / "second").write_bytes(b"edited during first upload")
         uploaded.append(local.read_bytes())
 
-    client(monkeypatch).upload_to_file = upload
+    client(monkeypatch)._upload = upload
     result = push(plan, run_dir=tmp_path / "runs" if retain_run else None)
     assert uploaded == list(content.values())
     for receipt, (name, data) in zip(result, content.items(), strict=True):

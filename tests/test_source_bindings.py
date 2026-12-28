@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from expectations import required
 from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
@@ -22,7 +23,7 @@ from fileroute.discovery import (
     reconcile_discovery,
 )
 from fileroute.exceptions import AmbiguousPathError, GoogleDriveError
-from fileroute.models import Catalog, Location, Resource
+from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.transfer import plan_pull, pull
 
 
@@ -96,7 +97,7 @@ def drive(monkeypatch):
     )
     monkeypatch.setattr(client, "download_file", lambda file_id: file_id.encode())
     monkeypatch.setattr(client, "close", lambda: None)
-    monkeypatch.setattr(GoogleDriveClient, "build_default", lambda: client)
+    monkeypatch.setattr(GoogleDriveClient, "open", lambda profile=None, **kw: client)
     return client, files
 
 
@@ -167,7 +168,7 @@ def test_pull_write_preserves_path_and_id_bindings(
     descriptor.write_text(json.dumps(catalog(source(serviceId="file-a", **fields))))
     (receipt,) = pull(plan_pull(descriptor, root=tmp_path), write=True)
     assert receipt.metadata_written, receipt.metadata_error
-    restored = load(descriptor).resources["report"].sources["source"]
+    restored = required(load(descriptor).resources["report"].sources)["source"]
     assert restored.service_id == expected_id
     assert restored.source_locator() == (
         ("path", "Review/current.txt")
@@ -203,14 +204,14 @@ def test_pull_write_preserves_path_and_id_bindings(
 def test_direct_lookup_uses_only_the_chosen_locator(drive, fields, expected_id):
     client, _ = drive
     location = Location.model_validate(fields)
-    assert client.get_from_location(location).id == expected_id
+    assert client.get_item(location).id == expected_id
 
 
 def test_uri_locator_does_not_resolve_a_drive_search(drive):
     client, _ = drive
     location = Location(uri="https://drive.google.com/drive/search?id=file-a")
     with pytest.raises(ValueError, match="file or folder URI"):
-        client.get_from_location(location)
+        client.get_item(location)
 
 
 def test_direct_path_lookup_normalizes_and_prefers_drive_id_scope(drive):
@@ -225,7 +226,7 @@ def test_direct_path_lookup_normalizes_and_prefers_drive_id_scope(drive):
         )
     )
 
-    assert client.get_from_location(by_path).id == "file-b"
+    assert client.get_item(by_path).id == "file-b"
 
 
 @pytest.mark.parametrize(
@@ -246,7 +247,7 @@ def test_selected_lookup_failure_never_falls_back(drive, failure):
 
     error = AmbiguousPathError if failure.startswith("ambiguous") else FileNotFoundError
     with pytest.raises(error):
-        client.get_from_location(location)
+        client.get_item(location)
 
 
 def test_drive_id_reports_moved_path_only_when_lineage_is_accessible(
@@ -297,7 +298,9 @@ def test_drive_id_reports_moved_path_only_when_lineage_is_accessible(
     (receipt,) = pull(plan_pull(path, root=tmp_path))
     assert receipt.source_id == "file-a" and receipt.source_path is None
     assert path.read_bytes() == before
-    refreshed = resolve(load(path), online=True).resources["report"].sources["source"]
+    refreshed = required(resolve(load(path), online=True).resources["report"].sources)[
+        "source"
+    ]
     assert refreshed.path is None and refreshed.service_id == "file-a"
     write = CliRunner().invoke(app, ["resolve", str(path), "--online", "--write"])
     assert write.exit_code == 0, write.output
@@ -317,7 +320,9 @@ def test_pull_dry_run_validates_path_locator_without_authenticating(
 ):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        GoogleDriveClient, "build_default", lambda: pytest.fail("authenticated")
+        GoogleDriveClient,
+        "open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
     path = tmp_path / "catalog.json"
     path.write_text(
@@ -361,7 +366,7 @@ def test_resolve_selected_path_refreshes_id_only_in_linked_owner(
     )
 
     assert result.exit_code == 0, result.output
-    stored = load(owner).resources["targets"].sources["source"]
+    stored = required(load(owner).resources["targets"].sources)["source"]
     metadata = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
     assert metadata == {
         **location,
@@ -378,15 +383,15 @@ def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
     observed = Resource(
         path="local/ready.txt",
         sources={
-            "source": Location(
-                uri="https://drive.google.com/file/d/file-b/view",
-                serviceId="file-b",
-                serviceType="GoogleDrive",
-                rootId="folder",
-                path="Review/current.txt",
-                locateBy="serviceId",
-                discovery={"relativePath": "Review/current.txt", "version": "2"},
-            )
+            "source": Location.model_validate({
+                "uri": "https://drive.google.com/file/d/file-b/view",
+                "serviceId": "file-b",
+                "serviceType": ServiceType.GOOGLE_DRIVE,
+                "rootId": "folder",
+                "path": "Review/current.txt",
+                "locateBy": "serviceId",
+                "discovery": {"relativePath": "Review/current.txt", "version": "2"},
+            })
         },
     )
 
@@ -401,7 +406,8 @@ def test_discovery_matches_scoped_path_not_previous_id(tmp_path):
 
     assert report.complete
     assert list(report.catalog.resources) == ["report"]
-    bound = report.catalog.resources["report"].sources["source"]
+    assert report.catalog.resources is not None
+    bound = required(report.catalog.resources["report"].sources)["source"]
     assert bound.model_dump(mode="json", by_alias=True, exclude_unset=True) == {
         **authored,
         "serviceId": "file-b",
@@ -419,7 +425,9 @@ def test_catalog_schema_accepts_one_locator_selector(selector):
             locateBy=selector,
         )
     )
-    location = Catalog.model_validate(document).resources["report"].sources["source"]
+    location = required(Catalog.model_validate(document).resources["report"].sources)[
+        "source"
+    ]
     assert location.locate_by == selector
     assert location.model_dump(by_alias=True)["locateBy"] == selector
     Draft202012Validator(Catalog.model_json_schema(by_alias=True)).validate(document)
@@ -449,7 +457,9 @@ def test_single_locator_needs_no_selector_and_round_trips(locator):
 
 def test_id_only_source_is_listed_and_diagrammed_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        GoogleDriveClient, "build_default", lambda: pytest.fail("authenticated")
+        GoogleDriveClient,
+        "open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
     descriptor = tmp_path / "catalog.json"
     descriptor.write_text(

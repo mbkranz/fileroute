@@ -11,8 +11,8 @@ import os
 import re
 import shutil
 import subprocess
-import tomllib
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -88,7 +88,8 @@ def check_license() -> None:
                 for name in archive.getnames()
                 if name.count("/") == 1 and name.endswith("/LICENSE")
             ]
-            if len(names) != 1 or archive.extractfile(names[0]).read() != expected:
+            license_file = archive.extractfile(names[0]) if len(names) == 1 else None
+            if license_file is None or license_file.read() != expected:
                 raise RuntimeError(f"Missing or mismatched MIT license in {source}")
 
 

@@ -1,11 +1,14 @@
 """Exact addresses for keyed entities and locations."""
 
 import json
+
 import pytest
+from expectations import expect, required
 from typer.testing import CliRunner
+
 from fileroute.cli import app
-from fileroute.descriptor import find, load, save, walk, resolve_selection
-from fileroute.models import Catalog, Resource, Location
+from fileroute.descriptor import find, load, resolve_selection, save, walk
+from fileroute.models import Catalog, Location, Resource, ServiceType
 
 
 def document():
@@ -36,7 +39,7 @@ def document():
     ],
 )
 def test_exact_selector(address):
-    assert find(document(), address).path == "report.csv"
+    assert expect(find(document(), address), Resource).path == "report.csv"
 
 
 @pytest.mark.parametrize(
@@ -67,7 +70,7 @@ def test_location_traversal_uses_stable_names(tmp_path):
         path="report.csv",
         sources={
             "vendor-drive": Location(
-                path="report.csv", driveId="drive", serviceType="SharePoint"
+                path="report.csv", driveId="drive", serviceType=ServiceType.SHAREPOINT
             ),
             "draft": Location(path="draft.qmd"),
         },
@@ -79,7 +82,10 @@ def test_location_traversal_uses_stable_names(tmp_path):
         "$.resources.report.sources['vendor-drive']",
         "/resources/report/sources/vendor-drive",
     ):
-        assert find(load(path), selector, kind=Location).path == "report.csv"
+        assert (
+            expect(find(load(path), selector, kind=Location), Location).path
+            == "report.csv"
+        )
     result = CliRunner().invoke(
         app, ["list", str(path), "--select", address, "--format", "json"]
     )
@@ -108,7 +114,7 @@ def test_locations_and_cli_edits(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert find(load(path), address).bucket == "new-bucket"
+    assert expect(find(load(path), address), Location).bucket == "new-bucket"
     assert list(walk(load(path)))[1].json_path == "$.catalogs.docs.resources.report"
     result = CliRunner().invoke(
         app, ["list", str(path), "--select", address, "--format", "json"]
@@ -134,7 +140,10 @@ def test_add_under_keyed_parent(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert load(path).catalogs["docs"].resources["guide"].path == "guide.docx"
+    assert (
+        expect(load(path).catalogs["docs"], Catalog).resources["guide"].path
+        == "guide.docx"
+    )
 
 
 def test_selected_resolution_writes_only_origin(tmp_path):
@@ -147,7 +156,9 @@ def test_selected_resolution_writes_only_origin(tmp_path):
     before = root.read_bytes()
     result = resolve_selection(root, "external.report", write=True)
     assert result.entry.origin_descriptor == child
-    assert load(child).resources["report"].targets["target"].bucket == "bucket"
+    assert (
+        required(load(child).resources["report"].targets)["target"].bucket == "bucket"
+    )
     assert root.read_bytes() == before
     edit = CliRunner().invoke(
         app,
@@ -193,10 +204,11 @@ def test_selected_location_does_not_resolve_unrelated_targets(tmp_path, monkeypa
         path,
     )
     monkeypatch.setattr(
-        "fileroute.clients.get_provider",
+        "fileroute.descriptor.client_class_for",
         lambda _: pytest.fail("unrelated provider lookup"),
     )
     result = resolve_selection(path, "$.resources.file.sources.source", online=True)
+    assert isinstance(result.model, Location)
     assert result.model.path == "local.qmd"
     assert result.effective_targets == {}
 
@@ -223,8 +235,8 @@ def test_registered_names_take_precedence_over_rootless_address():
             "foo": Catalog(path="y"),
         }
     )
-    assert find(model, "catalogs.foo").path == "x"
-    assert find(model, "$.catalogs.foo").path == "y"
+    assert expect(find(model, "catalogs.foo"), Resource).path == "x"
+    assert expect(find(model, "$.catalogs.foo"), Catalog).path == "y"
 
 
 def test_selected_online_write_reuses_verified_metadata(tmp_path, monkeypatch):
@@ -243,10 +255,8 @@ def test_selected_online_write_reuses_verified_metadata(tmp_path, monkeypatch):
     )
     calls = []
     monkeypatch.setattr(
-        "fileroute.clients.get_provider",
-        lambda _: SimpleNamespace(
-            build_default=lambda: SimpleNamespace(close=lambda: None)
-        ),
+        "fileroute.clients.base.BaseClient.open",
+        lambda *a, **kw: SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(
         "fileroute.descriptor.resolve_online",

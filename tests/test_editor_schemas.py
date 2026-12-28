@@ -3,21 +3,20 @@
 import json
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
 import pytest
+from jsonschema import Draft202012Validator
 from ruamel.yaml import YAML
 
+from fileroute import schemas
 from fileroute.auth.profiles import (
     AuthProfile,
     ProfileConfig,
     load_profiles,
-    save_profile,
     remove_profile,
+    save_profile,
 )
 from fileroute.descriptor import load, save
-from fileroute.models import Catalog
-from fileroute import schemas
-
+from fileroute.models import Catalog, ServiceType
 
 ROOT = Path(__file__).parents[1]
 YAML_TEMPLATES = [
@@ -72,7 +71,7 @@ def test_saved_yaml_profiles_have_a_pinned_editor_hint_without_changing_data(
         schemas, "__file__", str(tmp_path / "site-packages/fileroute/schemas.py")
     )
     path = tmp_path / "profiles.yaml"
-    profile = AuthProfile(provider="s3", aws_profile="team-dev")
+    profile = AuthProfile(provider=ServiceType.S3, aws_profile="team-dev")
     save_profile("archive-reader", profile, config_path=path)
     assert path.read_text().splitlines()[0] == (
         "# yaml-language-server: $schema=https://github.com/mbkranz/fileroute/"
@@ -86,7 +85,9 @@ def test_source_checkout_profiles_use_the_local_schema_before_release(
 ):
     monkeypatch.setattr(schemas, "version", lambda _package: "1.2.3.dev1")
     path = tmp_path / "profiles.yaml"
-    save_profile("archive-reader", AuthProfile(provider="s3"), config_path=path)
+    save_profile(
+        "archive-reader", AuthProfile(provider=ServiceType.S3), config_path=path
+    )
     assert path.read_text().splitlines()[0] == (
         "# yaml-language-server: $schema="
         + (ROOT / "schemas/fileroute-auth-profiles.schema.json").as_uri()
@@ -108,7 +109,9 @@ def test_unpublished_installs_use_latest_schema_without_inventing_a_release(
 
     monkeypatch.setattr(schemas, "version", read_version)
     path = tmp_path / "profiles.yaml"
-    save_profile("archive-reader", AuthProfile(provider="s3"), config_path=path)
+    save_profile(
+        "archive-reader", AuthProfile(provider=ServiceType.S3), config_path=path
+    )
     assert "/releases/latest/download/" in path.read_text().splitlines()[0]
 
 
@@ -120,7 +123,7 @@ def test_saved_json_profiles_are_json_and_include_editor_association(
         schemas, "__file__", str(tmp_path / "site-packages/fileroute/schemas.py")
     )
     path = tmp_path / "profiles.json"
-    profile = AuthProfile(provider="s3")
+    profile = AuthProfile(provider=ServiceType.S3)
     save_profile("archive-reader", profile, config_path=path)
     value = json.loads(path.read_text())
     assert value["$schema"] == (
@@ -148,7 +151,10 @@ def test_catalog_schema_is_added_only_on_save_and_preserved(
     catalog = load(path)
     assert path.read_bytes() == before
     # Even saving a newly constructed model must retain the destination's hint.
-    save(Catalog(catalogs={"inline": {}}) if existing else catalog, path)
+    save(
+        Catalog.model_validate({"catalogs": {"inline": {}}}) if existing else catalog,
+        path,
+    )
     saved = YAML(typ="safe").load(path.read_text())
     assert saved["$schema"] == (
         uri
@@ -170,7 +176,7 @@ def test_profile_edits_preserve_existing_schema(tmp_path, suffix, uri):
     before = path.read_bytes()
     load_profiles(config_path=path)
     assert path.read_bytes() == before
-    save_profile("reader", AuthProfile(provider="s3"), config_path=path)
+    save_profile("reader", AuthProfile(provider=ServiceType.S3), config_path=path)
     saved = YAML(typ="safe").load(path.read_text())
     assert saved["$schema"] == uri
     schema = json.loads(

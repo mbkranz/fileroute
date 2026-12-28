@@ -2,6 +2,21 @@
 
 Auto-generated from source signatures and docstrings.
 
+## `fileroute.clients`
+
+### Functions
+
+- `def client_class_for(service_type: ServiceType) -> type[Client]`
+  - Select a client class without constructing it or authenticating.
+- `def managed_clients(*, preflight: Iterable[tuple[type[BaseClient], str | None]] = (), validate_profile: ProfileValidator | None = None) -> Generator[ClientResolver, None, None]`
+  - Preflight requested clients, then share one per class and profile until exit.
+
+### Classes
+
+#### `ClientResolver`
+- Return a borrowed client of the requested class for the active context.
+
+
 ## `fileroute.clients.sharepointrest`
 
 ### Functions
@@ -89,6 +104,10 @@ Auto-generated from source signatures and docstrings.
   - `layout: Callable[[str], dict]`
   - `lookup_list: UUID | None`
 - Methods:
+  - `def create_list(self, *, record: Callable[[str], None]) -> str`
+    - Allocate only the blank list under this session's validated site and record its ID.
+  - `def provision(self, *, record: Callable[[str], None]) -> str`
+    - Create and verify one new list. Reconcile an ambiguous edit without replay.
   - `def plan(self, list_id: str | None = None, library: str | None = None) -> ListFormPlan`
   - `def apply(self, plan: ListFormPlan)`
     - Recheck the reviewed state, then update only the planned fields and layout.
@@ -124,8 +143,14 @@ Auto-generated from source signatures and docstrings.
     - Validate and return the authored Drive scope and relative form path.
   - `def check_destination(drive: GoogleDriveClient, target: Location) -> str`
     - Return the verified parent ID using a borrowed Drive client.
-  - `def create(self, client: GoogleDriveClient, schema: FormSchema, target: Location, *, record: Callable[[str], None] | None) -> str`
-    - Create once, checkpoint the ID, place through Drive, then verify the draft.
+  - `def verify(self, client: GoogleDriveClient, schema: FormSchema, target: Location, *, published: bool = False) -> str`
+    - Check placement, routing, verified collection and the expected state.
+  - `def publish(self, client: GoogleDriveClient, schema: FormSchema, target: Location) -> str`
+    - Open a verified bound draft once. Reconcile an uncertain write by reading.
+  - `def responses(self, client: GoogleDriveClient, schema: FormSchema, target: Location, *, response_id: str | None = None) -> list[dict]`
+    - Read one response or all pages from an open form, checking for drift.
+  - `def create(self, client: GoogleDriveClient, schema: FormSchema, target: Location, *, record: Callable[[str], None]) -> str`
+    - Create an unbound draft, checkpoint its ID, place and verify it once.
   - `def plan(self, schema: FormSchema, target: Location) -> dict`
     - Create sections first, then insert the routing question at index zero.
 
@@ -141,14 +166,14 @@ Auto-generated from source signatures and docstrings.
   - `lookup: str`
   - `lookup_list: UUID | None`
 - Methods:
-  - `def create(self, client: SharePointRest, schema: FormSchema, target: Location, *, record: Callable[[str], None], blank_only: bool = False) -> str`
-    - Create the list and default item form using an existing Playwright REST session.
+  - `def create(self, client: SharePointRest, schema: FormSchema, target: Location, *, record: Callable[[str], None]) -> str`
+    - Allocate and configure an unbound list on a borrowed REST session.
+  - `def verify(self, client: SharePointRest, schema: FormSchema, target: Location) -> str`
+    - Check a bound list, lookup, columns and layout without writing.
   - `def setup(self, client: SharePointRest, schema: FormSchema, *, extra: tuple[Column, ...] = (), layout: Callable[[str], dict] | None = None) -> ListForm`
     - Prepare a reviewable diff for existing list fields and the default item layout.
   - `def columns(self, schema: FormSchema) -> tuple[Column, ...]`
     - Map the respondent schema to field definitions shared by creation and repair.
-  - `def layout(self, schema: FormSchema, choice: str) -> dict`
-    - Show branch guidance using the actual internal choice field name.
   - `def plan(self, schema: FormSchema, target: Location) -> dict`
     - Preview creation without opening a browser. The URL names the list.
 
@@ -159,7 +184,7 @@ Auto-generated from source signatures and docstrings.
 
 - `def form_source(catalog: Catalog, selector: str, *, root: Path) -> tuple[FormSchema, dict[str, Location]]`
   - Read the selected respondent schema and its explicit authored destinations.
-- `def plan_forms(catalog: Catalog, selector: str, *, root: Path, providers: dict[ServiceType, FormProvisioner]) -> dict[str, dict]`
+- `def plan_forms(catalog: Catalog, selector: str, *, root: Path, providers: Mapping[ServiceType, FormPlanner]) -> dict[str, dict]`
   - Render all explicit targets without provider I/O.
 
 ### Classes
@@ -167,11 +192,9 @@ Auto-generated from source signatures and docstrings.
 #### `FormCreationUnconfirmed`
 - Reconcile the recorded ID before retrying. Never infer ownership by name.
 
-#### `FormProvisioner`
-- Plan offline and explicitly create with a borrowed provider transport.
+#### `FormPlanner`
+- Render a provider preview without credentials or a transport.
 - Methods:
-  - `def create(self, client: _Transport, schema: FormSchema, target: Location, *, record: Callable[[str], None]) -> str`
-    - Record newly allocated identity before configuration. Verify bound targets read-only.
   - `def plan(self, schema: FormSchema, target: Location) -> dict`
     - Return provider payloads and the bindings needed for readback.
 
@@ -268,7 +291,7 @@ Auto-generated from source signatures and docstrings.
 ### Classes
 
 #### `GraphExcelClient`
-- Borrow the authenticated Graph operation from SharepointClient.excel.
+- Borrow the authenticated Graph operation from SharePointClient.excel.
 - Methods:
   - `def worksheet(self, drive_id: str, item_id: str, worksheet_id: str, *, max_cells: int = DEFAULT_MAX_CELLS) -> 'ExcelWorksheet'`
     - Bind a drive, workbook item and worksheet ID without downloading the file.
@@ -364,9 +387,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation`
+- `def discovered_drive_file(row: DiscoveryObservation) -> googledrive.SourceObservation`
   - Read a positive Drive listing observation without another API call.
-- `def acquire_verified(client: GoogleDriveClient, expected: SourceObservation, destination: Path, *, export_mime: str | None = None) -> VerifiedReceipt`
+- `def acquire_verified(client: googledrive.GoogleDriveClient, expected: googledrive.SourceObservation, destination: Path, *, export_mime: str | None = None) -> VerifiedReceipt`
   - Stage raw media or explicit native export and promote only after a second stable observation.
 - `def plan_incremental_pull(observations: list[DiscoveryObservation], *, verified: tuple[VerifiedContent, ...] = (), export_mime: str | None = None) -> list[PullDecision]`
   - Plan selected observations. Callers supply receipts only after verifying their raw artifact or durable pointer.
@@ -376,7 +399,7 @@ Auto-generated from source signatures and docstrings.
 #### `VerifiedReceipt`
 - A completed Drive acquisition, its exact local output and verification time.
 - Fields:
-  - `source: SourceObservation`
+  - `source: googledrive.SourceObservation`
   - `raw: Path`
   - `sha256: str`
   - `export_mime: str | None`
@@ -482,28 +505,21 @@ Auto-generated from source signatures and docstrings.
 
 ### Classes
 
-#### `ClientCapabilities`
-- Fields:
-  - `supports_download: bool`
-  - `supports_upload: bool`
-
 #### `BaseClient`
-- Abstract base for all drive service clients.
+- Contract for catalog providers. Native conditional writes stay provider-specific.
 - Fields:
-  - `auth_methods: ClassVar[list[str]]`
-  - `capabilities: ClassVar[ClientCapabilities]`
+  - `service_type: ClassVar[ServiceType]`
+  - `export_formats: ClassVar[Mapping[str, str]]`
 - Methods:
   - `def close(self) -> None`
     - Release owned transport resources; providers without any need no action.
-  - `def build_default(cls, *, interactive: bool = True) -> 'BaseClient'`
-  - `def check_auth(cls) -> None`
-  - `def get_from_weburl(self, url: str) -> ServiceItem`
+  - `def open(cls, profile: str | None = None, *, interactive: bool = False, config_path: Path | None = None, validate_profile: ProfileValidator | None = None) -> Self`
+    - Open an owned client. Only an explicit profile may use a config path.
+  - `def get_by_url(self, url: str) -> ServiceItem`
   - `def recognizes_url(cls, url: str) -> bool`
   - `def parse_location(cls, location: 'Location', *, source: bool = False) -> 'ResolvedLocation'`
-  - `def get_from_location(self, location: 'Location') -> ServiceItem`
+  - `def get_item(self, location: 'Location') -> ServiceItem`
   - `def resolve_location(self, location: 'Location') -> 'ResolvedLocation'`
-  - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> ServiceItem`
-    - Create or replace a file relative to a remote directory URL.
 
 
 ## `fileroute.transfer`
@@ -520,7 +536,7 @@ Auto-generated from source signatures and docstrings.
   - Publish path to targets, never sources; validate everything before auth.
 - `def pull(entries: tuple[PullEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, write: bool = False) -> tuple[PullReceipt, ...]`
   - Download planned files after resolving paths and selected credentials.
-- `def push(files: tuple[PushEntry, ...], *, profile: str | None = None, run_dir: Path | None = None) -> tuple[PushReceipt, ...]`
+- `def push(files: tuple[PushEntry, ...], *, profile: str | None = None, run_dir: Path | None = None, get_client: ClientResolver | None = None) -> tuple[PushReceipt, ...]`
   - Publish a plan using location profiles ahead of the run's default.
 
 ### Classes
@@ -564,18 +580,16 @@ Auto-generated from source signatures and docstrings.
   - `metadata_error: str | None`
 
 #### `PushEntry`
+- Immutable upload route and local input path. Replan to change the target.
 - Fields:
   - `local: Path`
-  - `remote: str`
-  - `relative: Path`
-  - `service_type: ServiceType`
-  - `direct_file: bool`
-  - `location: Location | None`
-  - `root: Path | None`
+  - `route: Counterpart`
+  - `relative: Path | None`
   - `resource: str | None`
   - `conversion: DocumentConversion | None`
-  - `route: Counterpart | None`
 - Methods:
+  - `def location(self) -> Location`
+  - `def service_type(self) -> ServiceType`
   - `def destination(self) -> str`
 
 #### `PushReceipt`
@@ -673,6 +687,7 @@ Auto-generated from source signatures and docstrings.
   - Resolve only the authored binding into a private provider execution address.
 - `def resolve_online(location: Location, client: BaseClient) -> Location`
   - Verify a target's metadata without transfer side effects.
+- `def check_source_boundaries(client: BaseClient, item: ServiceItem, boundaries: tuple[Location, ...]) -> None`
 - `def lookup_item(client: BaseClient, location: Location) -> ServiceItem`
   - Read the item using the selected source locator.
 - `def relative_path(path: str) -> str`
@@ -706,6 +721,9 @@ Auto-generated from source signatures and docstrings.
 
 ### Classes
 
+#### `WriteUnconfirmed`
+- A write may have taken effect. Reconcile known identity before any retry.
+
 #### `WorksheetWriteUnconfirmed`
 - A range write may have succeeded. Inspect the target before any retry.
 
@@ -736,7 +754,7 @@ Auto-generated from source signatures and docstrings.
 #### `RemoteApiError`
 - Shared HTTP metadata for provider-specific exceptions.
 
-#### `SharepointWriteUnconfirmed`
+#### `SharePointWriteUnconfirmed`
 - A possibly applied write could not be verified at the exact destination.
 
 
@@ -802,7 +820,7 @@ Auto-generated from source signatures and docstrings.
 
 ### Functions
 
-- `def validate_name(name: str) -> str`
+- `def validate_name(name: object) -> str`
   - Registered names are stable map keys; titles hold display text.
 - `def normalize_entity_type(value: str | None) -> str | None`
   - Normalize OpenMetadata-style drive/storage entity names.
@@ -814,6 +832,7 @@ Auto-generated from source signatures and docstrings.
 #### `Catalog`
 - Keyed resources and catalogs with parent-relative artifact paths.
 - Fields:
+  - `path: str | None`
   - `schema_uri: str | None`
   - `resource_path_template: str | None`
   - `profile: str`
@@ -887,8 +906,18 @@ Auto-generated from source signatures and docstrings.
     - Direct child items for directories; always empty for files.
   - `def parent_id(self) -> str | None`
     - Best-known parent identifier for this item, when available.
-  - `def parent(self) -> 'ServiceItem' | None`
+  - `def parent(self) -> ServiceItem | None`
     - Best-known parent item from the active traversal snapshot.
+  - `def drive_id(self) -> str | None`
+    - Provider namespace, when present.
+  - `def version(self) -> str | None`
+    - Observed change token. Historical version IDs are provider-specific.
+  - `def require_descendant_of(self, root: ServiceItem) -> None`
+    - Prove the live parent chain including the collection itself.
+  - `def check_discovery_root(self) -> None`
+    - Enforce native restrictions before listing a collection.
+  - `def include_child(self, child: ServiceItem) -> bool`
+    - Exclude provider aliases and reject invalid hierarchy edges.
   - `def get_path(self, relative_path: str | Path) -> 'ServiceItem'`
     - Resolve a descendant item by traversing child names in *relative_path*.
   - `def iter_items(self, *, recursive: bool = True) -> Iterator['ServiceItem']`
@@ -907,25 +936,18 @@ Auto-generated from source signatures and docstrings.
 
 ## `fileroute.clients.s3`
 
-### Functions
-
-- `def check_s3_credentials() -> None`
-  - Validate that AWS credentials are available for S3 operations.
-
 ### Classes
 
 #### `S3Client`
 - Methods:
   - `def close(self) -> None`
-  - `def build_default(cls, *, interactive: bool = True) -> 'S3Client'`
-  - `def check_auth(cls) -> None`
-  - `def get_from_weburl(self, url: str) -> 'S3Item'`
+  - `def get_by_url(self, url: str) -> 'S3Item'`
   - `def recognizes_url(cls, url: str) -> bool`
   - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
   - `def get_from_id(self, item_id: str, *, entity_type: str | None = None) -> 'S3Item'`
-  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> 'S3Item'`
-    - Upload bytes to an explicit S3 object key using the configured SDK client.
-  - `def get_from_location(self, location: Location) -> 'S3Item'`
+  - `def download_object(self, bucket: str, key: str, destination: Path) -> None`
+    - Fetch a literal inventory key directly. Adopt bytes only on success.
+  - `def get_item(self, location: Location) -> 'S3Item'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
     - Resolve target metadata using the unchanged target key rules.
   - `def get_from_path(self, *, bucket: str, key: str = '', entity_type: str | None = None) -> 'S3Item'`
@@ -935,6 +957,8 @@ Auto-generated from source signatures and docstrings.
 
 #### `S3Item`
 - Methods:
+  - `def require_descendant_of(self, root: ServiceItem) -> None`
+  - `def include_child(self, child: ServiceItem) -> bool`
   - `def move(self, new_parent_id: str) -> 'S3Item'`
   - `def id(self) -> str`
   - `def name(self) -> str`
@@ -943,9 +967,9 @@ Auto-generated from source signatures and docstrings.
   - `def source_url(self) -> str`
   - `def is_directory(self) -> bool`
   - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
-  - `def children(self) -> list['S3Item']`
+  - `def children(self) -> list['ServiceItem']`
   - `def refresh(self, *, include_children: bool = True) -> 'S3Item'`
-  - `def download(self, target_dir: str | Path) -> None`
+  - `def download(self, target: str | Path) -> None`
 
 
 ## `fileroute.clients.googledrive`
@@ -961,27 +985,17 @@ Auto-generated from source signatures and docstrings.
 
 ### Classes
 
-#### `GoogleBaseClient`
-- Shared Google client base: auth lifecycle and HTTP transport helpers.
-- Fields:
-  - `auth_methods: ClassVar[list[str]]`
-- Methods:
-  - `def close(self) -> None`
-    - Close an internally created session; leave injected sessions open.
-  - `def refresh(self) -> None`
-  - `def build_default(cls, *, interactive: bool = True) -> 'GoogleBaseClient'`
-    - Construct from environment variables / settings.
-  - `def check_auth(cls) -> None`
-    - Validate that Google credentials are available.
-
 #### `GoogleMimeTypes`
 - Google-native MIME types.
 
 #### `GoogleDriveClient`
-- Google Drive client (ID-first) with read/write and full export coverage.
+- ID-first Google Drive operations. Borrowed sessions remain caller-owned.
 - Methods:
   - `def sheets(self) -> GoogleSheetsClient`
     - Bind Sheets ranges without a Drive lookup, borrowing this client's session.
+  - `def close(self) -> None`
+    - Close an internally created session; leave injected sessions open.
+  - `def refresh(self) -> None`
   - `def list_files(self, folder_file_id: str | None = None, queries: list[str] | None = None, params: Dict[str, Any] | None = None, page_size: int = 100) -> list[GDriveApiFile]`
     - List all files the authenticated user has access to.
   - `def list_children(self, parent_id: str, *, drive_id: str | None = None, name: str | None = None) -> list[GDriveApiFile]`
@@ -1009,17 +1023,11 @@ Auto-generated from source signatures and docstrings.
   - `def update_file(self, id: str, params: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None, file_in_bytes_or_path: str | Path | bytes | None = None, mime_type: Optional[str] = None, **kwargs) -> GDriveItem`
     - Replace content by file ID, or patch metadata/move without content.
   - `def create_folder(self, parent_folder_id: str, name: str) -> GDriveItem`
-  - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> GDriveItem`
-    - Create or replace a binary file below an existing Drive folder URL.
-  - `def upload_to_location(self, location: Location, relative_path: Path, local_file_path: str | Path) -> GDriveItem`
-    - Publish beneath a folder ID, URL, or scoped Drive path.
-  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> GDriveItem`
-    - Replace the content of an exact file target by its stable Drive ID.
-  - `def get_from_weburl(self, url: str) -> GDriveItem`
+  - `def get_by_url(self, url: str) -> GDriveItem`
     - Resolve a Google Drive file or folder URL.
   - `def recognizes_url(cls, url: str) -> bool`
   - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
-  - `def get_from_location(self, location: Location) -> GDriveItem`
+  - `def get_item(self, location: Location) -> GDriveItem`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
   - `def get_from_id(self, file_id: str) -> GDriveItem`
     - Resolve a Google Drive item ID.
@@ -1037,6 +1045,9 @@ Auto-generated from source signatures and docstrings.
   - `def mime_type(self) -> str | None`
   - `def children(self) -> list['ServiceItem']`
     - Direct children of this directory; empty list for files.
+  - `def drive_id(self) -> str | None`
+  - `def check_discovery_root(self) -> None`
+  - `def include_child(self, child: ServiceItem) -> bool`
   - `def id(self) -> str`
   - `def name(self) -> str`
   - `def path(self) -> str`
@@ -1096,9 +1107,9 @@ Auto-generated from source signatures and docstrings.
     - Build from Application Default Credentials (``gcloud auth application-default login``).
   - `def from_service_account(cls, credentials_path: str | Path, scopes: Sequence[str] | str | None = None) -> 'GoogleAuth'`
     - Build from a service account JSON key file.
-  - `def from_user_oauth(cls, scopes: Sequence[str] | str, client_secrets_path: str | Path | None = None, token_path: str | Path | None = None, token_store: Any = None, *, interactive: bool = True, use_local_server: bool = True) -> 'GoogleAuth'`
+  - `def from_user_oauth(cls, scopes: Sequence[str] | str | None, client_secrets_path: str | Path | None = None, token_path: str | Path | None = None, token_store: Any = None, *, interactive: bool = True, use_local_server: bool = True) -> 'GoogleAuth'`
     - Load/refresh scoped user credentials, prompting only when permitted.
-  - `def from_settings(cls, config: object | None = None) -> 'GoogleAuth'`
+  - `def from_settings(cls, config: auth.GoogleAuthConfig | None = None) -> 'GoogleAuth'`
     - Build from environment variables or a :class:`~fileroute.auth.settings.GoogleAuthConfig`.
   - `def credentials(self) -> Credentials`
     - The underlying :class:`~google.auth.credentials.Credentials` object.
@@ -1117,7 +1128,7 @@ Auto-generated from source signatures and docstrings.
     - Build renewable app-only auth; MSAL checks its cache on acquisition.
   - `def from_delegated(cls, tenant_id: str, client_id: str, scopes: Sequence[str] | str | None = None, *, cache_path: Path | None = None, interactive: bool = True) -> 'MicrosoftAuth'`
     - Acquire silently from a persistent MSAL cache before optional consent.
-  - `def from_settings(cls, config: object | None = None) -> 'MicrosoftAuth'`
+  - `def from_settings(cls, config: auth.MicrosoftAuthConfig | None = None) -> 'MicrosoftAuth'`
     - Build from environment variables or a :class:`~fileroute.auth.settings.MicrosoftAuthConfig`.
   - `def access_token(self) -> str`
     - The most recently acquired Bearer token, without performing I/O.
@@ -1137,7 +1148,7 @@ Auto-generated from source signatures and docstrings.
 
 - `def atomic_private_write(path: Path, content: str) -> None`
   - Atomically replace a UTF-8 file with owner-only permissions.
-- `def private_file_lock(path: Path, *, timeout: float = 10.0) -> Iterator[None]`
+- `def private_file_lock(path: Path, *, timeout: float = 10.0) -> Generator[None, None, None]`
   - Serialize local updates with an exclusive lock file and bounded waiting.
 
 ### Classes
@@ -1148,7 +1159,7 @@ Auto-generated from source signatures and docstrings.
   - `def locked(self) -> AbstractContextManager[None]`
     - Lock the complete load/refresh/save operation.
   - `def load(self) -> UserCredentials | None`
-  - `def save(self, creds: UserCredentials) -> None`
+  - `def save(self, creds: UserCredentials | ExternalCredentials) -> None`
 
 
 ## `fileroute.auth.settings`
@@ -1207,9 +1218,7 @@ Auto-generated from source signatures and docstrings.
   - Remove the profile and its private token cache; external credentials are untouched.
 - `def logout_profile(name: str, *, config_path: Path | None = None) -> ProfileReceipt`
   - Clear one profile's local token cache while retaining its settings.
-- `def build_profile_client(name: str, service_type: ServiceType, *, config_path: Path | None = None, interactive: bool = False) -> BaseClient`
-  - Build a matching provider client; named profiles never load legacy settings.
-- `def authenticate_profile(name: str, *, config_path: Path | None = None, interactive: bool = False) -> ProfileReceipt`
+- `def authenticate_profile(name: str, *, expected_provider: ServiceType | None = None, config_path: Path | None = None, interactive: bool = False) -> ProfileReceipt`
   - Acquire or refresh credentials, with user consent only when explicitly allowed.
 
 ### Classes
@@ -1259,92 +1268,95 @@ Auto-generated from source signatures and docstrings.
 
 ### Classes
 
-#### `SharepointClient`
-- SharePoint / OneDrive client backed by the Microsoft Graph API.
+#### `FileSnapshot`
+- Current bytes and portable audit metadata for the same observed file.
 - Fields:
-  - `auth_methods: ClassVar[list[str]]`
-  - `capabilities: ClassVar[ClientCapabilities]`
+  - `content: bytes`
+  - `metadata: dict[str, Any]`
+
+#### `SharePointClient`
+- SharePoint / OneDrive client backed by the Microsoft Graph API.
 - Methods:
   - `def excel(self) -> GraphExcelClient`
     - Bind Excel workbooks using this client's delegated Graph session.
   - `def close(self) -> None`
     - Close an internally created session; leave injected sessions open.
-  - `def build_default(cls, *, interactive: bool = True) -> 'SharepointClient'`
-    - Construct from environment variables / settings.
-  - `def check_auth(cls) -> None`
-    - Validate that Microsoft Graph credentials are available.
   - `def get_site_id(self, site_name, *, host_url: str | None = None)`
   - `def list_site_drives(self, site_id: str) -> list[dict[str, Any]]`
   - `def get_drive_id(self, site_id, drive_name: str | None = None)`
     - Retrieves the default document drive associated with a SharePoint site.
   - `def parse_list_url(cls, url: str, *, host_url: str | None = None) -> str`
     - Validate a canonical list URL offline and return its decoded site name.
-  - `def resolve_list(self, url: str) -> SharepointList`
+  - `def resolve_list(self, url: str) -> SharePointList`
     - Resolve a canonical /sites/<site>/Lists/<name> URL on this tenant.
   - `def library_list_id(self, drive_id: str) -> str`
     - Identify the backing list for a document library lookup.
-  - `def lookup_drive_item(self, library: SharepointList, item_id: str) -> dict`
+  - `def lookup_drive_item(self, library: SharePointList, item_id: str) -> dict`
     - Resolve a lookup's list item ID to its drive item and parent reference.
-  - `def list_item_ids(self, source: SharepointList, field: str, value: str) -> list[str]`
+  - `def list_item_ids(self, source: SharePointList, field: str, value: str) -> list[str]`
     - Read all matches for an indexed text field, following Graph pagination.
-  - `def get_list_item(self, source: SharepointList | str, item_id: str, fields: Iterable[str]) -> dict`
+  - `def signed_in_user_id(self) -> str`
+    - Identify the delegated Graph user. Application tokens cannot call /me.
+  - `def create_list_item(self, source: SharePointList, fields: dict) -> None`
+    - Post once. Reconcile by a unique indexed field before any retry.
+  - `def get_list_item(self, source: SharePointList | str, item_id: str, fields: Iterable[str]) -> dict`
     - Read fields and ETag by list/item IDs or by drive/drive-item IDs.
-  - `def update_fields_if_match(self, source: SharepointList | str, item_id: str, fields: dict, etag: str) -> None`
+  - `def update_fields_if_match(self, source: SharePointList | str, item_id: str, fields: dict, etag: str) -> None`
     - Patch once using the observed list item ETag. Read back to verify the result.
   - `def move_if_match(self, drive_id: str, item_id: str, parent_id: str, etag: str) -> None`
     - Request one same-drive move using the observed drive item ETag.
   - `def resolve_column_names(self, drive_id: str, titles: Iterable[str]) -> dict[str, str]`
     - Map exact visible library column titles to Graph field names.
-  - `def column_definitions(self, source: SharepointList | str) -> list[dict]`
+  - `def column_definitions(self, source: SharePointList | str) -> list[dict]`
     - Read all pages, retaining duplicate display titles. Drive IDs select names only.
-  - `def list_columns(self, source: SharepointList | str, titles: Iterable[str]) -> dict[str, dict]`
+  - `def list_columns(self, source: SharePointList | str, titles: Iterable[str]) -> dict[str, dict]`
     - Return columns by display title. Drive IDs select library names only.
   - `def get_item_metadata(self, drive: str, *, item_path: str | None = None, item_id: str | None = None, fields: list[str] | None = None)`
     - get item metadata based on relative file path or item id within the drive
   - `def list_children(self, drive_id: str, item_id: str, *, fields: list[str] | None = None) -> list[dict[str, Any]]`
   - `def scan_descendants(self, *, drive_id: str) -> list[dict[str, Any]]`
   - `def resolve_descendant(self, *, drive_id: str, parent_path: str, name: str) -> dict[str, Any]`
-  - `def get_from_weburl(self, url: str) -> 'SharepointItem'`
+  - `def get_by_url(self, url: str) -> 'SharePointItem'`
   - `def recognizes_url(cls, url: str) -> bool`
   - `def parse_location(cls, location: Location, *, source: bool = False) -> ResolvedLocation`
     - Parse site paths, including Office /:w:/r/ links, without I/O.
-  - `def get_from_id(self, item_id: str, *, drive_id: str, path: str = '') -> 'SharepointItem'`
-  - `def get_from_location(self, location: Location) -> 'SharepointItem'`
+  - `def get_from_id(self, item_id: str, *, drive_id: str, path: str = '') -> 'SharePointItem'`
+  - `def get_item(self, location: Location) -> 'SharePointItem'`
   - `def resolve_location(self, location: Location) -> ResolvedLocation`
-  - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharepointItem'`
+  - `def get_from_path(self, *, site_name: str, item_path: str = '/', library_name: str | None = None) -> 'SharePointItem'`
   - `def download_content(self, drive_id = None, item_id = None, download_url = None)`
     - takes in the components needed to download content --
   - `def latest_version(self, drive_id: str, item_id: str) -> dict`
     - Read the newest version metadata in Graph's newest-first order.
-  - `def download_current_version(self, drive_id: str, item_id: str, *, expected: dict | None = None) -> tuple[dict, bytes]`
-    - Read current bytes, optionally checking the observed file and ETag across the read.
+  - `def read_current(self, location: Location) -> FileSnapshot`
+    - Check identity, parent and ETag across a read without requesting history.
+  - `def download_current_version(self, drive_id: str, item_id: str, *, expected: dict) -> tuple[dict, bytes]`
+    - Return the latest version and bytes only for the previously observed file.
   - `def download_version(self, drive_id: str, item_id: str, version_id: str) -> tuple[dict[str, Any], bytes]`
     - Read an exact version, including a current version absent from the history endpoint.
   - `def get_file_metadata(self, drive_id: str, item_id: str) -> dict`
     - Read a direct file by ID with its parent, ETag and web URL. No byte check.
-  - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharepointItem`
+  - `def file_in_folder(self, drive_id: str, folder_id: str, name: str) -> SharePointItem`
     - Inspect an exact file by parent ID and name without creating or claiming it.
   - `def replace_file_if_match(self, drive_id: str, expected: dict, content: bytes) -> tuple[dict, str]`
     - Replace one observed file via Graph createUploadSession with If-Match.
-  - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharepointItem', bool]`
+  - `def create_file_if_absent(self, drive_id: str, folder_id: str, name: str, content: bytes, *, verify_content: bool = False) -> tuple['SharePointItem', bool]`
     - Return the item at the exact location and whether Graph confirmed creation.
-  - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
+  - `def create_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharePointItem'`
     - Create or replace a file at a drive-relative folder path.
-  - `def update_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharepointItem'`
+  - `def update_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path) -> 'SharePointItem'`
     - Replace the content of an existing file.
-  - `def upload_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path, create_if_missing: bool = True) -> 'SharepointItem'`
+  - `def upload_file(self, *, site_name: str, folder_path: str, local_file_path: str | Path, create_if_missing: bool = True) -> 'SharePointItem'`
     - Update a file, optionally creating it when it does not exist.
-  - `def upload_to_folder(self, folder_url: str, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
-    - Create or replace a file below an existing SharePoint folder URL.
-  - `def upload_to_file(self, location: Location, local_file_path: str | Path) -> 'SharepointItem'`
-    - Replace an exact file by ID within its verified drive.
-  - `def upload_to_location(self, location: Location, relative_path: Path, local_file_path: str | Path) -> 'SharepointItem'`
-    - Upload beneath a verified folder ID or a scoped provider path.
 
-#### `SharepointItem`
+#### `SharePointItem`
 - A SharePoint file or folder item backed by Microsoft Graph.
 - Methods:
-  - `def move(self, new_parent_id: str) -> 'SharepointItem'`
+  - `def drive_id(self) -> str | None`
+  - `def version(self) -> str | None`
+  - `def check_discovery_root(self) -> None`
+  - `def include_child(self, child: ServiceItem) -> bool`
+  - `def move(self, new_parent_id: str) -> 'SharePointItem'`
   - `def id(self) -> str`
   - `def name(self) -> str`
   - `def path(self) -> str`
@@ -1352,14 +1364,14 @@ Auto-generated from source signatures and docstrings.
   - `def source_url(self) -> str`
   - `def source_metadata(self, source: Location | None = None) -> ResolvedLocation`
   - `def is_directory(self) -> bool`
-  - `def children(self) -> list['SharepointItem']`
+  - `def children(self) -> list['ServiceItem']`
     - Direct children of this directory; empty list for files.
-  - `def refresh(self, *, include_children: bool = True) -> 'SharepointItem'`
+  - `def refresh(self, *, include_children: bool = True) -> 'SharePointItem'`
     - Re-fetch the API payload (and optionally children) from Graph.
-  - `def download(self, target_dir: str | Path) -> None`
+  - `def download(self, target: str | Path) -> None`
     - Download this item.
 
-#### `SharepointList`
+#### `SharePointList`
 - Graph list identity. Library item operations can instead use a drive ID.
 - Fields:
   - `site_id: str`

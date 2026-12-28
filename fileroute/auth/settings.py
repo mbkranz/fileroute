@@ -48,7 +48,7 @@ class GoogleAuthConfig(BaseSettings):
         default=None, alias="GOOGLE_OAUTH_CREDENTIALS"
     )
     oauth_token_path: Path = Field(
-        default=".google/token.json", alias="GOOGLE_OAUTH_TOKEN_PATH"
+        default=Path(".google/token.json"), alias="GOOGLE_OAUTH_TOKEN_PATH"
     )
     scopes: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_DRIVE_SCOPES), alias="GOOGLE_SCOPES"
@@ -93,6 +93,7 @@ class GoogleAuthConfig(BaseSettings):
             return GoogleAuth.from_adc(scopes=self.scopes)
 
         elif self.auth_mode == GoogleAuthMode.SERVICE_ACCOUNT:
+            assert self.service_account_credentials is not None
             return GoogleAuth.from_service_account(
                 credentials_path=self.service_account_credentials, scopes=self.scopes
             )
@@ -174,6 +175,7 @@ class MicrosoftAuthConfig(BaseSettings):
 
     def to_auth(self, *, interactive: bool = True) -> MicrosoftAuth:
         """Return a :class:`~fileroute.auth.microsoft.MicrosoftAuth` for this configuration."""
+        assert self.tenant_id and self.client_id
         if self.auth_mode == MicrosoftAuthMode.DELEGATED:
             return MicrosoftAuth.from_delegated(
                 tenant_id=self.tenant_id,
@@ -182,12 +184,11 @@ class MicrosoftAuthConfig(BaseSettings):
                 interactive=interactive,
             )
         elif self.auth_mode == MicrosoftAuthMode.APP_ONLY:
+            assert self.client_secret is not None
             return MicrosoftAuth.from_app_only(
                 tenant_id=self.tenant_id,
                 client_id=self.client_id,
-                client_secret=self.client_secret.get_secret_value()
-                if self.client_secret is not None
-                else None,
+                client_secret=self.client_secret.get_secret_value(),
                 scopes=self.scopes,
             )
         else:

@@ -5,8 +5,9 @@ from collections import deque
 import pytest
 import requests
 
-from fileroute.clients.sharepoint import SharepointClient
-from fileroute.exceptions import GraphApiDriveError, SharepointWriteUnconfirmed
+from fileroute.clients.sharepoint import SharePointClient
+from fileroute.exceptions import GraphApiDriveError, SharePointWriteUnconfirmed
+from fileroute.models import ServiceType
 
 FOLDER = {"id": "folder", "folder": {}, "parentReference": {"driveId": "drive"}}
 FILE = {
@@ -20,12 +21,13 @@ FILE = {
 SIGNED = "https://storage.example/upload?signature=private"
 
 
-class Session:
+class Session(requests.Session):
     def __init__(self, *responses):
+        super().__init__()
         self.script = deque(responses)
         self.calls = []
 
-    def request(self, method, url, **kwargs):
+    def request(self, method, url, *args, **kwargs):
         self.calls.append((method, url, kwargs))
         expected, status, data = self.script.popleft()
         assert method == expected
@@ -45,7 +47,7 @@ class Session:
 
 
 def ensure(session, payload=b"original", **kwargs):
-    return SharepointClient(access_token="test", session=session).create_file_if_absent(
+    return SharePointClient(access_token="test", session=session).create_file_if_absent(
         "drive", "folder", "brief.docx", payload, **kwargs
     )
 
@@ -151,7 +153,7 @@ def test_unconfirmed_effect_is_safe_to_report():
         ("PUT", None, None),
         ("GET", 404, {}),
     )
-    with pytest.raises(SharepointWriteUnconfirmed) as error:
+    with pytest.raises(SharePointWriteUnconfirmed) as error:
         ensure(session)
     assert "signature" not in repr(error.value) and error.value.__context__ is None
 
@@ -177,7 +179,7 @@ def test_selected_version_content_stays_pinned(case):
         ("GET", 200, b"current"),
         ("GET", 200, dict(FILE, eTag="v2") if case == "changed" else FILE),
     )
-    client = SharepointClient(session=session, access_token="test")
+    client = SharePointClient(session=session, access_token="test")
     if case in ("current", "historical"):
         assert client.download_version("drive", "file", "1.2") == (meta, case.encode())
     else:
@@ -192,7 +194,7 @@ def test_selected_version_content_stays_pinned(case):
 @pytest.mark.parametrize("value", ["unknown", "2026-12-01T14:00:00"])
 def test_invalid_version_timestamp_cannot_authorize_a_content_read(value):
     session = Session(("GET", 200, {"id": "1", "lastModifiedDateTime": value}))
-    client = SharepointClient(session=session, access_token="test")
+    client = SharePointClient(session=session, access_token="test")
     with pytest.raises(GraphApiDriveError, match="timestamp"):
         client.download_version("drive", "file", "1")
     assert len(session.calls) == 1
@@ -226,7 +228,7 @@ def test_verify_fragmented_create_with_a_preauthenticated_download():
 
 
 def test_list_lookup_and_conditional_update():
-    from fileroute.clients.sharepoint import SharepointList
+    from fileroute.clients.sharepoint import SharePointList
 
     url = "https://contoso.sharepoint.com/sites/site/Lists/Review%20queue"
     column = {"displayName": "Stage", "name": "Stage_0", "indexed": True}
@@ -254,19 +256,19 @@ def test_list_lookup_and_conditional_update():
         ("GET", 200, {"id": "library"}),
         ("GET", 200, FILE),
     )
-    client = SharepointClient(
+    client = SharePointClient(
         session=session, access_token="test", host_url="contoso.sharepoint.com"
     )
-    assert SharepointClient.parse_list_url(url) == "site"
+    assert SharePointClient.parse_list_url(url) == "site"
     for invalid in (
         url + "?view=1",
         url.replace(".sharepoint.com", ".example.org"),
         url + "%2Fother",
     ):
         with pytest.raises(ValueError):
-            SharepointClient.parse_list_url(invalid)
+            SharePointClient.parse_list_url(invalid)
     source = client.resolve_list(url)
-    assert source == SharepointList("site", "queue")
+    assert source == SharePointList("site", "queue")
     assert client.list_columns(source, ["Stage"]) == {"Stage": column}
     assert client.list_item_ids(source, "Stage_0", "O'Neil") == ["7"]
     assert session.calls[3][2]["params"]["$filter"] == "fields/Stage_0 eq 'O''Neil'"
@@ -275,7 +277,7 @@ def test_list_lookup_and_conditional_update():
     _, address, options = session.calls[6]
     assert address.endswith("/lists/queue/items/7/fields")
     assert options["headers"]["If-Match"] == "a" and not options["allow_redirects"]
-    library = SharepointList(source.site_id, client.library_list_id("drive"))
+    library = SharePointList(source.site_id, client.library_list_id("drive"))
     assert client.lookup_drive_item(library, "3") == FILE
     assert session.calls[-1][1].endswith("/lists/library/items/3/driveItem")
     with pytest.raises(ValueError):
@@ -288,7 +290,7 @@ def test_library_write_and_move_use_distinct_etags_and_never_replay():
         ("PATCH", 412, {}),
         ("PATCH", None, None),
     )
-    client = SharepointClient(session=session, access_token="test")
+    client = SharePointClient(session=session, access_token="test")
     row = client.get_list_item("drive", "file", ["Title"])
     with pytest.raises(GraphApiDriveError) as conflict:
         client.update_fields_if_match(
@@ -315,11 +317,15 @@ def test_current_version_and_exact_file_are_read_without_writing():
         ("GET", 302, SIGNED),
         ("GET", 200, b"current"),
         ("GET", 200, FILE),
+        ("GET", 200, FILE),
     )
-    client = SharepointClient(session=session, access_token="test")
+    client = SharePointClient(session=session, access_token="test")
     assert client.file_in_folder("drive", "folder", "brief.docx").id == "file"
     assert client.get_file_metadata("drive", "file") == FILE
-    assert client.download_current_version("drive", "file") == (meta, b"current")
+    assert client.download_current_version("drive", "file", expected=FILE) == (
+        meta,
+        b"current",
+    )
     assert "Authorization" not in session.calls[4][2]["headers"]
     with pytest.raises(GraphApiDriveError, match="binding"):
         client.file_in_folder("drive", "other", "brief.docx")
@@ -334,7 +340,7 @@ def test_file_by_id_rejects_a_different_item_and_naive_version():
             {"value": [{"id": "1", "lastModifiedDateTime": "2026-01-01T12:00:00"}]},
         ),
     )
-    client = SharepointClient(session=session, access_token="test")
+    client = SharePointClient(session=session, access_token="test")
     with pytest.raises(GraphApiDriveError, match="binding"):
         client.get_file_metadata("drive", "other")
     with pytest.raises(GraphApiDriveError, match="time zone"):
@@ -345,6 +351,7 @@ def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
     import json
 
     from typer.testing import CliRunner
+
     from fileroute.cli import app
 
     site = "https://contoso.sharepoint.com/sites/demo"
@@ -370,11 +377,11 @@ def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
         ("GET", 200, {"value": [lookup]}),
     )
 
-    def build(*, interactive):
+    def build(*, interactive=False):
         assert not interactive
-        return SharepointClient(session=session, access_token="test")
+        return SharePointClient(session=session, access_token="test")
 
-    monkeypatch.setattr(SharepointClient, "build_default", build)
+    monkeypatch.setattr(SharePointClient, "open", build)
     runner = CliRunner()
     assert runner.invoke(app, ["auth", "check", "--url", url]).exit_code == 0
     args = ["sharepoint", "columns"]
@@ -398,3 +405,56 @@ def test_cli_list_and_library_schema_use_metadata_only(monkeypatch):
     assert all(
         "/content" not in path and "/items" not in path for _, path, _ in session.calls
     )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"eTag": "v2"},
+        {"id": "other"},
+        {"parentReference": {"driveId": "drive", "id": "moved"}},
+    ],
+)
+def test_current_snapshot_is_bounded_and_stable(change):
+    from fileroute.models import Location
+
+    info = {
+        **FILE,
+        "@microsoft.graph.downloadUrl": SIGNED,
+        "size": 4,
+        "createdBy": {"user": {"id": "one", "url": SIGNED}},
+    }
+    session = Session(
+        ("GET", 200, info), ("GET", 200, b"data"), ("GET", 200, {**FILE, **change})
+    )
+    client = SharePointClient(session=session, access_token="test")
+    source = Location(
+        serviceType=ServiceType.SHAREPOINT, driveId="drive", path="brief.docx"
+    )
+    if change:
+        with pytest.raises(GraphApiDriveError):
+            client.read_current(source)
+    else:
+        result = client.read_current(source)
+        assert result.content == b"data" and result.metadata["createdBy"] == {
+            "user": {"id": "one"}
+        }
+        assert result.metadata["size"] == 4 and SIGNED not in str(result.metadata)
+    assert len(session.calls) == 3 and all(
+        "/versions" not in url for _, url, _ in session.calls
+    )
+
+
+def test_delegated_list_create_never_replays_an_uncertain_post():
+    from fileroute.clients.sharepoint import SharePointList
+
+    session = Session(("GET", 200, {"id": "user"}), ("POST", None, None))
+    client = SharePointClient(session=session, access_token="test")
+    assert client.signed_in_user_id() == "user"
+    source = SharePointList("site", "list")
+    with pytest.raises(SharePointWriteUnconfirmed):
+        client.create_list_item(source, {"Title": "private"})
+    _, url, options = session.calls[-1]
+    assert url == source.endpoint + "/items" and not options["allow_redirects"]
+    assert options["json"] == {"fields": {"Title": "private"}}

@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
+from fileroute.forms import FormCreationUnconfirmed, _checkpoint
+from .sharepointrest import SharePointRejected
 from .sharepointrest import (
     SharePointConflict,
     SharePointRest,
@@ -266,6 +268,45 @@ class ListForm:
     choice: str
     layout: Callable[[str], dict]
     lookup_list: UUID | None = None
+
+    def create_list(self, *, record: Callable[[str], None]) -> str:
+        """Allocate only the blank list under this session's validated site and record its ID."""
+        target = self.client.target
+        if not callable(record) or not self.lookup_list:
+            raise ValueError(
+                "Expected a pinned lookup library and a durable ID recorder"
+            )
+        if self.client.resolve(target.library_path, 1) != str(self.lookup_list):
+            raise SharePointConflict("Unexpected lookup library")
+        return self.client.create_list(
+            target.list_path, 0, record=lambda key: _checkpoint(record, key)
+        )
+
+    def provision(self, *, record: Callable[[str], None]) -> str:
+        """Create and verify one new list. Reconcile an ambiguous edit without replay."""
+        self.layout(self.choice)
+        key = self.create_list(record=record)
+        lookup = str(self.lookup_list)
+        try:
+            edits = self.plan(key, lookup)
+            if edits.previous:
+                raise SharePointConflict("Unexpected layout on a new list")
+            self._apply_verified(edits)
+        except SharePointRejected:
+            raise
+        except RuntimeError:
+            try:
+                observed = self.plan()
+                if (
+                    observed.list_id != key
+                    or observed.library_id != lookup
+                    or observed.columns
+                    or observed.previous != observed.layout
+                ):
+                    raise ValueError
+            except (RuntimeError, ValueError, KeyError, ET.ParseError):
+                raise FormCreationUnconfirmed(key) from None
+        return key
 
     def plan(
         self, list_id: str | None = None, library: str | None = None

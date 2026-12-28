@@ -1,15 +1,16 @@
 """Real DOCX ↔ review-Markdown behavior, including edits and ambiguous anchors."""
 
-from base64 import b64decode
-from hashlib import sha256
-from io import StringIO
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from base64 import b64decode
+from hashlib import sha256
+from io import StringIO
 from zipfile import ZipFile
 
-from pydantic import ValidationError
 import pytest
+from expectations import required
+from pydantic import ValidationError
 from ruamel.yaml import YAML
 
 from fileroute.conversion import (
@@ -179,9 +180,13 @@ def test_semantic_roundtrip_preserves_comments_styles_and_source(original):
     assert list(commented_text(output).values()) == ["special"]
     files = package(output)
     comment = ET.fromstring(files["word/comments.xml"]).find(W + "comment")
+    assert comment is not None
     assert comment.get(W + "author") == "Reviewer Δ"
+    assert comment is not None
     assert comment.get(W + "initials") == "RV"
+    assert comment is not None
     assert comment.get(W + "date") == "2026-11-16T12:00:00Z"
+    assert comment is not None
     assert "".join(comment.itertext()) == "Clarify scope."
     styles = ET.fromstring(files["word/styles.xml"])
     term = next(
@@ -189,7 +194,7 @@ def test_semantic_roundtrip_preserves_comments_styles_and_source(original):
         for style in styles.findall(W + "style")
         if style.get(W + "styleId") == "PolicyTerm"
     )
-    assert term.find(W + "rPr/" + W + "color").get(W + "val") == "445566"
+    assert required(term.find(W + "rPr/" + W + "color")).get(W + "val") == "445566"
     body_xml = ET.fromstring(files["word/document.xml"])
     assert any(
         node.get(W + "val") == "PolicyBlock" for node in body_xml.iter(W + "pStyle")

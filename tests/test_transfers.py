@@ -2,12 +2,16 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+
 import pytest
 from typer.testing import CliRunner
+
 from fileroute.cli import app
+from fileroute.clients._publication import BoundUpload
 from fileroute.descriptor import load, save, select
-from fileroute.models import Catalog, Resource, Location, ServiceType
-from fileroute.transfer import PushEntry, plan_push, push, plan_pull, pull
+from fileroute.models import Catalog, Location, Resource, ServiceType
+from fileroute.transfer import plan_pull, plan_push, pull, push
 
 REMOTE = "https://tenant.sharepoint.com/sites/dev/Docs"
 
@@ -26,7 +30,10 @@ def test_shared_resource_uses_selected_registration(tmp_path):
                 path=name,
                 resources={"data": resource},
                 targets={
-                    "out": Location(uri=f"{REMOTE}/{name}", entity_type="Directory")
+                    "out": Location.model_validate({
+                        "uri": f"{REMOTE}/{name}",
+                        "entity_type": "Directory",
+                    })
                 },
             )
             for name in ("first", "second")
@@ -76,7 +83,10 @@ def test_targets_inherit_override_and_opt_out(tmp_path):
     assert plan_push(load(path), root=tmp_path) == plan
     with pytest.raises(ValueError, match="resolve_references"):
         plan_push(
-            Catalog(catalogs={"linked": {"descriptor": "other.yaml"}}), root=tmp_path
+            Catalog.model_validate({
+                "catalogs": {"linked": {"descriptor": "other.yaml"}}
+            }),
+            root=tmp_path,
         )
     assert [entry.destination for entry in plan] == [
         REMOTE + "/one.docx",
@@ -132,6 +142,7 @@ def test_pull_uses_the_location_address_and_requires_one_source(tmp_path):
     (entry,) = plan_pull(path, root=tmp_path, selector="report")
     assert entry.remote == "s3://bucket/report"
     assert entry.service_type == "S3"
+    assert resource.sources is not None
     resource.sources["draft"] = Location(path="draft.qmd")
     path = descriptor(tmp_path, resources={"report": resource})
     with pytest.raises(ValueError, match="requires exactly one source"):
@@ -202,8 +213,8 @@ def test_push_preflight_rejects_bad_plan(tmp_path, kind, monkeypatch):
             stream.truncate(250000001)
     path = descriptor(tmp_path, resources=resources)
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default",
-        lambda: pytest.fail("authenticated"),
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
     with pytest.raises(ValueError):
         plan_push(path, root=tmp_path)
@@ -225,8 +236,8 @@ def test_push_dry_run_and_reference_targets(tmp_path, monkeypatch):
     path.write_text("catalogs:\n  entry0:\n    descriptor: child.yaml\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default",
-        lambda: pytest.fail("authenticated"),
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
     result = CliRunner().invoke(app, ["push", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
@@ -249,10 +260,12 @@ def test_pull_sources_not_targets_and_dispatch(tmp_path, monkeypatch):
         is_directory=False, download=lambda target: calls.append(target)
     )
     client = SimpleNamespace(
-        get_from_location=lambda location: calls.append(location.path) or item,
+        get_item=lambda location: calls.append(location.path) or item,
         close=lambda: None,
     )
-    monkeypatch.setattr("fileroute.clients.s3.S3Client.build_default", lambda: client)
+    monkeypatch.setattr(
+        "fileroute.clients.s3.S3Client.open", lambda profile=None, **kw: client
+    )
     entries = plan_pull(path, root=tmp_path)
     pull(entries)
     assert calls == ["s3://bucket/source.csv", tmp_path / "download/file.csv"]
@@ -286,8 +299,8 @@ def test_pull_dry_run_no_auth(tmp_path, monkeypatch):
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        "fileroute.clients.s3.S3Client.build_default",
-        lambda: pytest.fail("authenticated"),
+        "fileroute.clients.s3.S3Client.open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
     result = CliRunner().invoke(app, ["pull", str(path), "--dry-run"])
     assert result.exit_code == 0, result.output
@@ -322,9 +335,9 @@ def test_selected_pull_skips_invalid_sibling_and_dispatches_only_selection(
         is_directory=False, download=lambda target: calls.append(target)
     )
     monkeypatch.setattr(
-        "fileroute.clients.s3.S3Client.build_default",
-        lambda: SimpleNamespace(
-            get_from_location=lambda location: calls.append(location.path) or item,
+        "fileroute.clients.s3.S3Client.open",
+        lambda profile=None, **kw: SimpleNamespace(
+            get_item=lambda location: calls.append(location.path) or item,
             close=lambda: None,
         ),
     )
@@ -367,13 +380,10 @@ def test_selected_push_inherits_targets_and_skips_unsupported_sibling(
     )
     assert result.exit_code == 0, result.output
     assert "sub/good.csv" in result.output and "bad.csv" not in result.output
-    calls = []
-    monkeypatch.setattr(
-        "fileroute.transfer.push", lambda entries: calls.extend(entries)
-    )
-    result = CliRunner().invoke(app, ["push", str(path), "--select", "batch"])
+    with patch("fileroute.transfer.push", autospec=True, return_value=()) as publish:
+        result = CliRunner().invoke(app, ["push", str(path), "--select", "batch"])
     assert result.exit_code == 0, result.output
-    assert calls == list(selected)
+    publish.assert_called_once_with(selected, profile=None, run_dir=None)
     with pytest.raises(ValueError, match="provider differs"):
         plan_push(path, root=tmp_path, selector="other")
 
@@ -454,9 +464,9 @@ def test_directory_pull_validates_all_remote_paths_before_writes(tmp_path, monke
         path="root", is_directory=True, iter_files=lambda: iter(children)
     )
     monkeypatch.setattr(
-        "fileroute.clients.s3.S3Client.build_default",
-        lambda: SimpleNamespace(
-            get_from_location=lambda location: item, close=lambda: None
+        "fileroute.clients.s3.S3Client.open",
+        lambda profile=None, **kw: SimpleNamespace(
+            get_item=lambda location: item, close=lambda: None
         ),
     )
     with pytest.raises(ValueError, match="outside"):
@@ -483,9 +493,10 @@ def test_directional_planning_ignores_opposite_location_errors(tmp_path):
             "entry0": Resource(
                 path="file",
                 sources={
-                    "source": Location(
-                        uri="s3://bucket/file", service_type="SharePoint"
-                    )
+                    "source": Location.model_validate({
+                        "uri": "s3://bucket/file",
+                        "service_type": ServiceType.SHAREPOINT,
+                    })
                 },
                 targets={"target": Location(path=REMOTE + "/file")},
             )
@@ -522,7 +533,7 @@ def test_pull_uses_selected_s3_id_with_a_stale_uri(tmp_path, monkeypatch):
                     "source": Location(
                         uri="s3://bucket/other.csv",
                         serviceId="bucket:file.csv",
-                        serviceType="S3",
+                        serviceType=ServiceType.S3,
                         locateBy="serviceId",
                     )
                 },
@@ -539,16 +550,14 @@ def test_pull_uses_selected_s3_id_with_a_stale_uri(tmp_path, monkeypatch):
         "get_from_id",
         lambda item_id, *, entity_type: calls.append(item_id) or item,
     )
-    monkeypatch.setattr(
-        client, "get_from_weburl", lambda url: pytest.fail("URL lookup")
-    )
-    monkeypatch.setattr(S3Client, "build_default", lambda: client)
+    monkeypatch.setattr(client, "get_by_url", lambda url: pytest.fail("URL lookup"))
+    monkeypatch.setattr(S3Client, "open", lambda profile=None, **kw: client)
     pull(plan_pull(path, root=tmp_path))
     assert calls == ["bucket:file.csv", tmp_path / "download.csv"]
 
 
 def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
-    from fileroute.clients.sharepoint import SharepointClient
+    from fileroute.clients.sharepoint import SharePointClient
 
     (tmp_path / "file.csv").write_text("data")
     path = descriptor(
@@ -559,7 +568,7 @@ def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
                 targets={
                     "target": Location(
                         uri=REMOTE,
-                        serviceType="SharePoint",
+                        serviceType=ServiceType.SHAREPOINT,
                         site="dev",
                         drive="Docs",
                         siteId="site-id",
@@ -572,9 +581,9 @@ def test_push_uses_saved_sharepoint_folder_id(tmp_path, monkeypatch):
             )
         },
     )
-    client = SharepointClient(access_token="fake")
+    client = SharePointClient(access_token="fake")
     calls = []
-    monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
+    monkeypatch.setattr(SharePointClient, "open", lambda profile=None, **kw: client)
     monkeypatch.setattr(client, "get_site_id", lambda *args: pytest.fail("site lookup"))
     monkeypatch.setattr(
         client, "get_drive_id", lambda *args, **kw: pytest.fail("drive lookup")
@@ -615,14 +624,14 @@ def test_plan_nested_and_dry_run_does_not_authenticate(tmp_path, monkeypatch):
     files = plan_push(
         descriptor, root=tmp_path, recursive=True, selector="documentation"
     )
-    assert [f.relative.as_posix() for f in files] == [
-        "index.docx",
-        "surveys/catalog.xlsx",
+    assert [f.relative for f in files] == [
+        Path("index.docx"),
+        Path("surveys/catalog.xlsx"),
     ]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default",
-        lambda: pytest.fail("authenticated on dry run"),
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: pytest.fail("authenticated on dry run"),
     )
     result = CliRunner().invoke(
         app,
@@ -653,18 +662,14 @@ def test_missing_or_symlink_fails_before_transfer(tmp_path):
 
 def test_placeholder_cannot_trigger_authentication(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default",
-        lambda: pytest.fail("authenticated"),
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: pytest.fail("authenticated"),
     )
+    (tmp_path / "a").touch()
+    target = Location(path="https://your-tenant.sharepoint.com/sites/YOUR-SITE/Docs")
+    doc = Catalog(resources={"a": Resource(path="a", targets={"out": target})})
     with pytest.raises(ValueError, match="placeholder"):
-        push((
-            PushEntry(
-                tmp_path / "a",
-                "https://your-tenant.sharepoint.com/sites/YOUR-SITE/Docs",
-                Path("a"),
-                "SharePoint",
-            ),
-        ))
+        plan_push(doc, root=tmp_path)
 
 
 def test_file_resource_uses_root_and_remote_filename(tmp_path, monkeypatch):
@@ -676,21 +681,22 @@ def test_file_resource_uses_root_and_remote_filename(tmp_path, monkeypatch):
     files = plan_push(descriptor, root=tmp_path)
     calls = []
     client = SimpleNamespace(
-        upload_to_folder=lambda folder, name, local: calls.append((
-            folder,
-            name,
+        _upload=lambda target, local: calls.append((
+            target.address.path,
+            target.remaining,
             local.read_bytes(),
         )),
         close=lambda: None,
     )
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default", lambda: client
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: client,
     )
     push(files)
     assert calls == [
         (
-            "https://example.sharepoint.com/sites/dev/Shared%20Documents/Docs",
-            Path("published.docx"),
+            "https://example.sharepoint.com/sites/dev/Shared%20Documents/Docs/published.docx",
+            None,
             b"document",
         )
     ]
@@ -714,36 +720,27 @@ def test_google_drive_folder_and_exact_file_targets(tmp_path, monkeypatch):
     )
     calls = []
     client = SimpleNamespace(
-        get_from_location=lambda location: SimpleNamespace(
-            id="folder-id",
-            service_type=ServiceType.GOOGLE_DRIVE,
-            is_directory=True,
-            get_path=lambda name: (_ for _ in ()).throw(FileNotFoundError(name)),
-        ),
+        _bind_upload=lambda loc, rel, boundaries: BoundUpload(loc, rel),
         close=lambda: None,
-        upload_to_location=lambda location, name, local: calls.append((
-            "folder",
-            (location, name, local.read_bytes()),
-        )),
-        upload_to_file=lambda location, local: calls.append((
-            "file",
-            (location, local.read_bytes()),
+        _upload=lambda target, local: calls.append((
+            target.address.service_id,
+            target.remaining,
+            local.read_bytes(),
         )),
     )
     monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient.build_default", lambda: client
+        "fileroute.clients.googledrive.GoogleDriveClient.open",
+        lambda profile=None, **kw: client,
     )
     planned = plan_push(path, root=tmp_path)
-    assert [entry.direct_file for entry in planned] == [False, True]
+    assert [entry.relative for entry in planned] == [Path("report.pdf"), None]
     assert planned[1].location.service_id == "file-id"
     assert planned[0].destination == f"{folder} :: report.pdf"
     push(planned)
-    assert calls[0][0] == "folder"
-    assert calls[0][1][0].service_id == "folder-id"
-    assert calls[0][1][1:] == (Path("report.pdf"), b"pdf")
-    assert calls[1][0] == "file"
-    assert calls[1][1][0].service_id == "file-id"
-    assert calls[1][1][1] == b"pdf"
+    assert calls == [
+        ("folder-id", Path("report.pdf"), b"pdf"),
+        ("file-id", None, b"pdf"),
+    ]
 
 
 def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monkeypatch):
@@ -756,7 +753,7 @@ def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monke
         targets={
             "primary": Location(
                 path="reports",
-                serviceType="GoogleDrive",
+                serviceType=ServiceType.GOOGLE_DRIVE,
                 drive="My Drive",
                 entityType="Directory",
             ),
@@ -765,12 +762,14 @@ def test_google_drive_scoped_directory_and_mixed_targets_dry_run(tmp_path, monke
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient.build_default",
-        lambda: pytest.fail("Google authenticated during planning"),
+        "fileroute.clients.googledrive.GoogleDriveClient.open",
+        lambda profile=None, **kw: pytest.fail("Google authenticated during planning"),
     )
     monkeypatch.setattr(
-        "fileroute.clients.sharepoint.SharepointClient.build_default",
-        lambda: pytest.fail("SharePoint authenticated during planning"),
+        "fileroute.clients.sharepoint.SharePointClient.open",
+        lambda profile=None, **kw: pytest.fail(
+            "SharePoint authenticated during planning"
+        ),
     )
     planned = plan_push(path, root=tmp_path)
     assert len(planned) == 2
@@ -809,7 +808,7 @@ def test_google_drive_exact_file_collision_and_unresolved_path(tmp_path):
                 targets={
                     "target": Location(
                         path="reports/one.csv",
-                        serviceType="GoogleDrive",
+                        serviceType=ServiceType.GOOGLE_DRIVE,
                         drive="My Drive",
                     )
                 },

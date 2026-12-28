@@ -2,14 +2,15 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
 from fileroute.cli import app
-from fileroute.clients.sharepoint import SharepointClient
+from fileroute.clients._publication import BoundUpload
+from fileroute.clients.sharepoint import SharePointClient
 from fileroute.descriptor import load, resolve, resolve_selection, save
 from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.resolution import ResolvedLocation
@@ -40,21 +41,22 @@ def test_pull_uses_two_accounts_and_reuses_each_client(tmp_path, monkeypatch):
     )
     built, closed = [], []
 
-    def build(name, service_type):
+    def build(name, provider, *, interactive, config_path, validate):
+        service_type = provider.service_type
         built.append((name, service_type))
         return SimpleNamespace(
             close=lambda: closed.append(name),
-            get_from_location=lambda location: SimpleNamespace(
+            get_item=lambda location: SimpleNamespace(
                 is_directory=False, download=lambda target: target.write_text(name)
             ),
         )
 
     path = _descriptor(tmp_path, catalog)
     entries = plan_pull(path, root=tmp_path)
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", build)
     monkeypatch.setattr(
-        "fileroute.transfer.get_provider",
-        lambda _: pytest.fail("named profiles must not use legacy credentials"),
+        "fileroute.clients.base.BaseClient._open_default",
+        lambda **_: pytest.fail("named profiles must not use legacy credentials"),
     )
     pull(entries, profile="beta")
     assert built == [("alpha", ServiceType.S3), ("beta", ServiceType.S3)]
@@ -90,23 +92,21 @@ def test_push_inherits_profile_and_keeps_two_account_destinations(
     entries = plan_push(path, root=tmp_path)
     built, uploaded = [], []
 
-    def build(name, service_type):
+    def build(name, provider, *, interactive, config_path, validate):
+        service_type = provider.service_type
         built.append((name, service_type))
         return SimpleNamespace(
-            get_from_location=lambda address: SimpleNamespace(
-                id="same-folder", is_directory=True, service_type=service_type,
-                get_path=lambda part: (_ for _ in ()).throw(FileNotFoundError(part)),
-            ),
+            _bind_upload=lambda loc, rel, boundaries: BoundUpload(loc, rel),
             close=lambda: None,
-            upload_to_location=lambda location, relative, local: uploaded.append((
+            _upload=lambda target, local: uploaded.append((
                 name,
-                location.auth_profile,
-                relative,
+                target.address.auth_profile,
+                target.remaining,
                 local.read_text(),
             )),
         )
 
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", build)
     push(entries, profile="unused")
     assert built == [
         ("alpha", ServiceType.GOOGLE_DRIVE),
@@ -146,7 +146,8 @@ def test_online_resolve_scopes_cache_by_profile_and_provider(monkeypatch):
     }
     built, looked_up = [], []
 
-    def build(name, service_type):
+    def build(name, provider, *, interactive, config_path, validate):
+        service_type = provider.service_type
         built.append((name, service_type))
 
         def lookup(location):
@@ -157,9 +158,9 @@ def test_online_resolve_scopes_cache_by_profile_and_provider(monkeypatch):
                 )
             )
 
-        return SimpleNamespace(get_from_location=lookup, close=lambda: None)
+        return SimpleNamespace(get_item=lookup, close=lambda: None)
 
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", build)
     result = resolve(Catalog(sources=locations), online=True, profile="beta")
     assert built == [
         ("alpha", ServiceType.S3),
@@ -173,6 +174,7 @@ def test_online_resolve_scopes_cache_by_profile_and_provider(monkeypatch):
         "beta",
         "alpha",
     ]
+    assert result.sources is not None
     assert all(location.entity_type == "File" for location in result.sources.values())
     assert all(location.entity_type is None for location in locations.values())
 
@@ -196,20 +198,22 @@ def test_selected_online_resolve_reuses_profile_for_inherited_targets(
     )
     built = []
 
-    def build(name, service_type):
+    def build(name, provider, *, interactive, config_path, validate):
+        service_type = provider.service_type
         built.append((name, service_type))
         return SimpleNamespace(
             close=lambda: None,
             resolve_location=lambda location: ResolvedLocation(service_type),
-            get_from_location=lambda location: SimpleNamespace(
+            get_item=lambda location: SimpleNamespace(
                 source_metadata=lambda _: ResolvedLocation(service_type)
             ),
         )
 
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", build)
     selection = resolve_selection(path, "file", online=True, profile="alpha")
     assert built == [("alpha", ServiceType.S3)]
     assert selection.effective_targets["target"].auth_profile == "alpha"
+    assert isinstance(selection.model, Resource)
     assert selection.model.targets is None
 
 
@@ -228,35 +232,36 @@ def test_invalid_later_profile_fails_before_any_bytes(tmp_path, monkeypatch, dir
         tmp_path,
         Catalog(
             resources={
-                name: Resource(
-                    path=f"{name}.csv",
-                    **{
-                        field: {
-                            "remote": Location(
-                                authProfile=profile, **{locator: f"{service}/{name}"}
-                            )
-                        }
+                name: Resource.model_validate({
+                    "path": f"{name}.csv",
+                    field: {
+                        "remote": {"authProfile": profile, locator: f"{service}/{name}"}
                     },
-                )
+                })
                 for name, profile in (("one", "alpha"), ("two", "missing"))
             }
         ),
     )
-    entries = (plan_pull if direction == "pull" else plan_push)(path, root=tmp_path)
+
+    def run():
+        if direction == "pull":
+            return pull(plan_pull(path, root=tmp_path))
+        return push(plan_push(path, root=tmp_path))
+
     events, closed = [], []
 
-    def build(name, service_type):
+    def build(name, provider, *, interactive, config_path, validate):
         if name == "missing":
             raise ValueError("Profile 'missing' was not found; run fileroute auth list")
         return SimpleNamespace(
             close=lambda: closed.append(name),
-            get_from_location=lambda location: events.append("lookup"),
-            upload_to_location=lambda *args: events.append("upload"),
+            get_item=lambda location: events.append("lookup"),
+            _upload=lambda *args: events.append("upload"),
         )
 
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", build)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", build)
     with pytest.raises(ValueError, match="missing.*fileroute auth list"):
-        (pull if direction == "pull" else push)(entries)
+        run()
     assert events == []
     assert closed == ["alpha"]
 
@@ -274,23 +279,19 @@ def test_transfer_closes_owned_session_after_operation(
         tmp_path,
         Catalog(
             resources={
-                "file": Resource(
-                    path="file.csv",
-                    **{
-                        field: {
-                            "remote": Location(
-                                authProfile="team",
-                                **{
-                                    locator: "https://team.sharepoint.com/sites/data/Shared%20Documents/file.csv"
-                                },
-                            )
+                "file": Resource.model_validate({
+                    "path": "file.csv",
+                    field: {
+                        "remote": {
+                            "authProfile": "team",
+                            locator: "https://team.sharepoint.com/sites/data/Shared%20Documents/file.csv",
                         }
                     },
-                )
+                })
             }
         ),
     )
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     closed = Mock()
     monkeypatch.setattr(client.session, "close", closed)
 
@@ -301,25 +302,31 @@ def test_transfer_closes_owned_session_after_operation(
 
     monkeypatch.setattr(
         client,
-        "get_from_location",
+        "get_item",
         lambda _: SimpleNamespace(is_directory=False, download=transfer),
     )
-    monkeypatch.setattr(client, "upload_to_location", transfer)
+    monkeypatch.setattr(client, "_upload", transfer)
     monkeypatch.setattr(
-        "fileroute.auth.profiles.build_profile_client", lambda *_a: client
+        "fileroute.auth.profiles._open_profile",
+        lambda *_a, interactive, config_path, validate: client,
     )
-    entries = (plan_pull if direction == "pull" else plan_push)(path, root=tmp_path)
+
+    def run():
+        if direction == "pull":
+            return pull(plan_pull(path, root=tmp_path))
+        return push(plan_push(path, root=tmp_path))
+
     if fail:
         with pytest.raises(ValueError, match="transfer failed"):
-            (pull if direction == "pull" else push)(entries)
+            run()
     else:
-        (pull if direction == "pull" else push)(entries)
+        run()
     closed.assert_called_once_with()
 
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_online_resolution_closes_owned_session(monkeypatch, fail):
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     closed = Mock()
     monkeypatch.setattr(client.session, "close", closed)
 
@@ -333,9 +340,10 @@ def test_online_resolution_closes_owned_session(monkeypatch, fail):
             )
         )
 
-    monkeypatch.setattr(client, "get_from_location", lookup)
+    monkeypatch.setattr(client, "get_item", lookup)
     monkeypatch.setattr(
-        "fileroute.auth.profiles.build_profile_client", lambda *_a: client
+        "fileroute.auth.profiles._open_profile",
+        lambda *_a, interactive, config_path, validate: client,
     )
     catalog = Catalog(
         sources={
@@ -378,7 +386,7 @@ def test_offline_work_never_reads_profiles(tmp_path, monkeypatch):
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        "fileroute.auth.profiles.build_profile_client",
+        "fileroute.auth.profiles._open_profile",
         lambda *args, **kwargs: pytest.fail("offline profile configuration access"),
     )
     monkeypatch.setattr(
@@ -479,11 +487,12 @@ def test_location_profile_alias_roundtrips_and_catalog_profile_stays_independent
         tmp_path,
         Catalog(
             profile="custom-catalog",
-            sources={"source": Location(uri="s3://bucket/key", auth_profile="alpha")},
+            sources={"source": Location(uri="s3://bucket/key", authProfile="alpha")},
         ),
     )
     catalog = load(path)
     assert catalog.profile == "custom-catalog"
+    assert catalog.sources is not None
     assert catalog.sources["source"].auth_profile == "alpha"
     assert "authProfile: alpha" in path.read_text()
 
@@ -508,11 +517,8 @@ def test_cli_passes_run_profile_to_transfers(tmp_path, monkeypatch, command):
         ),
     )
     monkeypatch.chdir(tmp_path)
-    calls = []
-    monkeypatch.setattr(
-        f"fileroute.transfer.{command}",
-        lambda entries, *, profile: calls.append(profile),
-    )
-    result = CliRunner().invoke(app, [command, str(path), "--profile", "alpha"])
+    with patch(f"fileroute.transfer.{command}", autospec=True, return_value=()) as transfer:
+        result = CliRunner().invoke(app, [command, str(path), "--profile", "alpha"])
     assert result.exit_code == 0, result.output
-    assert calls == ["alpha"]
+    options = {"write": False} if command == "pull" else {}
+    transfer.assert_called_once_with(ANY, profile="alpha", run_dir=None, **options)

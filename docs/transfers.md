@@ -312,7 +312,7 @@ SharePoint do not atomically lock an entire hierarchy against concurrent moves.
 
 ### Verified SharePoint handoffs
 
-Use `SharepointClient.create_file_if_absent` to create a file without
+Use `SharePointClient.create_file_if_absent` to create a file without
 overwriting an existing one. It requires a nonempty byte payload.
 
 ```python
@@ -329,7 +329,7 @@ exact SHA-256 match and stable metadata across the download, even on a retry.
 path has the same ID. An existing item or an item found after a lost response
 returns `False`. Verify ownership before reuse. The client never replays an
 uncertain upload. A binding or content conflict raises HTTP 409. If a write
-cannot be confirmed at the destination, it raises `SharepointWriteUnconfirmed`.
+cannot be confirmed at the destination, it raises `SharePointWriteUnconfirmed`.
 
 `download_version(drive_id, item_id, version_id)` returns the selected metadata
 and original bytes. A history 404 permits a current-file read only when its

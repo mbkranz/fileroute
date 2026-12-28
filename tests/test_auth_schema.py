@@ -9,7 +9,6 @@ from jsonschema import Draft202012Validator
 from fileroute.auth.profiles import AuthProfile, ProfileConfig
 from fileroute.models import Catalog
 
-
 MODES = {
     "adc": {"provider": "GoogleDrive", "mode": "adc"},
     "service_account": {
@@ -41,7 +40,7 @@ MODES = {
 }
 
 
-def _validator() -> Draft202012Validator:
+def _validator():
     schema = ProfileConfig.model_json_schema(by_alias=True, mode="validation")
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema)
@@ -60,7 +59,7 @@ def test_all_six_modes_validate_in_runtime_and_schema(options):
 @pytest.mark.parametrize("mode", ["adc", "app_only", "default"])
 @pytest.mark.parametrize("authored_mode", ["omitted", None])
 def test_default_modes_allow_omission_and_explicit_null(mode, authored_mode):
-    options = {**MODES[mode]}
+    options: dict[str, object] = {**MODES[mode]}
     options.pop("mode")
     if authored_mode is None:
         options["mode"] = None

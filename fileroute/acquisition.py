@@ -9,24 +9,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fileroute.clients.googledrive import (
-    DriveEffectUnconfirmed,
-    FOLDER_MIME,
-    GDriveApiFile,
-    GoogleDriveClient,
-    MoveResult,
-    SourceObservation,
-    checked_move,
-    ensure_reserved_binary,
-    observe_drive,
-)
-from fileroute.descriptor import local_path
-from fileroute.discovery import DiscoveryObservation, _observed_identity
+from fileroute.clients import googledrive
+from fileroute.descriptor import _file_sha256, local_path
+from fileroute.discovery import DiscoveryObservation
 from fileroute.models import ServiceType
-from fileroute.transfer import _file_sha256
+from fileroute.resolution import _observed_identity
 
 
-def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation:
+def discovered_drive_file(row: DiscoveryObservation) -> googledrive.SourceObservation:
     """Read a positive Drive listing observation without another API call."""
     data = row.metadata
     if (
@@ -48,12 +38,12 @@ def discovered_drive_file(row: DiscoveryObservation) -> SourceObservation:
         )
     ):
         raise ValueError("Incomplete Drive discovery metadata")
-    item = GDriveApiFile.model_validate({
+    item = googledrive.GDriveApiFile.model_validate({
         **data,
         "id": row.service_id,
         "webViewLink": data["sourceUrl"],
     })
-    return SourceObservation._from_file(
+    return googledrive.SourceObservation._from_file(
         item, root_id=data["rootId"], relative_path=data["relativePath"], trashed=False
     )
 
@@ -65,7 +55,7 @@ class VerifiedReceipt(BaseModel):
     """A completed Drive acquisition, its exact local output and verification time."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    source: SourceObservation
+    source: googledrive.SourceObservation
     raw: Path
     sha256: str = Field(pattern=_SHA256_PATTERN)
     export_mime: str | None = None
@@ -73,16 +63,16 @@ class VerifiedReceipt(BaseModel):
 
 
 def acquire_verified(
-    client: GoogleDriveClient,
-    expected: SourceObservation,
+    client: googledrive.GoogleDriveClient,
+    expected: googledrive.SourceObservation,
     destination: Path,
     *,
     export_mime: str | None = None,
 ) -> VerifiedReceipt:
     """Stage raw media or explicit native export and promote only after a second stable observation."""
 
-    def inspect() -> SourceObservation:
-        return observe_drive(client, expected.id, root_id=expected.root_id)
+    def inspect() -> googledrive.SourceObservation:
+        return googledrive.observe_drive(client, expected.id, root_id=expected.root_id)
 
     if (
         expected.trashed
@@ -92,7 +82,7 @@ def acquire_verified(
         raise ValueError(
             "Verified acquisition requires a live, versioned source in scope"
         )
-    if expected.mime_type == FOLDER_MIME or expected.mime_type.startswith(
+    if expected.mime_type == googledrive.FOLDER_MIME or expected.mime_type.startswith(
         "application/vnd.google-apps."
     ) != bool(export_mime):
         raise ValueError(
@@ -202,16 +192,10 @@ def plan_incremental_pull(
 
 
 __all__ = [
-    "SourceObservation",
-    "observe_drive",
     "discovered_drive_file",
     "VerifiedReceipt",
     "acquire_verified",
     "VerifiedContent",
     "PullDecision",
     "plan_incremental_pull",
-    "DriveEffectUnconfirmed",
-    "ensure_reserved_binary",
-    "MoveResult",
-    "checked_move",
 ]

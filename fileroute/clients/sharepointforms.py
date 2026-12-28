@@ -5,16 +5,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 from uuid import UUID
-from xml.etree import ElementTree as ET
 
 from fileroute.clients.listform import Column, ListForm
-from fileroute.clients.sharepoint import SharepointClient
-from fileroute.clients.sharepointrest import (
-    SharePointConflict,
-    SharePointRejected,
-    SharePointRest,
-)
-from fileroute.forms import FormCreationUnconfirmed, FormSchema, _checkpoint
+from fileroute.clients.sharepoint import SharePointClient
+from fileroute.clients.sharepointrest import SharePointConflict, SharePointRest
+from fileroute.forms import FormSchema
 from fileroute.models import Location, ServiceType
 
 
@@ -26,6 +21,32 @@ class SharePointForms:
     lookup: str
     lookup_list: UUID | None = None
 
+    def _path(self, target: Location) -> str:
+        if (
+            target.service_type != ServiceType.SHAREPOINT
+            or target.entity_type != "Form"
+            or not target.uri
+            or target.source_locator()[0] != "uri"
+        ):
+            raise ValueError("A SharePoint form requires a list URI")
+        if not self.lookup_list:
+            raise ValueError("Bind a lookup library before provisioning")
+        SharePointClient.parse_list_url(target.uri)
+        list_path = unquote(urlparse(target.uri).path).rstrip("/")
+        return list_path
+
+    def _session(
+        self, client: SharePointRest, schema: FormSchema, target: Location
+    ) -> ListForm:
+        path = self._path(target)
+        if (
+            client.target.origin != "https://" + urlparse(target.uri or "").netloc
+            or client.target.site != path.rsplit("/Lists/", 1)[0]
+            or client.target.list_path != path
+        ):
+            raise ValueError("Expected matching SharePoint site and list")
+        return self.setup(client, schema)
+
     def create(
         self,
         client: SharePointRest,
@@ -33,61 +54,25 @@ class SharePointForms:
         target: Location,
         *,
         record: Callable[[str], None],
-        blank_only: bool = False,
     ) -> str:
-        """Create the list and default item form using an existing Playwright REST session.
+        """Allocate and configure an unbound list on a borrowed REST session."""
+        if target.service_id:
+            raise ValueError("Expected an unbound SharePoint list")
+        return self._session(client, schema, target).provision(record=record)
 
-        The borrowed transport supplies same-origin fetch, request digests,
-        checked versions and list URL resolution. Bound lists are read-only.
-        Use blank_only for separate allocation and reviewed configuration via setup().
-        """
-        self.plan(schema, target)
-        url = urlparse(target.uri)
-        path = unquote(url.path).rstrip("/")
-        if (
-            client.target.origin != "https://" + url.netloc
-            or client.target.site != path.rsplit("/Lists/", 1)[0]
-            or client.target.list_path != path
-            or not callable(record)
-        ):
-            raise ValueError("Expected matching SharePoint site, list and ID recorder")
-        lookup = str(self.lookup_list)
-        if client.resolve(client.target.library_path, 1) != lookup:
-            raise ValueError("Unexpected lookup library")
-
-        key = target.service_id
-        session = self.setup(client, schema)
-        if key:
-            if client.resolve(path, 0) != str(UUID(key)):
-                raise SharePointConflict("Bound list identity changed")
-            existing = session.plan(key, lookup)
-            if existing.columns or existing.previous != existing.layout:
-                raise SharePointConflict("Bound form differs from the plan")
-            return key
-        key = client.create_list(
-            path, 0, record=lambda allocated: _checkpoint(record, allocated)
-        )
-        if blank_only:
-            return key
-        try:
-            edits = session.plan(key, lookup)
-            if edits.previous:
-                raise SharePointConflict("Unexpected layout on a new list")
-            session._apply_verified(edits)
-        except SharePointRejected:
-            raise
-        except RuntimeError:
-            try:
-                observed = session.plan()
-                if (
-                    observed.list_id != key
-                    or observed.library_id != lookup
-                    or observed.columns
-                    or observed.previous != observed.layout
-                ):
-                    raise ValueError
-            except (RuntimeError, ValueError, KeyError, ET.ParseError):
-                raise FormCreationUnconfirmed(key) from None
+    def verify(
+        self, client: SharePointRest, schema: FormSchema, target: Location
+    ) -> str:
+        """Check a bound list, lookup, columns and layout without writing."""
+        if not target.service_id:
+            raise ValueError("Expected a bound SharePoint list")
+        session = self._session(client, schema, target)
+        key = str(UUID(target.service_id))
+        if client.resolve(client.target.list_path, 0) != key:
+            raise SharePointConflict("Bound list identity changed")
+        existing = session.plan(key)
+        if existing.columns or existing.previous != existing.layout:
+            raise SharePointConflict("Bound form differs from the plan")
         return key
 
     def setup(
@@ -100,19 +85,17 @@ class SharePointForms:
     ) -> ListForm:
         """Prepare a reviewable diff for existing list fields and the default item layout."""
         key = schema.discriminator["propertyName"]
-        columns = self.columns(schema) + extra
+        definitions, render = self._project(schema)
+        columns = definitions + extra
         if len({c.name.casefold() for c in columns}) != len(columns):
             raise ValueError("Duplicate SharePoint column")
-        return ListForm(
-            client,
-            columns,
-            key,
-            layout or (lambda choice: self.layout(schema, choice)),
-            self.lookup_list,
-        )
+        return ListForm(client, columns, key, layout or render, self.lookup_list)
 
     def columns(self, schema: FormSchema) -> tuple[Column, ...]:
         """Map the respondent schema to field definitions shared by creation and repair."""
+        return self._project(schema)[0]
+
+    def _project(self, schema: FormSchema):
         branches = schema.branches()
         key = schema.discriminator["propertyName"]
         # Use the most complete variant's order for a single list layout.
@@ -152,17 +135,12 @@ class SharePointForms:
                     builtin_title=name == self.title_field,
                 )
             )
-        return tuple(result)
+        return tuple(result), lambda choice: self._layout(
+            schema.title, branches, fields, required, choice
+        )
 
-    def layout(self, schema: FormSchema, choice: str) -> dict:
-        """Show branch guidance using the actual internal choice field name."""
-        branches = schema.branches()
-        fields = max(
-            branches.values(), key=lambda row: len(row.properties)
-        ).properties.copy()
-        for row in branches.values():
-            fields.update(row.properties)
-        required = set.intersection(*(set(row.required) for row in branches.values()))
+    @staticmethod
+    def _layout(title, branches, fields, required, choice):
         sections = [
             {"displayname": field.title, "fields": [name]}
             for name, field in fields.items()
@@ -185,25 +163,18 @@ class SharePointForms:
                 raise ValueError("Unsupported quote in conditional formatter")
             message = f"if([${choice}] == '{kind}', '{hint}', {message})"
         return {
-            "headerJSONFormatter": {"elmType": "div", "txtContent": schema.title},
+            "headerJSONFormatter": {"elmType": "div", "txtContent": title},
             "bodyJSONFormatter": {"sections": sections},
             "footerJSONFormatter": {"elmType": "div", "txtContent": "=" + message},
         }
 
     def plan(self, schema: FormSchema, target: Location) -> dict:
         """Preview creation without opening a browser. The URL names the list."""
-        if (
-            target.service_type != ServiceType.SHAREPOINT
-            or target.entity_type != "Form"
-            or target.source_locator()[0] != "uri"
-        ):
-            raise ValueError("A SharePoint form requires a list URI")
-        if not self.lookup_list:
-            raise ValueError("Bind a lookup library before provisioning")
-        SharepointClient.parse_list_url(target.uri)
-        list_path = unquote(urlparse(target.uri).path).rstrip("/")
+        list_path = self._path(target)
+        definitions, render = self._project(schema)
         columns = []
-        for c in self.columns(schema):
+        title = None
+        for c in definitions:
             if c.builtin_title:
                 title = {
                     "__metadata": {"type": "SP.FieldText"},
@@ -214,7 +185,7 @@ class SharePointForms:
                 }
             else:
                 columns.append(c.creation_body(str(self.lookup_list)))
-        layout = self.layout(schema, schema.discriminator["propertyName"])
+        layout = render(schema.discriminator["propertyName"])
         return {
             "uri": target.uri,
             "serviceId": target.service_id,

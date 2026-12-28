@@ -1,15 +1,15 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from enum import StrEnum
-import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import (
-    AwareDatetime,
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -288,7 +288,9 @@ class Location(_Metadata):
         if self.service_id is not None and not self.service_id.strip():
             raise ValueError("Source serviceId must not be blank")
         values = {"path": self.path, "uri": self.uri, "serviceId": self.service_id}
-        fields = [key for key in _LOCATOR_FIELDS if values[key] is not None]
+        fields: list[LocatorField] = [
+            key for key in _LOCATOR_FIELDS if values[key] is not None
+        ]
         if self.locate_by is not None:
             field = self.locate_by
         elif len(fields) == 1:
@@ -361,7 +363,7 @@ def _serialize_source(
     return data
 
 
-_LOCATOR_SCHEMA = {
+_LOCATOR_SCHEMA: dict[str, JsonValue] = {
     "oneOf": [
         {
             "properties": {"locateBy": {"type": "null"}},
@@ -442,10 +444,12 @@ _TargetLocation = Annotated[
 
 
 NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_-]*"
-_REGISTERED_KEYS = {"propertyNames": {"pattern": "^" + NAME_PATTERN + r"(?![\s\S])"}}
+_REGISTERED_KEYS: dict[str, JsonValue] = {
+    "propertyNames": {"pattern": "^" + NAME_PATTERN + r"(?![\s\S])"}
+}
 
 
-def validate_name(name: str) -> str:
+def validate_name(name: object) -> str:
     """Registered names are stable map keys; titles hold display text."""
     if not isinstance(name, str) or re.fullmatch(NAME_PATTERN, name) is None:
         raise ValueError(
@@ -463,7 +467,10 @@ def _validate_registered_keys(keys: Iterable[str]) -> None:
         seen.add(folded)
 
 
-class _Artifact(_Metadata):
+_Path = TypeVar("_Path", bound=str | None)
+
+
+class _Artifact(_Metadata, Generic[_Path]):
     title: str | None = Field(
         default=None,
         description="Human-readable display title. Stable selectors use the resource/catalog map key.",
@@ -476,11 +483,7 @@ class _Artifact(_Metadata):
             "Report inputs and publication destinations for the monthly release."
         ],
     )
-    path: str | None = Field(
-        default=None,
-        description="Directory relative to the containing catalog. Omit to inherit its directory. The root catalog is relative to the transfer working root.",
-        examples=["artifacts"],
-    )
+    path: _Path
     sources: dict[str, _SourceLocation] | None = Field(
         default_factory=dict,
         description="Omitted or null inherits sources. An empty mapping opts out. Upstream inputs or provenance keyed by registered names. Pull requires exactly one remote source per selected artifact.",
@@ -569,7 +572,7 @@ class _Artifact(_Metadata):
         return children
 
 
-class Resource(_Artifact):
+class Resource(_Artifact[str]):
     """A materialized artifact and its provenance/publication locations."""
 
     model_config = ConfigDict(title="Catalog resource")
@@ -640,7 +643,7 @@ def _catalog_schema(schema: dict[str, Any]) -> None:
     }
 
 
-class Catalog(_Artifact):
+class Catalog(_Artifact[str | None]):
     """Keyed resources and catalogs with parent-relative artifact paths.
 
     Map keys are registered names. A linked catalog has its own descriptor file.
@@ -650,6 +653,11 @@ class Catalog(_Artifact):
         title="Fileroute catalog", json_schema_extra=_catalog_schema
     )
 
+    path: str | None = Field(
+        default=None,
+        description="Directory relative to the containing catalog. Omit to inherit its directory. The root catalog is relative to the transfer working root.",
+        examples=["artifacts"],
+    )
     schema_uri: str | None = Field(
         default=None,
         alias="$schema",

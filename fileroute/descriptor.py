@@ -6,15 +6,15 @@ performs I/O; online location verification is explicit.
 
 from __future__ import annotations
 
-from contextlib import ExitStack
-
 import json
 import re
 import tempfile
-from io import StringIO
 from collections.abc import Iterator
-from dataclasses import dataclass, field as dataclass_field
-from pathlib import PurePosixPath, Path, PureWindowsPath
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from hashlib import file_digest
+from io import StringIO
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal
 
 from pydantic import ValidationError
@@ -22,27 +22,28 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
+
+from fileroute.clients import client_class_for, managed_clients
 from fileroute.models import (
+    _MIGRATION_HINT,
     Catalog,
     CatalogLink,
     Location,
     Resource,
     ServiceType,
-    _MIGRATION_HINT,
     validate_name,
 )
-from fileroute.clients.base import BaseClient
-from fileroute.schemas import schema_url
 from fileroute.resolution import (
-    lookup_item,
-    target_address,
     _authored_target,
+    lookup_item,
     preview_source,
     refresh_source,
     resolve_online,
     resolve_path_properties,
     source_address,
+    target_address,
 )
+from fileroute.schemas import schema_url
 
 
 def _yaml() -> YAML:
@@ -479,30 +480,12 @@ def resolve(
         raise ValueError("direction must be pull or push")
     result = catalog.model_copy(deep=True)
     resolve_path_properties(result)
-    clients: dict[tuple[ServiceType, str | None], BaseClient] = {}
-
-    with ExitStack() as stack:
-
-        def client_for(service: ServiceType, location: Location) -> BaseClient:
-            selected = location.auth_profile or profile
-            key = (service, selected)
-            if key not in clients:
-                if selected is None:
-                    from fileroute.clients import get_provider
-
-                    clients[key] = get_provider(service).build_default()
-                else:
-                    from fileroute.auth.profiles import build_profile_client
-
-                    clients[key] = build_profile_client(selected, service)
-                stack.callback(clients[key].close)
-            return clients[key]
-
+    with managed_clients() as get_client:
         for row in walk(result, include_self=True):
             if isinstance(row.model, CatalogLink):
                 continue
-            if direction != "push":
-                for key, location in (row.model.sources or {}).items():
+            if direction != "push" and row.model.sources:
+                for key, location in row.model.sources.items():
                     address = source_address(location)
                     if address is None:
                         continue
@@ -511,12 +494,17 @@ def resolve(
                         continue
                     service = address.service_type
                     assert service is not None
-                    item = lookup_item(client_for(service, location), location)
+                    item = lookup_item(
+                        get_client(
+                            client_class_for(service), location.auth_profile or profile
+                        ),
+                        location,
+                    )
                     row.model.sources[key] = refresh_source(
                         location, item.source_metadata(location)
                     )
-            if direction != "pull":
-                for key, location in (row.model.targets or {}).items():
+            if direction != "pull" and row.model.targets:
+                for key, location in row.model.targets.items():
                     authored = _authored_target(location)
                     address = target_address(authored)
                     if authored.entity_type == "Form":
@@ -526,8 +514,13 @@ def resolve(
                             )
                         continue
                     if online:
+                        assert address.service_type is not None
                         row.model.targets[key] = resolve_online(
-                            location, client_for(address.service_type, location)
+                            location,
+                            get_client(
+                                client_class_for(address.service_type),
+                                location.auth_profile or profile,
+                            ),
                         )
                     else:
                         row.model.targets[key] = preview_source(authored, address)
@@ -596,6 +589,7 @@ def counterparts(
                     if direction == "push"
                     else source_address(boundary)
                 )
+                assert address is not None and scope is not None
                 if address.service_type != scope.service_type:
                     raise ValueError(
                         f"{key}: provider differs from enclosing collection"
@@ -631,6 +625,7 @@ def counterparts(
                     f"{owner.name_path or 'root'}: run fileroute discover before pulling a templated source"
                 )
             base = PurePosixPath(owner.effective_path or ".")
+            assert row.effective_path is not None
             child = PurePosixPath(row.effective_path)
             if (
                 ".." in child.parts
@@ -781,17 +776,21 @@ def resolve_selection(
                         "selected": Resource(path=owner.path, sources={key: model})
                     }
                 )
-                resolved = (
+                sources = (
                     resolve(
                         source_catalog, direction="pull", online=online, profile=profile
                     )
                     .resources["selected"]
-                    .sources[key]
+                    .sources
                 )
+                assert sources
+                resolved = sources[key]
             else:
                 resolved = getattr(
                     resolve(
-                        Catalog(**{field: {key: model}}), online=online, profile=profile
+                        Catalog.model_validate({field: {key: model}}),
+                        online=online,
+                        profile=profile,
                     ),
                     field,
                 )[key]
@@ -800,6 +799,7 @@ def resolve_selection(
             return model, {}
         resolved_wrapper = resolve(wrapper, online=online, profile=profile)
         resolved = find(resolved_wrapper, pointer)
+        assert isinstance(resolved, (Resource, Catalog))
         effective = (
             resolved.targets
             if resolved.targets is not None
@@ -826,6 +826,7 @@ def resolve_selection(
                         setattr(row.model, field, getattr(enriched, field))
                 if (
                     isinstance(row.model, Resource)
+                    and isinstance(enriched, Resource)
                     and "path_properties" in enriched.model_fields_set
                 ):
                     row.model.path_properties = enriched.path_properties
@@ -842,6 +843,11 @@ def resolve_selection(
             collection[key] = updated
         save(document, source)
     return replace(selection, model=resolved, effective_targets=dict(effective))
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 __all__ = [

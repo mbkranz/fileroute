@@ -6,15 +6,18 @@ import importlib.util
 import json
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
 import pytest
+from jsonschema import Draft202012Validator
 
 
 @pytest.fixture
 def exporter():
     script = Path(__file__).parents[1] / "scripts/export_schema.py"
     spec = importlib.util.spec_from_file_location("export_schema", script)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
 

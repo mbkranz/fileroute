@@ -8,6 +8,10 @@ class AmbiguousPathError(ValueError):
     """Raised when a path segment matches more than one remote item."""
 
 
+class WriteUnconfirmed(RuntimeError):
+    """A write may have taken effect. Reconcile known identity before any retry."""
+
+
 class RemoteApiError(Exception):
     """Shared HTTP metadata for provider-specific exceptions."""
 
@@ -26,7 +30,7 @@ class RemoteApiError(Exception):
         self.response_headers = response_headers or {}
 
 
-class WorksheetWriteUnconfirmed(RemoteApiError):
+class WorksheetWriteUnconfirmed(RemoteApiError, WriteUnconfirmed):
     """A range write may have succeeded. Inspect the target before any retry."""
 
 
@@ -58,7 +62,7 @@ class GraphApiDriveError(GraphApiError):
     pass
 
 
-class SharepointWriteUnconfirmed(GraphApiDriveError):
+class SharePointWriteUnconfirmed(GraphApiDriveError, WriteUnconfirmed):
     """A possibly applied write could not be verified at the exact destination."""
 
 
@@ -67,6 +71,7 @@ class GraphApiSiteError(GraphApiError):
 
 
 __all__ = [
+    "WriteUnconfirmed",
     "WorksheetWriteUnconfirmed",
     "AmbiguousPathError",
     "GoogleApiError",
@@ -78,5 +83,5 @@ __all__ = [
     "GraphApiSiteError",
     "GraphAuthError",
     "RemoteApiError",
-    "SharepointWriteUnconfirmed",
+    "SharePointWriteUnconfirmed",
 ]

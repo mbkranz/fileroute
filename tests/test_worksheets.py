@@ -8,7 +8,7 @@ import requests
 
 from fileroute.auth.microsoft import MicrosoftAuth
 from fileroute.clients.googledrive import GoogleDriveClient
-from fileroute.clients.sharepoint import SharepointClient
+from fileroute.clients.sharepoint import SharePointClient
 from fileroute.exceptions import (
     GraphAuthError,
     RemoteApiError,
@@ -21,14 +21,14 @@ from fileroute.tabular import Tabular, TabularReader, select, table_from_grid, w
 def provider(request):
     session = Mock(spec=requests.Session)
     session.request.return_value = Mock(status_code=200, ok=True)
-    client: GoogleDriveClient | SharepointClient
+    client: GoogleDriveClient | SharePointClient
     if request.param == "sheets":
         client = GoogleDriveClient(
             credentials=Credentials(token="test"), session=session
         )
         sheet: Tabular = client.sheets.worksheet("book", 0, max_cells=12)
     else:
-        client = SharepointClient(access_token="test", session=session)
+        client = SharePointClient(access_token="test", session=session)
         sheet = client.excel.worksheet("drive", "item", "{sheet}", max_cells=12)
     with client:
         yield request.param, sheet, session.request
@@ -174,14 +174,14 @@ def test_app_only_refused_at_excel_boundary(monkeypatch):
     app.acquire_token_for_client.return_value = {"access_token": "token"}
     monkeypatch.setattr("msal.ConfidentialClientApplication", Mock(return_value=app))
     auth = MicrosoftAuth.from_app_only("tenant", "client", "secret")
-    with SharepointClient(auth=auth) as client:
+    with SharePointClient(auth=auth) as client:
         with pytest.raises(GraphAuthError, match="delegated"):
             client.excel.worksheet("drive", "item", "sheet")
 
 
 def test_excel_formula_and_out_of_bounds_rejected():
     session = Mock()
-    sheet = SharepointClient(access_token="test", session=session).excel.worksheet(
+    sheet = SharePointClient(access_token="test", session=session).excel.worksheet(
         "drive", "item", "sheet"
     )
     with pytest.raises(ValueError):

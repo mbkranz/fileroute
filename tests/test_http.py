@@ -6,14 +6,14 @@ from email.utils import format_datetime
 import pytest
 import requests
 
+from fileroute.auth.microsoft import MicrosoftAuth
 from fileroute.clients._http import (
     is_transient_status,
     retry_after_seconds,
     retry_delay,
 )
 from fileroute.clients.googledrive import GoogleDriveClient
-from fileroute.clients.sharepoint import SharepointClient
-from fileroute.auth.microsoft import MicrosoftAuth
+from fileroute.clients.sharepoint import SharePointClient
 from fileroute.exceptions import (
     GoogleDriveError,
     GraphApiDriveError,
@@ -57,7 +57,8 @@ def test_retry_after_seconds_and_date() -> None:
     date = format_datetime(
         datetime.now(timezone.utc) + timedelta(seconds=20), usegmt=True
     )
-    assert 18 <= retry_after_seconds({"Retry-After": date}) <= 21
+    delay = retry_after_seconds({"Retry-After": date})
+    assert delay is not None and 18 <= delay <= 21
     assert retry_after_seconds({"Retry-After": "not a date"}) is None
     assert 0 <= retry_delay(4, max_delay=2) <= 2
 
@@ -81,7 +82,7 @@ def test_google_403_reason(reason: str, expected: bool) -> None:
 
 def test_site_name_requires_host():
     with pytest.raises(ValueError, match="SHAREPOINT_HOST_URL"):
-        SharepointClient(access_token="token").get_site_id("Example")
+        SharePointClient(access_token="token").get_site_id("Example")
 
 
 def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,7 +92,7 @@ def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> 
         DummyResponse(status_code=429, headers={"Retry-After": "4"}, text="slow"),
         DummyResponse(status_code=200, payload={"id": "site"}),
     ])
-    client = SharepointClient(access_token="token", host_url="example.sharepoint.com")
+    client = SharePointClient(access_token="token", host_url="example.sharepoint.com")
     calls: list[dict] = []
 
     def request(method, url, **kwargs):
@@ -107,7 +108,7 @@ def test_graph_get_retries_with_retry_after(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_graph_site_error_keeps_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = SharepointClient(access_token="token", host_url="example.sharepoint.com")
+    client = SharePointClient(access_token="token", host_url="example.sharepoint.com")
     monkeypatch.setattr(
         client.session,
         "request",
@@ -123,7 +124,7 @@ def test_graph_site_error_keeps_metadata(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_graph_post_is_not_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     calls = 0
 
     def request(*_a, **_kw):
@@ -140,7 +141,7 @@ def test_graph_post_is_not_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_graph_put_reopens_file_on_retry(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     local = tmp_path / "upload.txt"
     local.write_bytes(b"content")
     bodies: list[bytes] = []
@@ -162,7 +163,7 @@ def test_graph_put_reopens_file_on_retry(
 
 
 def test_graph_pagination_uses_same_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     urls: list[str] = []
     pages = iter([
         DummyResponse(
@@ -189,7 +190,7 @@ def test_graph_pagination_uses_same_transport(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_presigned_download_omits_auth(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = SharepointClient(access_token="secret")
+    client = SharePointClient(access_token="secret")
     headers: list[dict] = []
 
     def request(_method, _url, **kwargs):
@@ -208,7 +209,7 @@ def test_graph_reacquires_token_before_each_safe_retry(monkeypatch):
     monkeypatch.setattr("fileroute.clients.sharepoint.time.sleep", lambda _: None)
     responses = iter([DummyResponse(status_code=503), DummyResponse()])
     headers = []
-    with SharepointClient(auth=auth) as client:
+    with SharePointClient(auth=auth) as client:
 
         def request(_method, _url, **kwargs):
             headers.append(kwargs["headers"])
@@ -236,7 +237,7 @@ def test_graph_refresh_failure_stops_request_but_not_presigned_download(monkeypa
 
     monkeypatch.setattr(auth, "get_access_token", fail)
     headers = []
-    with SharepointClient(auth=auth) as client:
+    with SharePointClient(auth=auth) as client:
 
         def request(_method, _url, **kwargs):
             headers.append(kwargs["headers"])

@@ -1,9 +1,10 @@
-"""Google Forms v1 draft creation and verification through a borrowed Drive client."""
+"""Google Forms v1 creation, publication and responses through a borrowed Drive client."""
 
 import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeGuard
 
 from fileroute.clients.googledrive import GoogleDriveClient, GoogleMimeTypes
 from fileroute.exceptions import GoogleApiError
@@ -14,7 +15,7 @@ from fileroute.resolution import relative_path
 _API = "https://forms.googleapis.com/v1/forms"
 
 
-def _rejected(error):
+def _rejected(error: Exception) -> TypeGuard[GoogleApiError]:
     return (
         isinstance(error, GoogleApiError)
         and error.status_code in range(400, 500)
@@ -45,7 +46,7 @@ def _place(drive, key, name, parent):
         file.move(parent)
 
 
-def _draft(drive, key, info):
+def _read(drive, key, info, published=False):
     data = _request(drive, "GET", "/" + key)
     state = data.get("publishSettings", {}).get("publishState")
     if (
@@ -53,10 +54,14 @@ def _draft(drive, key, info):
         or data.get("linkedSheetId")
         or any(data.get("info", {}).get(k) != v for k, v in info.items())
         or not isinstance(state, dict)
-        or state.get("isPublished")
-        or state.get("isAcceptingResponses")
+        or type(state.get("isPublished", False)) is not bool
+        or state.get("isPublished", False)
+        is not state.get("isAcceptingResponses", False)
+        or (published is not None and state.get("isPublished", False) is not published)
     ):
-        raise ValueError("Expected the configured unpublished, unlinked Google draft")
+        raise ValueError(
+            "Unexpected Google form identity, linkage or publication state"
+        )
     return data
 
 
@@ -128,7 +133,7 @@ class GoogleForms:
         """
         scope, path = GoogleForms.destination(target)
         parent_path, _, name = path.rpartition("/")
-        parent = drive.get_from_location(Location(**scope, remotePath=parent_path))
+        parent = drive.get_item(Location(**scope, remotePath=parent_path))
         if not parent.is_directory or not parent.id:
             raise ValueError("Expected an existing Drive folder")
         try:
@@ -142,10 +147,111 @@ class GoogleForms:
                 or item.id != target.service_id
                 or item.parent_id != parent.id
                 or item.name != name
-                or item.mime_type != GoogleMimeTypes.FORM.value
+                or getattr(item, "mime_type", None) != GoogleMimeTypes.FORM.value
             ):
                 raise ValueError("Occupied destination or mismatched Google form ID")
         return parent.id
+
+    def _checked(self, client, schema, target, published) -> dict:
+        if not target.service_id:
+            raise ValueError("Expected a bound Google form")
+        plan = self.plan(schema, target)
+        self.check_destination(client, target)
+        info = {
+            "title": schema.title,
+            "documentTitle": plan["destination"]["path"].split("/")[-1],
+        }
+        form = _read(client, target.service_id, info, published)
+        _verify(form, plan["batchUpdate"])
+        return form
+
+    def verify(
+        self,
+        client: GoogleDriveClient,
+        schema: FormSchema,
+        target: Location,
+        *,
+        published: bool = False,
+    ) -> str:
+        """Check placement, routing, verified collection and the expected state."""
+        return self._checked(client, schema, target, published)["formId"]
+
+    def publish(
+        self, client: GoogleDriveClient, schema: FormSchema, target: Location
+    ) -> str:
+        """Open a verified bound draft once. Reconcile an uncertain write by reading."""
+        form = self._checked(client, schema, target, None)
+        key = form["formId"]
+        if form["publishSettings"]["publishState"].get("isPublished"):
+            return key
+        try:
+            _request(
+                client,
+                "POST",
+                f"/{key}:setPublishSettings",
+                json={
+                    "publishSettings": {
+                        "publishState": {
+                            "isPublished": True,
+                            "isAcceptingResponses": True,
+                        }
+                    },
+                    "updateMask": "publishState",
+                },
+            )
+        except (GoogleApiError, ValueError) as exc:
+            if _rejected(exc):
+                raise
+        return self.verify(client, schema, target, published=True)
+
+    def responses(
+        self,
+        client: GoogleDriveClient,
+        schema: FormSchema,
+        target: Location,
+        *,
+        response_id: str | None = None,
+    ) -> list[dict]:
+        """Read one response or all pages from an open form, checking for drift."""
+        if response_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]+", response_id):
+            raise ValueError("Invalid response ID")
+        form = self._checked(client, schema, target, True)
+        key, revision = form["formId"], form.get("revisionId")
+        if not revision:
+            raise ValueError("Missing Google form revision")
+        path = f"/{key}/responses"
+        rows: dict[str, dict] = {}
+        tokens = set()
+        token = None
+        while True:
+            if response_id:
+                page = {"responses": [_request(client, "GET", f"{path}/{response_id}")]}
+            else:
+                page = _request(
+                    client, "GET", path, params={"pageToken": token} if token else {}
+                )
+            batch = page.get("responses", [])
+            if not isinstance(batch, list):
+                raise ValueError("Invalid response page")
+            for row in batch:
+                identifier = row.get("responseId") if isinstance(row, dict) else None
+                if (
+                    not isinstance(identifier, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]+", identifier)
+                    or (response_id and identifier != response_id)
+                    or row.get("formId", key) != key
+                    or rows.setdefault(identifier, row) != row
+                ):
+                    raise ValueError("Invalid or conflicting Google response identity")
+            token = page.get("nextPageToken")
+            if token is None:
+                break
+            if not isinstance(token, str) or not token or token in tokens:
+                raise ValueError("Invalid Google response pagination")
+            tokens.add(token)
+        if self._checked(client, schema, target, True).get("revisionId") != revision:
+            raise ValueError("Google form changed during response read")
+        return list(rows.values())
 
     def create(
         self,
@@ -153,25 +259,16 @@ class GoogleForms:
         schema: FormSchema,
         target: Location,
         *,
-        record: Callable[[str], None] | None,
+        record: Callable[[str], None],
     ) -> str:
-        """Create once, checkpoint the ID, place through Drive, then verify the draft.
-
-        A bound target is verify-only. A lost response never causes another POST.
-        """
+        """Create an unbound draft, checkpoint its ID, place and verify it once."""
+        if target.service_id or not callable(record):
+            raise ValueError("Expected an unbound form and a durable ID recorder")
         plan = self.plan(schema, target)
         parent = self.check_destination(client, target)
-        info = {
-            "title": plan["title"],
-            "documentTitle": plan["destination"]["path"].split("/")[-1],
-        }
+        info = plan["create"]["body"]["info"]
         batch = plan["batchUpdate"]
-        key = target.service_id
-        if key:
-            _verify(_draft(client, key, info), batch)
-            return key
-        if not callable(record):
-            raise ValueError("A durable ID recorder is required")
+        key = None
         try:
             created = _request(
                 client,
@@ -199,7 +296,7 @@ class GoogleForms:
             )
             if self.check_destination(client, bound) != parent:
                 raise ValueError
-            draft = _draft(client, key, info)
+            draft = _read(client, key, info)
             if draft.get("items") or not draft.get("revisionId"):
                 raise ValueError
             batch["writeControl"]["requiredRevisionId"] = draft["revisionId"]
@@ -208,7 +305,7 @@ class GoogleForms:
             except (GoogleApiError, ValueError) as exc:
                 if _rejected(exc):
                     raise
-            _verify(_draft(client, key, info), batch)
+            _verify(_read(client, key, info), batch)
             return key
         except (
             GoogleApiError,

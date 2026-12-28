@@ -1,28 +1,32 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import assert_type, get_type_hints
 
 import pytest
 from botocore.credentials import Credentials as AwsCredentials
 from google.oauth2.credentials import Credentials as GoogleCredentials
 from pydantic import ValidationError
 
+from fileroute import auth
 from fileroute.auth.google import GoogleAuth
 from fileroute.auth.profiles import (
     AuthProfile,
     ProfileConfig,
     ProfileError,
+    _profile_cache_root,
     authenticate_profile,
-    build_profile_client,
     get_profile,
     load_profiles,
     remove_profile,
     save_profile,
-    _profile_cache_root,
 )
+from fileroute.clients.googledrive import GoogleDriveClient
+from fileroute.clients.s3 import S3Client
+from fileroute.clients.sharepoint import SharePointClient
 from fileroute.models import ServiceType
 
 
@@ -34,20 +38,25 @@ def test_profile_validation_is_pure_and_defaults_provider_modes(monkeypatch):
         "fileroute.auth.profiles.boto3.Session",
         lambda **_kw: pytest.fail("validation built SDK"),
     )
-    assert AuthProfile(provider="gdrive").mode == "adc"
-    assert AuthProfile(provider="aws", aws_profile="team").mode == "default"
-    profile = AuthProfile(
-        provider="microsoft",
-        tenant_id="tenant",
-        client_id="client",
-        host_url="https://team.sharepoint.com/",
-        client_secret_env="TEAM_SECRET",
+    assert AuthProfile.model_validate({"provider": "gdrive"}).mode == "adc"
+    assert (
+        AuthProfile.model_validate({"provider": "aws", "aws_profile": "team"}).mode
+        == "default"
     )
+    profile = AuthProfile.model_validate({
+        "provider": "microsoft",
+        "tenant_id": "tenant",
+        "client_id": "client",
+        "host_url": "https://team.sharepoint.com/",
+        "client_secret_env": "TEAM_SECRET",
+    })
     assert profile.mode == "app_only"
     assert profile.host_url == "team.sharepoint.com"
-    assert AuthProfile(
-        provider="google", mode="service_account", credentials_file="missing.json"
-    ).credentials_file == Path("missing.json")
+    assert AuthProfile.model_validate({
+        "provider": "google",
+        "mode": "service_account",
+        "credentials_file": "missing.json",
+    }).credentials_file == Path("missing.json")
 
 
 @pytest.mark.parametrize(
@@ -84,22 +93,22 @@ def test_profiles_reject_unknown_secret_fields_and_irrelevant_options(options):
 
 def test_profile_config_rejects_path_traversal_and_unknown_fields():
     with pytest.raises(ValidationError):
-        ProfileConfig(profiles={"../other": AuthProfile(provider="s3")})
+        ProfileConfig(profiles={"../other": AuthProfile(provider=ServiceType.S3)})
     with pytest.raises(ValidationError):
-        ProfileConfig(raw_secret="secret")
+        ProfileConfig.model_validate({"raw_secret": "secret"})
 
 
 def test_config_directory_precedence(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    first = save_profile("one", AuthProfile(provider="s3"))
+    first = save_profile("one", AuthProfile(provider=ServiceType.S3))
     assert first.config_path == tmp_path / "xdg" / "fileroute" / "profiles.yaml"
     monkeypatch.setenv("FILEROUTE_CONFIG_DIR", str(tmp_path / "override"))
-    second = save_profile("two", AuthProfile(provider="s3"))
+    second = save_profile("two", AuthProfile(provider=ServiceType.S3))
     assert second.config_path == tmp_path / "override" / "profiles.yaml"
     explicit = tmp_path / "explicit.yaml"
     assert (
         save_profile(
-            "three", AuthProfile(provider="s3"), config_path=explicit
+            "three", AuthProfile(provider=ServiceType.S3), config_path=explicit
         ).config_path
         == explicit
     )
@@ -108,7 +117,7 @@ def test_config_directory_precedence(tmp_path, monkeypatch):
 def test_profiles_round_trip_are_private_and_replace_invalidates_tokens(tmp_path):
     path = tmp_path / "private" / "profiles.yaml"
     assert load_profiles(config_path=path).profiles == {}
-    original = AuthProfile(provider="s3", aws_profile="team")
+    original = AuthProfile(provider=ServiceType.S3, aws_profile="team")
     saved = save_profile("team", original, config_path=path)
     assert saved.action == "saved"
     assert get_profile("team", config_path=path) == original
@@ -119,9 +128,11 @@ def test_profiles_round_trip_are_private_and_replace_invalidates_tokens(tmp_path
     cache.parent.mkdir(parents=True)
     cache.write_text("cached credential")
     with pytest.raises(ProfileError, match="already exists"):
-        save_profile("team", AuthProfile(provider="s3"), config_path=path)
+        save_profile("team", AuthProfile(provider=ServiceType.S3), config_path=path)
     assert cache.exists()
-    save_profile("team", AuthProfile(provider="s3"), config_path=path, replace=True)
+    save_profile(
+        "team", AuthProfile(provider=ServiceType.S3), config_path=path, replace=True
+    )
     assert not cache.exists()
     assert remove_profile("team", config_path=path).action == "removed"
     assert load_profiles(config_path=path).profiles == {}
@@ -133,7 +144,7 @@ def test_concurrent_config_updates_do_not_lose_profiles(tmp_path):
         list(
             pool.map(
                 lambda n: save_profile(
-                    f"team{n}", AuthProfile(provider="s3"), config_path=path
+                    f"team{n}", AuthProfile(provider=ServiceType.S3), config_path=path
                 ),
                 range(8),
             )
@@ -157,9 +168,11 @@ def test_provider_mismatch_fails_before_sdk_or_file_reads(tmp_path, monkeypatch)
     path = tmp_path / "profiles.yaml"
     save_profile(
         "google",
-        AuthProfile(
-            provider="gdrive", mode="service_account", credentials_file="missing.json"
-        ),
+        AuthProfile.model_validate({
+            "provider": "gdrive",
+            "mode": "service_account",
+            "credentials_file": "missing.json",
+        }),
         config_path=path,
     )
     monkeypatch.setattr(
@@ -167,20 +180,25 @@ def test_provider_mismatch_fails_before_sdk_or_file_reads(tmp_path, monkeypatch)
         lambda *_a, **_kw: pytest.fail("credential auth ran"),
     )
     with pytest.raises(ProfileError, match="location requires S3"):
-        build_profile_client("google", ServiceType.S3, config_path=path)
+        S3Client.open("google", config_path=path)
 
 
-def test_google_profile_uses_explicit_fields_and_private_cache(tmp_path, monkeypatch):
+def test_google_profile_uses_explicit_fields_and_private_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Drive(GoogleDriveClient):
+        pass
+
     path = tmp_path / "profiles.yaml"
     (tmp_path / "oauth.json").write_text("{}")
     save_profile(
         "google",
-        AuthProfile(
-            provider="gdrive",
-            mode="user_oauth",
-            oauth_client_secrets="oauth.json",
-            scopes=["scope-a"],
-        ),
+        AuthProfile.model_validate({
+            "provider": "gdrive",
+            "mode": "user_oauth",
+            "oauth_client_secrets": "oauth.json",
+            "scopes": ["scope-a"],
+        }),
         config_path=path,
     )
     captured = {}
@@ -191,10 +209,10 @@ def test_google_profile_uses_explicit_fields_and_private_cache(tmp_path, monkeyp
 
     monkeypatch.setenv("GOOGLE_AUTH_MODE", "invalid-legacy-setting")
     monkeypatch.setattr("fileroute.auth.profiles.GoogleAuth.from_user_oauth", fake_auth)
-    monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient", lambda **kwargs: kwargs
-    )
-    build_profile_client("google", ServiceType.GOOGLE_DRIVE, config_path=path)
+    with Drive.open("google", config_path=path) as client:
+        assert type(assert_type(client, Drive)) is Drive
+    with pytest.raises(ValueError, match="requires a profile"):
+        Drive.open(config_path=path)
     assert captured["interactive"] is False
     assert captured["scopes"] == ["scope-a"]
     assert captured["client_secrets_path"] == tmp_path / "oauth.json"
@@ -210,7 +228,7 @@ def test_missing_explicit_secret_reference_never_uses_legacy_secret(
     save_profile(
         "team",
         AuthProfile(
-            provider="sharepoint",
+            provider=ServiceType.SHAREPOINT,
             tenant_id="tenant",
             client_id="client",
             host_url="team.sharepoint.com",
@@ -221,11 +239,12 @@ def test_missing_explicit_secret_reference_never_uses_legacy_secret(
     monkeypatch.delenv("TEAM_SECRET", raising=False)
     monkeypatch.setenv("AZURE_CLIENT_SECRET", "unrelated-legacy-secret")
     with pytest.raises(ProfileError, match="TEAM_SECRET"):
-        build_profile_client("team", ServiceType.SHAREPOINT, config_path=path)
+        SharePointClient.open("team", config_path=path)
 
 
 def test_named_secret_requires_explicit_dotenv_loading_in_python(tmp_path, monkeypatch):
     from dotenv import load_dotenv
+
     from fileroute.auth.microsoft import MicrosoftAuth
 
     monkeypatch.chdir(tmp_path)
@@ -236,7 +255,7 @@ def test_named_secret_requires_explicit_dotenv_loading_in_python(tmp_path, monke
     save_profile(
         "team",
         AuthProfile(
-            provider="sharepoint",
+            provider=ServiceType.SHAREPOINT,
             tenant_id="tenant",
             client_id="client",
             host_url="team.sharepoint.com",
@@ -252,56 +271,32 @@ def test_named_secret_requires_explicit_dotenv_loading_in_python(tmp_path, monke
 
     monkeypatch.setattr("fileroute.auth.profiles.MicrosoftAuth.from_app_only", build)
     with pytest.raises(ProfileError, match="dotenv.load_dotenv"):
-        build_profile_client("team", ServiceType.SHAREPOINT, config_path=path)
+        SharePointClient.open("team", config_path=path)
     assert secrets == []
 
     load_dotenv(env_file, override=False)
-    with build_profile_client("team", ServiceType.SHAREPOINT, config_path=path):
+    with SharePointClient.open("team", config_path=path):
         pass
     monkeypatch.setenv("FILEROUTE_TEST_SECRET", "from-runtime")
     load_dotenv(env_file, override=False)
-    with build_profile_client("team", ServiceType.SHAREPOINT, config_path=path):
+    with SharePointClient.open("team", config_path=path):
         pass
     assert secrets == ["from-file", "from-runtime"]
 
 
 def test_sdk_authentication_failures_are_sanitized(tmp_path, monkeypatch):
     path = tmp_path / "profiles.yaml"
-    save_profile("team", AuthProfile(provider="gdrive"), config_path=path)
+    save_profile(
+        "team", AuthProfile.model_validate({"provider": "gdrive"}), config_path=path
+    )
 
     def fail(**_kwargs):
         raise RuntimeError("provider dumped access_token=very-secret")
 
     monkeypatch.setattr("fileroute.auth.profiles.GoogleAuth.from_adc", fail)
     with pytest.raises(ProfileError) as error:
-        build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=path)
+        GoogleDriveClient.open("team", config_path=path).close()
     assert "very-secret" not in str(error.value)
-
-
-def test_aws_profile_reuses_sdk_session_and_sts_identity(tmp_path, monkeypatch):
-    path = tmp_path / "profiles.yaml"
-    save_profile(
-        "aws", AuthProfile(provider="s3", aws_profile="team-sso"), config_path=path
-    )
-    captured = []
-
-    def session(**kwargs):
-        assert kwargs == {"profile_name": "team-sso"}
-        return SimpleNamespace(
-            get_credentials=lambda: AwsCredentials("access-key", "secret-key"),
-            client=lambda service: (
-                captured.append(service)
-                or SimpleNamespace(get_caller_identity=lambda: {"Arn": "identity"})
-            ),
-        )
-
-    monkeypatch.setattr("fileroute.auth.profiles.boto3.Session", session)
-    monkeypatch.setattr(
-        "fileroute.clients.s3.S3Client",
-        lambda **_kw: SimpleNamespace(close=lambda: captured.append("closed")),
-    )
-    assert authenticate_profile("aws", config_path=path).action == "authenticated"
-    assert captured == ["s3", "closed", "sts"]
 
 
 def test_profile_token_caches_are_isolated_by_config_and_generation(
@@ -313,12 +308,12 @@ def test_profile_token_caches_are_isolated_by_config_and_generation(
     second = tmp_path / "second.yaml"
     oauth_file = tmp_path / "oauth.json"
     oauth_file.write_text('{"installed": {"client_id": "first-client"}}')
-    profile = AuthProfile(
-        provider="gdrive",
-        mode="user_oauth",
-        oauth_client_secrets="oauth.json",
-        scopes=["scope-a"],
-    )
+    profile = AuthProfile.model_validate({
+        "provider": "gdrive",
+        "mode": "user_oauth",
+        "oauth_client_secrets": "oauth.json",
+        "scopes": ["scope-a"],
+    })
     save_profile("team", profile, config_path=first)
     save_profile("team", profile, config_path=second)
     captured = []
@@ -330,20 +325,17 @@ def test_profile_token_caches_are_isolated_by_config_and_generation(
         return GoogleAuth(GoogleCredentials(token="token", scopes=kwargs["scopes"]))
 
     monkeypatch.setattr("fileroute.auth.profiles.GoogleAuth.from_user_oauth", fake_auth)
-    monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient", lambda **_kw: object()
-    )
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=first)
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=second)
+    GoogleDriveClient.open("team", config_path=first).close()
+    GoogleDriveClient.open("team", config_path=second).close()
     first_token, second_token = captured
     assert first_token != second_token
     save_profile("team", profile, config_path=first, replace=True)
     assert not first_token.exists()
     assert second_token.exists()
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=first)
+    GoogleDriveClient.open("team", config_path=first).close()
     before_edit = captured[-1]
     oauth_file.write_text('{"installed": {"client_id": "second-client"}}')
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=first)
+    GoogleDriveClient.open("team", config_path=first).close()
     assert captured[-1] != before_edit
     assert captured[-1] != second_token
     remove_profile("team", config_path=first)
@@ -358,12 +350,12 @@ def test_hand_edited_profile_scopes_change_token_generation(tmp_path, monkeypatc
     (tmp_path / "oauth.json").write_text("{}")
     save_profile(
         "team",
-        AuthProfile(
-            provider="gdrive",
-            mode="user_oauth",
-            oauth_client_secrets="oauth.json",
-            scopes=["scope-read"],
-        ),
+        AuthProfile.model_validate({
+            "provider": "gdrive",
+            "mode": "user_oauth",
+            "oauth_client_secrets": "oauth.json",
+            "scopes": ["scope-read"],
+        }),
         config_path=config,
     )
     paths = []
@@ -373,22 +365,20 @@ def test_hand_edited_profile_scopes_change_token_generation(tmp_path, monkeypatc
         return GoogleAuth(GoogleCredentials(token="token", scopes=kwargs["scopes"]))
 
     monkeypatch.setattr("fileroute.auth.profiles.GoogleAuth.from_user_oauth", fake_auth)
-    monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient", lambda **_kw: object()
-    )
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=config)
+    GoogleDriveClient.open("team", config_path=config).close()
     atomic_private_write(
         config, config.read_text().replace("scope-read", "scope-write")
     )
-    build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=config)
+    GoogleDriveClient.open("team", config_path=config).close()
     assert paths[0] != paths[1]
 
 
 def test_mutated_profile_scopes_are_revalidated_before_saving(tmp_path):
     path = tmp_path / "profiles.yaml"
-    save_profile("good", AuthProfile(provider="s3"), config_path=path)
+    save_profile("good", AuthProfile(provider=ServiceType.S3), config_path=path)
     before = path.read_text()
-    profile = AuthProfile(provider="gdrive", scopes=["scope-a"])
+    profile = AuthProfile.model_validate({"provider": "gdrive", "scopes": ["scope-a"]})
+    assert profile.scopes is not None
     profile.scopes.append("")
     with pytest.raises(ValidationError):
         save_profile("bad", profile, config_path=path)
@@ -419,11 +409,12 @@ def test_google_profile_refresh_failure_prevents_client_construction(
         GoogleAuth, constructor, lambda *_a, **_kw: GoogleAuth(credentials)
     )
     monkeypatch.setattr(
-        "fileroute.clients.googledrive.GoogleDriveClient",
-        lambda **_kw: pytest.fail("client created before credential validation"),
+        GoogleDriveClient,
+        "__init__",
+        lambda self, **_kw: pytest.fail("client created before credential validation"),
     )
     with pytest.raises(ProfileError) as error:
-        build_profile_client("team", ServiceType.GOOGLE_DRIVE, config_path=config)
+        GoogleDriveClient.open("team", config_path=config).close()
     assert refreshes == [True]
     assert "secret-token-value" not in str(error.value)
 
@@ -436,7 +427,9 @@ def test_aws_profile_credentials_fail_before_client_creation(
 ):
     config = tmp_path / "profiles.yaml"
     save_profile(
-        "team", AuthProfile(provider="s3", aws_profile="team"), config_path=config
+        "team",
+        AuthProfile(provider=ServiceType.S3, aws_profile="team"),
+        config_path=config,
     )
     credentials = (
         None
@@ -463,7 +456,7 @@ def test_aws_profile_credentials_fail_before_client_creation(
 
     monkeypatch.setattr("fileroute.auth.profiles.boto3.Session", session)
     with pytest.raises(ProfileError) as error:
-        build_profile_client("team", ServiceType.S3, config_path=config)
+        S3Client.open("team", config_path=config)
     assert "secret-key-value" not in str(error.value)
 
 
@@ -472,7 +465,9 @@ def test_expired_aws_session_points_to_native_login_without_sdk_payload(
 ):
     path = tmp_path / "profiles.yaml"
     save_profile(
-        "aws", AuthProfile(provider="s3", aws_profile="team-sso"), config_path=path
+        "aws",
+        AuthProfile(provider=ServiceType.S3, aws_profile="team-sso"),
+        config_path=path,
     )
 
     def fail(**_kwargs):
@@ -483,3 +478,11 @@ def test_expired_aws_session_points_to_native_login_without_sdk_payload(
         authenticate_profile("aws", config_path=path)
     assert "aws sso login --profile team-sso" in str(error.value)
     assert "sensitive AWS token payload" not in str(error.value)
+
+
+@pytest.mark.parametrize("provider, config", [
+    (auth.GoogleAuth, auth.GoogleAuthConfig),
+    (auth.MicrosoftAuth, auth.MicrosoftAuthConfig),
+])
+def test_public_settings_annotations_resolve_at_runtime(provider, config):
+    assert get_type_hints(provider.from_settings)["config"] == config | None

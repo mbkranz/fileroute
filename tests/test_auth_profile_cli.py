@@ -9,8 +9,8 @@ from click import unstyle
 from typer.testing import CliRunner
 
 from fileroute.cli import app
+from fileroute.clients.s3 import S3Client
 from fileroute.models import Location, ServiceType
-
 
 runner = CliRunner()
 
@@ -198,23 +198,47 @@ def test_profile_login_rejects_one_off_overrides_before_authentication(
     assert "Use --profile by itself" in unstyle(result.output)
 
 
-def test_profile_login_enables_interactive_auth_only_explicitly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_login_checks_and_authenticates_the_same_profile(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
     from fileroute.auth import profiles
 
-    config = tmp_path / "profiles.json"
-    configure_s3(config)
-    calls: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        profiles, "authenticate_profile", lambda name, **kwargs: calls.append(kwargs)
-    )
+    path = tmp_path / "profiles.yaml"
+    configure_s3(path)
+    read = Mock(wraps=profiles.get_profile)
+    login = Mock(wraps=profiles.authenticate_profile)
+    monkeypatch.setattr(profiles, "authenticate_profile", login)
+    session = Mock()
+    monkeypatch.setattr(profiles, "get_profile", read)
+    monkeypatch.setattr(profiles.boto3, "Session", session)
     result = runner.invoke(
-        app, ["auth", "login", "s3", "--profile", "archive", "--config", str(config)]
+        app, ["auth", "login", "s3", "--profile", "archive", "--config", str(path)]
     )
     assert result.exit_code == 0, result.output
-    assert calls == [{"config_path": config, "interactive": True}]
+    assert login.call_args.kwargs["interactive"] is True
+    read.assert_called_once_with("archive", config_path=path)
+    session.assert_called_once_with(profile_name="research")
+    session.return_value.client.assert_called_once_with("sts")
+    sts = session.return_value.client.return_value
+    sts.get_caller_identity.assert_called_once_with()
+    sts.close.assert_called_once_with()
     assert "aws sso login" in result.output
+
+
+def test_login_checks_provider_before_opening_credentials(tmp_path, monkeypatch):
+    from fileroute.auth import profiles
+
+    config = tmp_path / "profiles.yaml"
+    configure_s3(config)
+    monkeypatch.setattr(
+        profiles.boto3, "Session", lambda **kw: pytest.fail("wrong provider")
+    )
+    result = runner.invoke(
+        app,
+        ["auth", "login", "gdrive", "--profile", "archive", "--config", str(config)],
+    )
+    assert result.exit_code != 0
+    assert "archive" in result.output and "S3" in result.output
 
 
 def test_check_rejects_wrong_provider_url_before_credentials(
@@ -282,15 +306,16 @@ def test_location_check_reads_metadata_and_suppresses_provider_error_payloads(
             closed.append(True)
 
         def resolve_location(self, location: Location) -> None:
+            assert location.path
             calls.append(location.path)
 
-    def build(name: str, provider: ServiceType, **kwargs: object) -> Client:
+    def build(name: str, provider: type[S3Client], **kwargs: object) -> Client:
         assert name == "archive"
-        assert provider == ServiceType.S3
+        assert provider is S3Client
         assert kwargs["interactive"] is False
         return Client()
 
-    monkeypatch.setattr(profiles, "build_profile_client", build)
+    monkeypatch.setattr(profiles, "_open_profile", build)
     args = [
         "auth",
         "check",
@@ -333,7 +358,7 @@ def test_profile_errors_produce_actionable_nonzero_results(
         )
 
     monkeypatch.setattr(profiles, "authenticate_profile", fail)
-    monkeypatch.setattr(profiles, "build_profile_client", fail)
+    monkeypatch.setattr(profiles, "_open_profile", fail)
     args = ["auth", "check", "--profile", "archive", "--config", str(config)]
     if url is not None:
         args.extend(["--url", url])
@@ -481,7 +506,7 @@ def test_s3_location_check_rejects_denied_directory_metadata(
 
     sdk = SimpleNamespace(head_bucket=denied, list_objects_v2=denied)
     monkeypatch.setattr(
-        profiles, "build_profile_client", lambda *_a, **_kw: S3Client(client=sdk)
+        profiles, "_open_profile", lambda *_a, **_kw: S3Client(client=sdk)
     )
     result = runner.invoke(
         app,

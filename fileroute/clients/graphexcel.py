@@ -17,7 +17,7 @@ from fileroute.tabular import Grid
 
 @dataclass(frozen=True)
 class GraphExcelClient:
-    """Borrow the authenticated Graph operation from SharepointClient.excel."""
+    """Borrow the authenticated Graph operation from SharePointClient.excel."""
 
     _request: Request = field(repr=False)
 

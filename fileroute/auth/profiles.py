@@ -8,16 +8,17 @@ only when an explicit authentication/client-building operation executes.
 
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import dataclass
-from io import StringIO
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shlex
-from typing import Annotated, Any, Literal
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import dataclass
+from io import StringIO
+from pathlib import Path
+from typing import Annotated, Any, Callable, Literal
 from urllib.parse import urlparse
 
 import boto3
@@ -39,7 +40,7 @@ from fileroute.auth.microsoft import (
     MicrosoftRefreshError,
 )
 from fileroute.auth.token_store import atomic_private_write, private_file_lock
-from fileroute.clients.base import BaseClient
+from fileroute.clients import ClientT, client_class_for
 from fileroute.models import ServiceType
 from fileroute.schemas import schema_url
 
@@ -104,7 +105,7 @@ _PROFILE_MODE_RULES: dict[ProfileMode, _ProfileModeRule] = {
         default=True,
     ),
 }
-_PROVIDER_DEFAULT_MODES = {
+_PROVIDER_DEFAULT_MODES: dict[ServiceType, ProfileMode] = {
     rule.provider: mode for mode, rule in _PROFILE_MODE_RULES.items() if rule.default
 }
 
@@ -662,70 +663,88 @@ def _credential_path(reference: Path, config_path: Path) -> Path:
 
 
 def _build_client(
-    name: str, profile: AuthProfile, path: Path, interactive: bool
-) -> BaseClient:
-    cache_directory = _profile_cache_directory(path, name, profile)
-    if profile.provider == ServiceType.GOOGLE_DRIVE:
-        from fileroute.clients.googledrive import GoogleDriveClient
-
-        if profile.mode == "adc":
-            auth = GoogleAuth.from_adc(scopes=profile.scopes)
-        elif profile.mode == "service_account":
-            assert profile.credentials_file is not None
-            auth = GoogleAuth.from_service_account(
-                _credential_path(profile.credentials_file, path), scopes=profile.scopes
-            )
-        else:
-            assert profile.oauth_client_secrets is not None
-            auth = GoogleAuth.from_user_oauth(
-                scopes=profile.scopes,
-                client_secrets_path=_credential_path(
-                    profile.oauth_client_secrets, path
-                ),
-                token_path=cache_directory / "google.json",
-                interactive=interactive,
-                use_local_server=profile.use_local_server is not False,
-            )
-        # Transfers prepare every named client before any destination writes.
-        # ADC and service-account constructors only load credentials, so force
-        # the first refresh here rather than deferring a failure to a transfer.
-        auth.ensure_valid()
-        return GoogleDriveClient(auth=auth)
-    if profile.provider == ServiceType.SHAREPOINT:
-        from fileroute.clients.sharepoint import SharepointClient
-
-        assert profile.tenant_id is not None and profile.client_id is not None
-        if profile.mode == "app_only":
-            assert profile.client_secret_env is not None
-            secret = os.environ.get(profile.client_secret_env)
-            if not secret:
-                raise ProfileError(
-                    f"Set environment variable {profile.client_secret_env} for this profile's client secret. "
-                    "Python callers using a .env file must explicitly load it with "
-                    "dotenv.load_dotenv(path, override=False) before building the client."
+    name: str,
+    profile: AuthProfile,
+    path: Path,
+    interactive: bool,
+    factory: Callable[..., ClientT],
+) -> ClientT:
+    try:
+        cache_directory = _profile_cache_directory(path, name, profile)
+        if profile.provider == ServiceType.GOOGLE_DRIVE:
+            if profile.mode == "adc":
+                auth = GoogleAuth.from_adc(scopes=profile.scopes)
+            elif profile.mode == "service_account":
+                assert profile.credentials_file is not None
+                auth = GoogleAuth.from_service_account(
+                    _credential_path(profile.credentials_file, path),
+                    scopes=profile.scopes,
                 )
-            auth = MicrosoftAuth.from_app_only(
-                profile.tenant_id,
-                profile.client_id,
-                secret,
-                scopes=profile.scopes,
-                cache_path=cache_directory / "microsoft.json",
-            )
-        else:
-            auth = MicrosoftAuth.from_delegated(
-                profile.tenant_id,
-                profile.client_id,
-                scopes=profile.scopes,
-                cache_path=cache_directory / "microsoft.json",
-                interactive=interactive,
-            )
-        return SharepointClient(auth=auth, host_url=profile.host_url)
-    from fileroute.clients.s3 import S3Client
+            else:
+                assert profile.oauth_client_secrets is not None
+                auth = GoogleAuth.from_user_oauth(
+                    scopes=profile.scopes,
+                    client_secrets_path=_credential_path(
+                        profile.oauth_client_secrets, path
+                    ),
+                    token_path=cache_directory / "google.json",
+                    interactive=interactive,
+                    use_local_server=profile.use_local_server is not False,
+                )
+            # Transfers prepare every named client before any destination writes.
+            # ADC and service-account constructors only load credentials, so force
+            # the first refresh here rather than deferring a failure to a transfer.
+            auth.ensure_valid()
+            return factory(auth=auth)
+        if profile.provider == ServiceType.SHAREPOINT:
+            assert profile.tenant_id is not None and profile.client_id is not None
+            if profile.mode == "app_only":
+                assert profile.client_secret_env is not None
+                secret = os.environ.get(profile.client_secret_env)
+                if not secret:
+                    raise ProfileError(
+                        f"Set environment variable {profile.client_secret_env} for this profile's client secret. "
+                        "Python callers using a .env file must explicitly load it with "
+                        "dotenv.load_dotenv(path, override=False) before building the client."
+                    )
+                ms_auth = MicrosoftAuth.from_app_only(
+                    profile.tenant_id,
+                    profile.client_id,
+                    secret,
+                    scopes=profile.scopes,
+                    cache_path=cache_directory / "microsoft.json",
+                )
+            else:
+                ms_auth = MicrosoftAuth.from_delegated(
+                    profile.tenant_id,
+                    profile.client_id,
+                    scopes=profile.scopes,
+                    cache_path=cache_directory / "microsoft.json",
+                    interactive=interactive,
+                )
+            return factory(auth=ms_auth, host_url=profile.host_url)
+        session = _aws_session(profile.aws_profile)
+        return factory(client=session.client("s3"), owns_client=True)
+    except ProfileError:
+        raise
+    except MicrosoftCacheError as exc:
+        raise ProfileError(
+            f"{exc} Run 'fileroute auth logout --profile {shlex.quote(name)} "
+            f"--config {shlex.quote(str(path))}'."
+        ) from None
+    except MicrosoftRefreshError as exc:
+        raise ProfileError(str(exc)) from None
+    except Exception:
+        raise ProfileError(
+            f"Could not authenticate profile {name!r}. Check its credential references and permissions; "
+            + _authentication_hint(name, profile, path)
+        ) from None
 
+
+def _aws_session(profile_name: str | None) -> boto3.Session:
+    """Validate the same SDK session that will create the requested client."""
     session = (
-        boto3.Session(profile_name=profile.aws_profile)
-        if profile.aws_profile
-        else boto3.Session()
+        boto3.Session(profile_name=profile_name) if profile_name else boto3.Session()
     )
     credentials = session.get_credentials()
     if credentials is None:
@@ -733,7 +752,7 @@ def _build_client(
     frozen = credentials.get_frozen_credentials()
     if not frozen.access_key or not frozen.secret_key:
         raise RuntimeError("AWS credentials are incomplete for this profile.")
-    return S3Client(client=session.client("s3"), owns_client=True)
+    return session
 
 
 def _authentication_hint(name: str, profile: AuthProfile, path: Path) -> str:
@@ -759,55 +778,48 @@ def _authentication_hint(name: str, profile: AuthProfile, path: Path) -> str:
     )
 
 
-def build_profile_client(
+def _open_profile(
     name: str,
-    service_type: ServiceType,
+    provider: type[ClientT],
     *,
     config_path: Path | None = None,
     interactive: bool = False,
-) -> BaseClient:
+    validate: Callable[[str, AuthProfile], None] | None = None,
+) -> ClientT:
     """Build a matching provider client; named profiles never load legacy settings."""
     path = _config_path(config_path)
     profile = get_profile(name, config_path=path)
-    if profile.provider != service_type:
+    if profile.provider != provider.service_type:
         raise ProfileError(
-            f"Auth profile {name!r} uses {profile.provider.value}, but the location requires {service_type.value}."
+            f"Auth profile {name!r} uses {profile.provider.value}, but the location requires {provider.service_type.value}."
         )
-    try:
-        return _build_client(name, profile, path, interactive)
-    except ProfileError:
-        raise
-    except MicrosoftCacheError as exc:
-        raise ProfileError(
-            f"{exc} Run 'fileroute auth logout --profile {shlex.quote(name)} "
-            f"--config {shlex.quote(str(path))}'."
-        ) from None
-    except MicrosoftRefreshError as exc:
-        raise ProfileError(str(exc)) from None
-    except Exception:
-        raise ProfileError(
-            f"Could not authenticate profile {name!r}. Check its credential references and permissions; "
-            + _authentication_hint(name, profile, path)
-        ) from None
+    if validate is not None:
+        validate(name, profile)
+    return _build_client(name, profile, path, interactive, provider)
 
 
 def authenticate_profile(
-    name: str, *, config_path: Path | None = None, interactive: bool = False
+    name: str,
+    *,
+    expected_provider: ServiceType | None = None,
+    config_path: Path | None = None,
+    interactive: bool = False,
 ) -> ProfileReceipt:
     """Acquire or refresh credentials, with user consent only when explicitly allowed."""
     path = _config_path(config_path)
     profile = get_profile(name, config_path=path)
+    if expected_provider is not None and profile.provider != expected_provider:
+        raise ProfileError(
+            f"Profile '{name}' is for {profile.provider}, not {expected_provider}."
+        )
     try:
-        build_profile_client(
-            name, profile.provider, config_path=path, interactive=interactive
-        ).close()
         if profile.provider == ServiceType.S3:
-            session = (
-                boto3.Session(profile_name=profile.aws_profile)
-                if profile.aws_profile
-                else boto3.Session()
-            )
-            session.client("sts").get_caller_identity()
+            with closing(_aws_session(profile.aws_profile).client("sts")) as sts:
+                sts.get_caller_identity()
+        else:
+            _build_client(
+                name, profile, path, interactive, client_class_for(profile.provider)
+            ).close()
     except ProfileError:
         raise
     except Exception:
@@ -829,6 +841,5 @@ __all__ = [
     "get_profile",
     "remove_profile",
     "logout_profile",
-    "build_profile_client",
     "authenticate_profile",
 ]

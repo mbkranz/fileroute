@@ -10,6 +10,8 @@ supported targets through the CLI or Python API. Python 3.11+ is required.
 SharePoint, Google Drive, and [explicit S3 object keys](docs/transfers.md#s3-publication).
 Pull and push infer the built-in DOCX/Markdown review conversion from source, local path, and target formats. Other processing stays in ordinary application functions.
 
+For Python downloads, use `item.download(target=path)` across providers. This replaces the SharePoint and S3 keyword `target_dir`. If a source changes or disappears during a pull with metadata writeback, check `receipt.metadata_error` before retrying. The completed file remains on disk.
+
 ## Check access without a catalog
 
 ```bash
@@ -52,8 +54,12 @@ The application owns eligible choices, authorization and answer validation.
   [Forms create](https://developers.google.com/workspace/forms/api/reference/rest/v1/forms/create)
   allocates an unpublished draft. Drive places it in the resolved existing parent.
   A revision-controlled Forms batch adds verified email collection and questions.
-  Readback checks the unlinked draft, settings, routing and IDs. Publication and
-  response access remain separate. Keep the section and field map from the plan.
+  Readback checks the unlinked draft, settings, routing and IDs. Bind the ID before calling
+  `publish(client, schema, target)`. This opens responses and leaves sharing to
+  the owner. Check with `verify(..., published=True)`. Call `responses(...)` for
+  all pages of a small form or pass `response_id` for one submission. Both paths
+  check the layout and revision before returning sensitive answers. Keep the
+  plan's question map and the time verified collection began.
 - `SharePointForms` uses Fileroute's `SharePointRest(page, target)` from an existing
   signed-in Playwright session. The caller retains the browser. The transport owns
   same-origin requests, digests and ETags. The list URL, signed-in site and lookup
@@ -82,7 +88,7 @@ Serialize creation per destination. Before each new attempt persist a pending
 record. The required `record(id)` callback must durably save the allocated ID
 before configuration. Preserve the scope and path with `serviceId` and
 `locateBy: serviceId` for Google. Keep the list URI with `serviceId` and
-`locateBy: uri` for SharePoint. Bound calls verify without writing. An existing
+`locateBy: uri` for SharePoint. Call `provider.verify(client, schema, target)` for read-only checks on bound forms. An existing
 unbound name is a conflict. A partial creation is never automatically replaced.
 After interruption, reconcile the exact ID, including `FormCreationUnconfirmed.service_id`
 when available. If no ID was returned, inspect the provider before any new
@@ -365,7 +371,7 @@ title raises `GraphApiDriveError`. Resolve once per operation and reuse the
 mapping for verification. No columns are created or renamed.
 
 For a canonical `/sites/<site>/Lists/<name>` URL, use
-`SharepointClient.parse_list_url(url)` offline or `client.resolve_list(url)` to
+`SharePointClient.parse_list_url(url)` offline or `client.resolve_list(url)` to
 check the configured tenant and retrieve the Graph identity. Pass the returned
 list to `column_definitions` for all columns, or `list_columns` for exact titles.
 Use the same list with `list_item_ids` and `get_list_item`. Resolve document lookups with
@@ -512,7 +518,7 @@ as well as the item ID for reuse. Older unqualified receipts remain readable
 and require a fresh acquisition. When a receipt names a local file, the planner
 checks its SHA-256. For an external store, the caller verifies the durable pointer.
 
-Use `SharepointClient.replace_file_if_match(drive_id, expected, content)`
+Use `SharePointClient.replace_file_if_match(drive_id, expected, content)`
 with an observation from `get_file_metadata`. Graph checks the ETag when
 opening the upload session. Fileroute checks the item again before uploading
 and returns its metadata and version ID only after stable byte readback.
@@ -588,3 +594,69 @@ Native Google Workspace documents require a separate export policy.
 
 Fileroute's code and generated profile schemas are covered by the MIT license
 in `LICENSE`. Resources referenced by user catalogs retain their own terms.
+
+## Migrating Python callers
+
+Use `plan_push` and `push` for ordinary file publication, including a single file.
+Review the destination, profile and conversion in the plan. Push stages the
+prepared bytes and checks scopes and aliases before uploading. A successful
+ordinary upload is a transport acknowledgement. Use provider operations for
+conditional changes or a verified release. Import Drive observations, moves and
+reserved writes from `fileroute.clients.googledrive`. Catch
+`fileroute.exceptions.WriteUnconfirmed` before general provider errors and
+reconcile the recorded identity before deciding whether another write is safe.
+
+Use `with GoogleDriveClient.open(profile) as client` to own a client. Omit the
+profile for default credentials. Pass `config_path` only with a named profile.
+Sign-in prompts require `interactive=True`.
+
+Use `managed_clients` to share one client per class and profile. Request
+preflight when the entire batch must authenticate before the first operation.
+
+```python
+from fileroute.clients import managed_clients
+from fileroute.clients.s3 import S3Client
+from fileroute.transfer import push
+
+with managed_clients(preflight=[(S3Client, "writer")]) as get_client:
+    writer = get_client(S3Client, "writer")
+    # A plan using the writer profile borrows this same client.
+    receipts = push(plan, get_client=get_client)
+```
+
+For a dynamic catalog, use `get_client(client_class_for(service), profile)`.
+Both `open` and `managed_clients` accept `validate_profile(name, profile)`.
+The callback checks the same named configuration used for authentication.
+Raise an exception to reject it. Default credentials skip this callback.
+Use `ClientResolver` from `fileroute.clients` to annotate a borrowed lookup.
+For login, `authenticate_profile(name, expected_provider=...)` rejects a
+provider mismatch before opening credentials.
+A scope closes its clients on exit and rejects later lookups. Standalone
+`push(plan)` owns its clients. Both paths preflight all selected profiles.
+
+Use `S3Client.open()` for the default AWS credentials. The `S3Client(client=sdk)`
+constructor borrows an existing SDK client unless `owns_client=True`.
+
+Use the `SharePointClient`, `SharePointItem` and `SharePointList` spellings.
+Call `get_by_url(url)` for a web address or `get_item(location)` for a
+structured locator. Use `fileroute auth check` for credential checks.
+
+Use `plan_push` to construct entries. An exact file has `relative=None`.
+A folder upload has a child path. A plan freezes its locations, boundaries
+and named profile references. To change a destination, edit the catalog and
+plan again. Credentials and local file contents are loaded at execution. SharePoint filenames are compared without
+regard to case. IDs and S3 keys retain their exact spelling.
+
+A SharePoint `read_current(location)` returns content with bounded
+audit metadata checked against the same item, parent and ETag after reading.
+For version evidence pass the prior file metadata as `expected` to
+`download_current_version`. S3 `download_object(bucket, key, destination)`
+takes a literal inventory key and replaces the destination only after success.
+
+Form planners implement only `plan(schema, target)`. Create requires an
+unbound target and a recorder. Use `verify` for bound targets. For separate
+SharePoint approval steps, call `session.create_list(record=save_id)` on the
+configured session, then review `session.plan()` before applying that plan.
+The discriminator controls Google routing and SharePoint choices. Required
+answers apply per Google section and across common required list fields.
+Enforce branch-specific and pattern constraints when accepting responses.

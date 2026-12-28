@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
+from expectations import required
 
 from fileroute.clients.s3 import S3Client, S3Item
-from fileroute.models import Location
+from fileroute.models import Location, ServiceType
 
 
 def client_error(code: str = "404") -> ClientError:
@@ -27,7 +29,7 @@ class FakeS3Client:
         self.lists = lists or {}
         self.head_calls: list[dict[str, str]] = []
         self.list_calls: list[dict[str, Any]] = []
-        self.download_calls: list[tuple[str, str, str]] = []
+        self.download_calls: list[tuple[str, str]] = []
 
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         self.head_calls.append({"Bucket": Bucket, "Key": Key})
@@ -43,17 +45,18 @@ class FakeS3Client:
         lookup = (kwargs["Bucket"], kwargs.get("Prefix", ""))
         return self.lists.get(lookup, {"KeyCount": 0})
 
-    def download_file(self, bucket: str, key: str, target: str) -> None:
-        self.download_calls.append((bucket, key, target))
+    def get_object(self, *, Bucket, Key):
+        self.download_calls.append((Bucket, Key))
+        return {"Body": BytesIO(b"contents")}
 
 
-def test_get_from_weburl_resolves_s3_object() -> None:
+def test_get_by_url_resolves_s3_object() -> None:
     fake_s3 = FakeS3Client(
         head_objects={("example-bucket", "path/file.csv"): {"ContentLength": 3}}
     )
     client = S3Client(client=fake_s3)
 
-    item = client.get_from_weburl("s3://example-bucket/path/file.csv")
+    item = client.get_by_url("s3://example-bucket/path/file.csv")
 
     assert item.bucket == "example-bucket"
     assert item.key == "path/file.csv"
@@ -69,11 +72,11 @@ def test_get_from_weburl_resolves_s3_object() -> None:
 def test_exported_source_round_trips_through_each_locator(tmp_path, key):
     fake = FakeS3Client(head_objects={("example-bucket", key): {}})
     client = S3Client(client=fake)
-    observed = (
+    observed = required(
         S3Item(client=client, bucket="example-bucket", key=key, is_directory=False)
         .to_catalog()
-        .sources["source"]
-    )
+        .sources
+    )["source"]
     assert observed.path == key
     if "?" in key:
         assert (
@@ -86,12 +89,14 @@ def test_exported_source_round_trips_through_each_locator(tmp_path, key):
         Location(
             path=observed.path,
             bucket="example-bucket",
-            serviceType="S3",
+            serviceType=ServiceType.S3,
             entityType="File",
         ),
-        Location(serviceId=observed.service_id, serviceType="S3", entityType="File"),
+        Location(
+            serviceId=observed.service_id, serviceType=ServiceType.S3, entityType="File"
+        ),
     ):
-        item = client.get_from_location(locator)
+        item = client.get_item(locator)
         item.download(tmp_path / "download.csv")
         assert item.id == f"example-bucket:{key}"
     assert fake.head_calls == [{"Bucket": "example-bucket", "Key": key}] * 3
@@ -102,9 +107,7 @@ def test_exported_source_round_trips_through_each_locator(tmp_path, key):
 def test_file_source_does_not_fall_back_to_a_prefix():
     fake = FakeS3Client(lists={("example-bucket", "archive/"): {"KeyCount": 1}})
     with pytest.raises(ClientError):
-        S3Client(client=fake).get_from_location(
-            Location(uri="s3://example-bucket/archive")
-        )
+        S3Client(client=fake).get_item(Location(uri="s3://example-bucket/archive"))
     assert fake.head_calls == [{"Bucket": "example-bucket", "Key": "archive"}]
     assert not fake.list_calls
 
@@ -119,11 +122,11 @@ def test_s3_item_move_is_explicitly_unsupported() -> None:
         item.move("new-parent")
 
 
-def test_get_from_weburl_resolves_bucket_root_as_directory() -> None:
+def test_get_by_url_resolves_bucket_root_as_directory() -> None:
     fake_s3 = FakeS3Client()
     client = S3Client(client=fake_s3)
 
-    item = client.get_from_weburl("s3://example-bucket")
+    item = client.get_by_url("s3://example-bucket")
 
     assert item.bucket == "example-bucket"
     assert item.key == ""
@@ -134,11 +137,11 @@ def test_get_from_weburl_resolves_bucket_root_as_directory() -> None:
     assert fake_s3.list_calls == []
 
 
-def test_get_from_weburl_resolves_trailing_slash_prefix_as_directory() -> None:
+def test_get_by_url_resolves_trailing_slash_prefix_as_directory() -> None:
     fake_s3 = FakeS3Client()
     client = S3Client(client=fake_s3)
 
-    item = client.get_from_weburl("s3://example-bucket/archive/")
+    item = client.get_by_url("s3://example-bucket/archive/")
 
     assert item.bucket == "example-bucket"
     assert item.key == "archive/"
@@ -149,7 +152,7 @@ def test_get_from_weburl_resolves_trailing_slash_prefix_as_directory() -> None:
     assert fake_s3.list_calls == []
 
 
-def test_get_from_weburl_resolves_prefix_after_missing_object() -> None:
+def test_get_by_url_resolves_prefix_after_missing_object() -> None:
     missing = client_error()
     fake_s3 = FakeS3Client(
         head_errors={("example-bucket", "archive"): missing},
@@ -157,7 +160,7 @@ def test_get_from_weburl_resolves_prefix_after_missing_object() -> None:
     )
     client = S3Client(client=fake_s3)
 
-    item = client.get_from_weburl("s3://example-bucket/archive")
+    item = client.get_by_url("s3://example-bucket/archive")
 
     assert item.bucket == "example-bucket"
     assert item.key == "archive/"
@@ -191,7 +194,7 @@ def test_client_get_from_path_resolves_bucket_root() -> None:
     assert item.is_directory
 
 
-def test_get_from_weburl_propagates_missing_object_and_prefix() -> None:
+def test_get_by_url_propagates_missing_object_and_prefix() -> None:
     missing = client_error()
     fake_s3 = FakeS3Client(
         head_errors={("example-bucket", "missing.csv"): missing},
@@ -200,7 +203,7 @@ def test_get_from_weburl_propagates_missing_object_and_prefix() -> None:
     client = S3Client(client=fake_s3)
 
     with pytest.raises(ClientError) as exc_info:
-        client.get_from_weburl("s3://example-bucket/missing.csv")
+        client.get_by_url("s3://example-bucket/missing.csv")
 
     assert exc_info.value is missing
     assert fake_s3.list_calls == [
@@ -239,7 +242,7 @@ def test_s3_item_children_are_loaded_from_prefix_listing() -> None:
     ]
 
 
-def test_s3_item_download_uses_boto3_download_file(tmp_path: Path) -> None:
+def test_s3_item_download_uses_the_exact_key(tmp_path: Path) -> None:
     fake_s3 = FakeS3Client()
     client = S3Client(client=fake_s3)
     item = S3Item(
@@ -249,11 +252,10 @@ def test_s3_item_download_uses_boto3_download_file(tmp_path: Path) -> None:
         is_directory=False,
     )
 
-    item.download(tmp_path)
+    item.download(target=tmp_path)
 
-    assert fake_s3.download_calls == [
-        ("example-bucket", "archive/file.txt", str(tmp_path / "file.txt"))
-    ]
+    assert fake_s3.download_calls == [("example-bucket", "archive/file.txt")]
+    assert (tmp_path / "file.txt").read_bytes() == b"contents"
 
 
 def test_s3_recursive_traversal_pages_and_synthesizes_directories() -> None:
@@ -310,33 +312,27 @@ def test_s3_recursive_traversal_pages_and_synthesizes_directories() -> None:
 def test_s3_push_preserves_the_exact_object_key_and_profile(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from fileroute.descriptor import save
+    from pydantic import ValidationError
+
+    from fileroute.clients import managed_clients
     from fileroute.models import Catalog, Location, Resource
     from fileroute.transfer import plan_push, push
 
     local = tmp_path / "schema.json"
     local.write_text("{}\n")
-    config = tmp_path / "catalog.yaml"
-    save(
-        Catalog(
-            resources={
-                "schema": Resource(
-                    path=local.name,
-                    targets={
-                        "archive": Location(
-                            path="s3://bucket/schemas/v%20.json", authProfile="writer"
-                        )
-                    },
-                )
-            }
-        ),
-        config,
+    authored = Location(path="s3://bucket/schemas/v%20.json", authProfile="writer")
+    catalog = Catalog(
+        resources={"schema": Resource(path=local.name, targets={"archive": authored})}
     )
     sdk = Mock()
     factory = Mock(return_value=S3Client(client=sdk, owns_client=True))
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", factory)
-    plan = plan_push(config, root=tmp_path)
-    assert plan[0].destination == "s3://bucket/schemas/v%20.json"
+    monkeypatch.setattr(S3Client, "open", factory)
+    plan = plan_push(catalog, root=tmp_path)
+    authored.path = "s3://other/key"
+    authored.auth_profile = "other"
+    for field in ("path", "remote_path", "bucket", "auth_profile"):
+        with pytest.raises(ValidationError, match="frozen"):
+            setattr(plan[0].location, field, "other")
     factory.assert_not_called()
 
     payloads = []
@@ -346,8 +342,15 @@ def test_s3_push_preserves_the_exact_object_key_and_profile(tmp_path, monkeypatc
         payloads.append((Path(filename).read_bytes(), bucket, key, ExtraArgs))
 
     sdk.upload_file.side_effect = capture
-    push(plan, profile="unused")
-    assert factory.call_args.args[0] == "writer"
+
+    with managed_clients() as get_client:
+        get_client(S3Client, "writer")
+        resolve = Mock(wraps=get_client)
+        (receipt,) = push(plan, profile="unused", get_client=resolve)
+        resolve.assert_called_once_with(S3Client, "writer")
+        assert receipt.destination == "s3://bucket/schemas/v%20.json"
+        sdk.close.assert_not_called()
+        factory.assert_called_once_with("writer", validate_profile=None)
     assert payloads == [
         (b"{}\n", "bucket", "schemas/v%20.json", {"ContentType": "application/json"})
     ]
@@ -383,7 +386,36 @@ def test_s3_push_rejects_ambiguous_keys_before_authentication(
         descriptor,
     )
     monkeypatch.setattr(
-        S3Client, "build_default", lambda: pytest.fail("authenticated during planning")
+        S3Client,
+        "open",
+        lambda profile=None, **kw: pytest.fail("authenticated during planning"),
     )
     with pytest.raises(ValueError):
         plan_push(descriptor, root=tmp_path)
+
+
+@pytest.mark.parametrize("error", [None, FileNotFoundError, ConnectionError])
+def test_exact_download_stages_literal_inventory_key(tmp_path, error):
+    class Body(BytesIO):
+        def read(self, size=-1, /):
+            if error and self.tell():
+                raise error
+            return super().read(size)
+
+    class Store:
+        def get_object(self, *, Bucket, Key):
+            assert (Bucket, Key) == ("bucket", "one two/%20")
+            if error is FileNotFoundError:
+                raise error
+            return {"Body": Body(b"new")}
+
+    destination = tmp_path / "output"
+    destination.write_bytes(b"old")
+    client = S3Client(client=Store())
+    if error:
+        with pytest.raises(error):
+            client.download_object("bucket", "one two/%20", destination)
+    else:
+        client.download_object("bucket", "one two/%20", destination)
+    assert destination.read_bytes() == (b"old" if error else b"new")
+    assert list(tmp_path.iterdir()) == [destination]

@@ -6,51 +6,56 @@ remote permissions and directory contents are checked during execution.
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
-from collections import Counter
-from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
-from hashlib import file_digest
 import json
 import mimetypes
 import os
 import shutil
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Any, Iterator, Literal
+from collections import Counter
+from collections.abc import Callable
+from contextlib import ExitStack, nullcontext
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path, PureWindowsPath
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from fileroute.models import Catalog, CatalogLink, Resource, Location, ServiceType
-from fileroute.clients import get_provider
+from pydantic import ConfigDict
+
+from fileroute.clients import ClientResolver, client_class_for, managed_clients
+from fileroute.clients._publication import BoundUpload, Publisher
 from fileroute.clients.base import BaseClient
-from fileroute.clients.googledrive import DEFAULT_EXPORTS
-from fileroute.descriptor import (
-    find,
-    load,
-    walk,
-    Counterpart,
-    EntityPath,
-    counterparts,
-    save,
-    local_path,
-    _local_artifact_path,
-    _match,
-)
-from fileroute.item import ServiceItem
-from fileroute.resolution import (
-    ResolvedLocation,
-    lookup_item,
-    target_address,
-    refresh_source,
-    source_address,
-)
 from fileroute.conversion import (
     ConversionResult,
     DocxToMarkdownRequest,
     MarkdownToDocxRequest,
     docx_to_markdown,
     markdown_to_docx,
+)
+from fileroute.descriptor import (
+    Counterpart,
+    EntityPath,
+    _file_sha256,
+    _local_artifact_path,
+    _match,
+    counterparts,
+    find,
+    load,
+    local_path,
+    save,
+    walk,
+)
+from fileroute.item import ServiceItem
+from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
+from fileroute.resolution import (
+    ResolvedLocation,
+    check_source_boundaries,
+    destination_key,
+    lookup_item,
+    refresh_source,
+    source_address,
 )
 
 DocumentConversion = Literal["docx-to-md", "md-to-docx"]
@@ -155,11 +160,6 @@ class PushReceipt:
     error: str | None = None
     report: Path | None = None
     conversion: DocumentConversion | None = None
-
-
-def _file_sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
 
 
 def _report(receipt: PullReceipt | PushReceipt) -> None:
@@ -280,8 +280,10 @@ def plan_pull(
     document = _catalog(descriptor)
     selected, rows = _scope(document, selector, recursive)
     descriptors = {
-        row.origin_descriptor for row in walk(document, include_self=True)
-    } - {None}
+        row.origin_descriptor
+        for row in walk(document, include_self=True)
+        if row.origin_descriptor is not None
+    }
     entries = []
     for row in rows:
         entity = row.model
@@ -302,7 +304,8 @@ def plan_pull(
         if not routes:
             continue
         if recursive and (
-            not entity.sources
+            not isinstance(entity, Catalog)
+            or not entity.sources
             or any(route.owner != row.name_path for route in routes.values())
         ):
             raise ValueError("Recursive pull requires a source on the selected catalog")
@@ -323,9 +326,6 @@ def plan_pull(
                 f"Source {field} {locator!r} is not a supported provider address; provenance alone cannot be pulled"
             )
         service = address.service_type
-        provider = get_provider(service)
-        if not provider.capabilities.supports_download:
-            raise ValueError(f"Pull is not implemented for {service}")
         local = _local_artifact_path(row.effective_path, root)
         directory = isinstance(entity, Catalog)
         if any(
@@ -381,43 +381,6 @@ def plan_pull(
     return tuple(entries)
 
 
-@contextmanager
-def _transfer_clients(
-    entries: tuple[PullEntry, ...] | tuple[PushEntry, ...], *, profile: str | None
-) -> Iterator[dict[tuple[ServiceType, str | None], BaseClient]]:
-    """Prepare each selected client before transfers and close it on scope exit."""
-    keys = (
-        (
-            entry.service_type,
-            (entry.location.auth_profile if entry.location is not None else None)
-            or profile,
-        )
-        for entry in entries
-    )
-    with _location_clients(keys) as clients:
-        yield clients
-
-
-@contextmanager
-def _location_clients(
-    keys: Iterator[tuple[ServiceType, str | None]],
-) -> Iterator[dict[tuple[ServiceType, str | None], BaseClient]]:
-    """Open each distinct provider/profile pair and close it on scope exit."""
-    with ExitStack() as stack:
-        clients: dict[tuple[ServiceType, str | None], BaseClient] = {}
-        for key in keys:
-            service_type, selected = key
-            if key not in clients:
-                if selected is None:
-                    clients[key] = get_provider(service_type).build_default()
-                else:
-                    from fileroute.auth.profiles import build_profile_client
-
-                    clients[key] = build_profile_client(selected, service_type)
-                stack.callback(clients[key].close)
-        yield clients
-
-
 def _source_name(item: Any, entry: PullEntry) -> str:
     name = str(getattr(item, "name", None) or entry.local.name)
     if (
@@ -429,7 +392,9 @@ def _source_name(item: Any, entry: PullEntry) -> str:
     mime = getattr(item, "mime_type", None)
     # Google Workspace downloads are exported using the provider's default
     # export format; displayed extensions do not determine the exported bytes.
-    exported_mime = DEFAULT_EXPORTS.get(mime)
+    exported_mime = (
+        client_class_for(entry.service_type).export_formats.get(mime) if mime else None
+    )
     extension = (
         mimetypes.guess_extension(exported_mime)
         if exported_mime
@@ -448,7 +413,11 @@ def _pull_conversion(
     if entry.directory:
         return None
     mime = getattr(item, "mime_type", None)
-    exported = DEFAULT_EXPORTS.get(mime, mime)
+    exported = (
+        client_class_for(entry.service_type).export_formats.get(mime, mime)
+        if mime
+        else None
+    )
     extension = mimetypes.guess_extension(exported) if exported else None
     address = source_address(entry.location) if entry.location is not None else None
     source_format = (
@@ -477,34 +446,21 @@ def _source_id(item: Any) -> str | None:
     return str(identifier) if identifier is not None else None
 
 
-def _check_source_boundaries(
-    client: BaseClient, item: ServiceItem, boundaries: tuple[Location, ...]
-) -> None:
-    for loc in reversed(boundaries):
-        boundary = lookup_item(client, loc)
-        _require_descendant(client, item, boundary)
-        item = boundary
-
-
 def _pull_item(client: BaseClient, entry: PullEntry) -> ServiceItem:
     if entry.location is None:
-        return client.get_from_weburl(entry.remote)
+        return client.get_by_url(entry.remote)
     item = lookup_item(client, entry.location)
     if entry.route:
-        _check_source_boundaries(client, item, entry.route.boundaries)
+        check_source_boundaries(client, item, entry.route.boundaries)
         if entry.route.relative:
             root = item
             item = root.get_path(entry.route.relative)
-            _require_descendant(client, item, root)
+            item.require_descendant_of(root)
     return item
 
 
 def _source_version(item: Any) -> str | None:
-    version = getattr(item, "version", None) or getattr(item, "_version", None)
-    if version is None:
-        payload = getattr(item, "_api_payload", {})
-        if isinstance(payload, dict):
-            version = payload.get("version") or payload.get("eTag")
+    version = getattr(item, "version", None)
     return str(version) if version is not None else None
 
 
@@ -519,9 +475,10 @@ def _write_pull_source(
     document = load(entry.origin_descriptor)
     parent_pointer, _, name = entry.source_pointer.rpartition("/sources/")
     parent = find(document, parent_pointer or "$")
-    if not isinstance(parent, (Catalog, Resource)) or name not in parent.sources:
+    sources = parent.sources if isinstance(parent, (Catalog, Resource)) else None
+    if not sources or name not in sources:
         raise ValueError(f"Pulled source no longer exists: {entry.source_pointer}")
-    source = parent.sources[name]
+    source = sources[name]
     expected = source_address(entry.location)
     current = source_address(source)
     # Companion observations may change; the authored binding and auth must not.
@@ -540,7 +497,7 @@ def _write_pull_source(
     updated.last_pull_date_time = datetime.fromisoformat(
         completed_at.replace("Z", "+00:00")
     )
-    parent.sources[name] = updated
+    sources[name] = updated
     save(document, entry.origin_descriptor)
 
 
@@ -591,15 +548,19 @@ def pull(
         raise ValueError("Pull output overlaps a descriptor")
     execution = _run_directory(run_dir, "pull")
     receipts = []
-    with _transfer_clients(entries, profile=profile) as clients, ExitStack() as staging:
+    with managed_clients() as get_client, ExitStack() as staging:
         files = []
         observations: dict[PullEntry, ResolvedLocation | None] = {}
         destinations = set()
+        # Authenticate the full batch before reading any source.
+        sources = []
         for entry in entries:
-            selected = (
-                entry.location.auth_profile if entry.location is not None else None
-            ) or profile
-            client = clients[(entry.service_type, selected)]
+            name = (entry.location.auth_profile if entry.location else None) or profile
+            sources.append((
+                entry,
+                get_client(client_class_for(entry.service_type), name),
+            ))
+        for entry, client in sources:
             item = _pull_item(client, entry)
             if item.is_directory != entry.directory:
                 raise ValueError(
@@ -619,9 +580,9 @@ def pull(
                     target = local_path(
                         str(relative), entry.local, reject_symlinks=True
                     )
-                    files.append((child, target, entry, None))
+                    files.append((child, target, entry, None, client))
                 if len(files) == start:
-                    files.append((item, entry.local, entry, None))
+                    files.append((item, entry.local, entry, None, client))
             else:
                 files.append((
                     item,
@@ -630,8 +591,9 @@ def pull(
                     ),
                     entry,
                     _pull_conversion(item, entry.local, entry),
+                    client,
                 ))
-        for item, target, entry, conversion in files:
+        for item, target, entry, conversion, _ in files:
             if target in destinations or (
                 target.exists() and target.is_dir() != item.is_directory
             ):
@@ -642,7 +604,7 @@ def pull(
         for target in destinations:
             if any(parent in destinations for parent in target.parents):
                 raise ValueError(f"File and directory destinations overlap: {target}")
-        for _, target, _, conversion in files:
+        for _, target, _, conversion, _ in files:
             if conversion == "docx-to-md":
                 bundle = target.parent / f"{target.stem}.assets"
                 if any(
@@ -652,9 +614,9 @@ def pull(
                     raise ValueError(
                         f"Pull destination overlaps retained review assets: {bundle}"
                     )
-        remaining = Counter(entry for _, _, entry, _ in files)
+        remaining = Counter(entry for _, _, entry, _, _ in files)
         receipt_indices: dict[PullEntry, list[int]] = {}
-        for index, (item, target, entry, conversion) in enumerate(files):
+        for index, (item, target, entry, conversion, reader) in enumerate(files):
             directory = execution / f"{index:04d}" if execution is not None else None
             source = entry.location if not entry.directory else None
             observed = (
@@ -712,12 +674,8 @@ def pull(
                     receipt = replace(receipt, raw_source=raw)
                     item.download(raw)
                     if receipt.source_version is not None:
-                        profile_key = (
-                            entry.location.auth_profile if entry.location else None
-                        ) or profile
-                        reader = clients[(entry.service_type, profile_key)]
                         if entry.directory:
-                            fresh = reader.get_from_weburl(item.source_url)
+                            fresh = reader.get_by_url(item.source_url)
                         else:
                             fresh = _pull_item(reader, entry)
                         if (
@@ -785,64 +743,69 @@ def pull(
     return tuple(receipts)
 
 
+class _PlannedLocation(Location):
+    """A detached copy of a validated locator. Catalog edits require a new plan."""
+
+    model_config = ConfigDict(frozen=True)
+
+    @classmethod
+    def pin(cls, location: Location) -> "_PlannedLocation":
+        return cls.model_validate(location.model_dump(exclude_unset=True))
+
+
 @dataclass(frozen=True)
 class PushEntry:
+    """Immutable upload route and local input path. Replan to change the target."""
+
     local: Path
-    remote: str
-    relative: Path
-    service_type: ServiceType
-    direct_file: bool = False
-    location: Location | None = field(default=None, compare=False, repr=False)
-    root: Path | None = None
+    route: Counterpart = field(compare=False)
+    relative: Path | None
+    _key: tuple = field(init=False, repr=False)
     resource: str | None = None
     conversion: DocumentConversion | None = None
 
-    route: Counterpart | None = field(default=None, compare=False, repr=False)
+    def __post_init__(self) -> None:
+        if self.relative is not None and (
+            self.relative.is_absolute()
+            or ".." in self.relative.parts
+            or not self.relative.name
+        ):
+            raise ValueError(f"Unsafe relative upload path: {self.relative}")
+        route = replace(
+            self.route,
+            location=_PlannedLocation.pin(self.route.location),
+            address=_PlannedLocation.pin(self.location),
+            boundaries=tuple(map(_PlannedLocation.pin, self.route.boundaries)),
+        )
+        object.__setattr__(self, "route", route)
+        object.__setattr__(self, "_key", destination_key(self.location, self.relative))
+        client_class_for(self.service_type)._validate_upload(
+            self.location, self.relative, None if self.conversion else self.local
+        )
+
+    @property
+    def location(self) -> Location:
+        if self.route.address is None:
+            raise ValueError("Upload requires a resolved target")
+        return self.route.address
+
+    @property
+    def service_type(self) -> ServiceType:
+        service = self.location.service_type
+        if service is None:
+            raise ValueError("Missing upload provider")
+        return service
 
     @property
     def destination(self) -> str:
-        if self.service_type is ServiceType.S3 and self.location is not None:
+        if self.service_type is ServiceType.S3:
             return f"s3://{self.location.bucket}/{self.location.remote_path}"
-        if self.service_type is ServiceType.GOOGLE_DRIVE and not self.direct_file:
-            # A Drive folder URL is an ID, not a hierarchical URL prefix.
-            return f"{self.remote} :: {self.relative.as_posix()}"
-        return (
-            self.remote
-            if self.direct_file
-            else f"{self.remote.rstrip('/')}/{quote(self.relative.as_posix(), safe='/')}"
-        )
-
-
-def _destination_key(entry: PushEntry) -> str:
-    """Remote identities stay independent of authentication and processing state."""
-    loc = entry.location
-    if loc and loc.service_id and entry.service_type != ServiceType.S3:
-        return repr((
-            entry.service_type,
-            loc.drive_id,
-            loc.service_id,
-            None if entry.direct_file else entry.relative.as_posix(),
-        ))
-    if (
-        loc
-        and loc.remote_path
-        and loc.path
-        and "://" not in loc.path
-        and entry.service_type != ServiceType.S3
-    ):
-        return repr((
-            entry.service_type,
-            loc.site_id or loc.site,
-            loc.drive_id or loc.drive,
-            loc.root_id,
-            loc.remote_path,
-            None if entry.direct_file else entry.relative.as_posix(),
-        ))
-    return (
-        unquote(entry.destination).casefold()
-        if entry.service_type is ServiceType.SHAREPOINT
-        else entry.destination
-    )
+        remote = self.route.location.target_path()
+        if self.relative is None:
+            return remote
+        if self.service_type is ServiceType.GOOGLE_DRIVE:
+            return f"{remote} :: {self.relative.as_posix()}"
+        return f"{remote.rstrip('/')}/{quote(self.relative.as_posix(), safe='/')}"
 
 
 def plan_push(
@@ -866,7 +829,7 @@ def plan_push(
     document = _catalog(descriptor)
     selected, rows = _scope(document, selector, recursive)
     entries: list[PushEntry] = []
-    destinations: dict[str, PushEntry] = {}
+    destinations: dict[tuple, PushEntry] = {}
 
     def add(
         local: Path, relative: Path | None, resource: str | None, route: Counterpart
@@ -877,25 +840,7 @@ def plan_push(
             )
         target = route.address
         assert target is not None
-        service = target.service_type
-        provider = get_provider(service)
-        if not provider.capabilities.supports_upload:
-            raise ValueError(f"Upload is not implemented for {service}")
         target_path = route.location.target_path()
-        url = urlparse(target_path)
-        if (url.query or url.fragment) and not (
-            service is ServiceType.GOOGLE_DRIVE and provider.recognizes_url(target_path)
-        ):
-            raise ValueError(
-                "Upload needs a direct folder/file URL without a query or fragment"
-            )
-        if (
-            "your-tenant" in target_path.casefold()
-            or "your-site" in target_path.casefold()
-        ):
-            raise ValueError(
-                "Replace the SharePoint placeholder target before uploading"
-            )
         if not local.is_file():
             raise ValueError(f"Upload input must be a file: {local}")
         conversion = _document_conversion(
@@ -903,64 +848,12 @@ def plan_push(
             _location_format(target, target_path),
             direction="push",
         )
-        if (
-            service is ServiceType.SHAREPOINT
-            and conversion is None
-            and local.stat().st_size > 250_000_000
-        ):
-            raise ValueError(
-                f"File exceeds Microsoft Graph's 250 MB PUT limit: {local}"
-            )
-        if (
-            service is ServiceType.GOOGLE_DRIVE
-            and target.entity_type == "File"
-            and "/folders/" in url.path
-        ):
-            raise ValueError(
-                f"Google Drive folder URL cannot be a file target: {target.path}"
-            )
-        direct = relative is None
-        if service is ServiceType.S3:
-            if not direct:
-                raise ValueError("S3 push requires explicit file targets")
-            from fileroute.clients.s3 import S3Client
-
-            _, object_key = S3Client._target_bucket_key(target, exact_file=True)
-            relative = Path(object_key.rsplit("/", 1)[-1])
-        if direct:
-            if service is ServiceType.GOOGLE_DRIVE:
-                if not target.service_id and target.entity_type != "File":
-                    raise ValueError(
-                        f"Google Drive file target {target.path!r} needs an ID; "
-                        "use a file URL or a folder target to create a file"
-                    )
-                # File URLs end in /view or /edit, neither is a filename.
-                relative = Path(local.name)
-            elif relative is None:
-                name = unquote(url.path.rsplit("/", 1)[-1])
-                if not name or name in {".", ".."} or "/" in name or "\\" in name:
-                    raise ValueError(f"Invalid remote file path: {target.path}")
-                relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"Unsafe relative upload path: {relative}")
-        if not direct and conversion:
+        if relative is not None and conversion:
             relative = relative.with_suffix(
                 ".docx" if conversion == "md-to-docx" else ".md"
             )
-        entry = PushEntry(
-            local,
-            target_path,
-            relative,
-            service,
-            direct,
-            target,
-            root,
-            resource,
-            conversion=conversion,
-            route=route,
-        )
-        # Decoding catches authored aliases for the same remote file.
-        key = _destination_key(entry)
+        entry = PushEntry(local, route, relative, resource, conversion)
+        key = entry._key
         if key in destinations:
             prior = destinations[key]
             if (
@@ -973,7 +866,7 @@ def plan_push(
                 raise ValueError(
                     "Conflicting authentication profiles for one destination"
                 )
-            if prior.route.boundaries == route.boundaries:
+            if prior.route.boundaries == entry.route.boundaries:
                 return
             # Keep both until execution has verified both sets of ancestors.
         destinations[key] = entry
@@ -981,6 +874,7 @@ def plan_push(
 
     for row in rows:
         if recursive and row is selected:
+            assert row.effective_path is not None
             directory = _local_artifact_path(row.effective_path, root)
             if not directory.is_dir():
                 raise ValueError(f"Upload directory missing: {directory}")
@@ -1008,6 +902,7 @@ def plan_push(
                 raise ValueError(
                     "resourcePathTemplate is supported only on discovery sources"
                 )
+            assert row.effective_path is not None
             local = _local_artifact_path(row.effective_path, root)
             if not local.exists():
                 raise ValueError(f"Upload input missing: {row.effective_path}")
@@ -1020,11 +915,7 @@ def plan_push(
                 raise ValueError(
                     "A stable ID target requires entityType File or Directory"
                 )
-            folder = (
-                target.entity_type in {"Directory", "Container"}
-                or target.service_type is ServiceType.GOOGLE_DRIVE
-                and "/folders/" in (target.path or "")
-            )
+            folder = target.entity_type in {"Directory", "Container"}
             relative = (
                 Path(route.relative)
                 if route.relative
@@ -1040,147 +931,39 @@ def plan_push(
     return tuple(entries)
 
 
-def _require_descendant(
-    client: BaseClient, item: ServiceItem, root: ServiceItem
-) -> None:
-    if not root.is_directory or item.service_type != root.service_type:
-        raise ValueError("Collection root type or provider differs")
-    if root.service_type == ServiceType.S3:
-        if item.bucket == root.bucket and item.key.startswith(
-            root.key.rstrip("/") + "/" if root.key else ""
-        ):
-            return
-    else:
-        seen = set()
-        current = item
-        while current.id and current.id not in seen:
-            if (
-                root.service_type == ServiceType.SHAREPOINT
-                and current._drive_id != root._drive_id
-            ):
-                break
-            if current.id == root.id:
-                return
-            seen.add(current.id)
-            parent = current.parent_id
-            if not parent:
-                break
-            if root.service_type == ServiceType.SHAREPOINT:
-                current = client.get_from_id(parent, drive_id=root._drive_id)
-            else:
-                current = client.get_from_id(parent)
-            if current.id != parent or not current.is_directory:
-                break
-    raise ValueError("Could not verify item within its named collection")
-
-
 def _bound_target(
-    file: PushEntry, client: BaseClient, *, compare_aliases: bool = False
-) -> tuple[PushEntry, str]:
-    """Validate each scoped destination without creating folders or uploading bytes."""
-    route = file.route
+    file: PushEntry, client: Publisher, *, compare_aliases: bool
+) -> BoundUpload:
+    route, address = file.route, file.location
+    exact_id = file.relative is None and address.service_id
     if (
-        not route
-        or not (
-            route.relative
-            or route.boundaries
-            or (compare_aliases and not (file.direct_file and file.location.service_id))
-            or (
-                file.direct_file
-                and file.service_type == ServiceType.GOOGLE_DRIVE
-                and not file.location.service_id
-            )
+        route.boundaries
+        or route.relative
+        or (compare_aliases and not exact_id)
+        or (
+            file.relative is None
+            and file.service_type is ServiceType.GOOGLE_DRIVE
+            and not exact_id
         )
-        or file.service_type == ServiceType.S3
     ):
-        return file, _destination_key(file)
-    from fileroute.exceptions import GraphApiDriveError
-
-    address = file.location
-    assert address is not None
-    relative = file.relative
-    try:
-        item = client.get_from_location(address)
-    except (FileNotFoundError, GraphApiDriveError) as exc:
-        if isinstance(exc, GraphApiDriveError) and exc.status_code != 404:
-            raise
-        if not file.direct_file or address.service_id or not address.remote_path:
-            raise
-        parent, _, name = address.remote_path.rpartition("/")
-        relative = Path(name)
-        parent_address = address.model_copy(
-            update={"remote_path": parent, "entity_type": "Directory"}
-        )
-        item = client.get_from_location(parent_address)
-    else:
-        if (
-            file.direct_file
-            and item.is_directory
-            or not file.direct_file
-            and not item.is_directory
-        ):
-            raise ValueError("Target kind differs from the planned destination")
-    if address.service_id and item.id != address.service_id:
-        raise ValueError("Target item differs from the authored ID")
-    if item.service_type != file.service_type:
-        raise ValueError("Target provider differs from the authored location")
-    previous = None
-    for boundary in route.boundaries:
-        boundary_address = target_address(boundary)
-        root = client.get_from_location(boundary_address)
-        if not root.is_directory or (
-            boundary_address.service_id and root.id != boundary_address.service_id
-        ):
-            raise ValueError("Target collection identity or type differs")
-        if previous is not None:
-            _require_descendant(client, root, previous)
-        previous = root
-    if previous is not None:
-        _require_descendant(client, item, previous)
-    if item.is_directory:
-        for i, part in enumerate(relative.parts):
-            try:
-                child = item.get_path(part)
-            except FileNotFoundError:
-                relative = Path(*relative.parts[i:])
-                break
-            if child.parent_id != item.id:
-                raise ValueError("Provider child is outside its expected parent")
-            if child.is_directory != (i + 1 < len(relative.parts)):
-                raise ValueError(
-                    "Destination path is occupied by a different item type"
-                )
-            item = child
-    if not item.id:
-        raise ValueError("Cannot bind publication to an unidentified item")
-    binding = Location(
-        service_id=item.id,
-        service_type=file.service_type,
-        entity_type="Directory" if item.is_directory else "File",
-        drive_id=getattr(item, "_drive_id", None),
-        auth_profile=address.auth_profile,
-    )
-    bound = replace(
-        file, location=binding, relative=relative, direct_file=not item.is_directory
-    )
-    return bound, _destination_key(bound)
+        return client._bind_upload(address, file.relative, route.boundaries)
+    return BoundUpload(address, file.relative)
 
 
 def _push_conversion(file: PushEntry, client: BaseClient) -> DocumentConversion | None:
     if file.conversion:
         return file.conversion
-    target_format = _location_format(file.location, file.remote)
+    target_format = _location_format(file.location, file.route.location.target_path())
     source_format = _document_format(file.local)
     if (
         target_format is None
         and source_format is not None
         and file.service_type is ServiceType.GOOGLE_DRIVE
-        and file.direct_file
-        and file.location is not None
+        and file.relative is None
     ):
         # Exact Drive URLs carry stable IDs, not names. Resolve the existing
         # target's metadata without changing the ID or treating /view as a name.
-        target = client.get_from_location(file.location)
+        target = client.get_item(file.location)
         target_format = _document_format(target.name)
     return _document_conversion(source_format, target_format, direction="push")
 
@@ -1190,10 +973,12 @@ def push(
     *,
     profile: str | None = None,
     run_dir: Path | None = None,
+    get_client: ClientResolver | None = None,
 ) -> tuple[PushReceipt, ...]:
     """Publish a plan using location profiles ahead of the run's default.
 
-    All selected profiles are checked before uploading any bytes. Unnamed
+    Pass get_client from managed_clients to reuse already validated identities.
+    Borrowed clients remain owned by that context. All selected profiles are checked before uploading any bytes. Unnamed
     locations/runs retain legacy credentials. Files outside the plan are never
     deleted, and planning never loads authentication configuration.
     Each upload reads a private, prepared payload. Receipt hashes identify those
@@ -1203,20 +988,20 @@ def push(
     """
     if not files:
         return ()
-    if any(
-        "your-tenant" in file.remote.casefold() or "your-site" in file.remote.casefold()
-        for file in files
-    ):
-        raise ValueError("Replace the SharePoint placeholder target before uploading")
     execution = _run_directory(run_dir, "push")
     with (
-        _transfer_clients(files, profile=profile) as clients,
+        managed_clients() if get_client is None else nullcontext(get_client) as acquire,
         TemporaryDirectory(prefix="fileroute-push-") as temporary,
     ):
-        prepared: list[tuple[PushEntry, PushReceipt]] = []
-        destinations: dict[str, tuple[str, str | None]] = {}
-        providers = [entry.service_type for entry in files]
-        for index, file in enumerate(files):
+        targets = []
+        for file in files:
+            selected = file.location.auth_profile or profile
+            client = acquire(client_class_for(file.service_type), selected)
+            targets.append((file, client, selected))
+        prepared: list[tuple[Callable[[], ServiceItem], PushReceipt]] = []
+        destinations: dict[tuple, tuple[str, str | None]] = {}
+        providers = Counter(entry.service_type for entry in files)
+        for index, (file, client, selected) in enumerate(targets):
             directory = execution / f"{index:04d}" if execution else None
             receipt = PushReceipt(
                 resource=file.resource,
@@ -1230,18 +1015,7 @@ def push(
                 report=directory / "receipt.json" if directory else None,
             )
             try:
-                if (
-                    file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
-                    and file.direct_file
-                    and file.location is None
-                ):
-                    raise ValueError("Exact file upload requires a resolved target")
-                selected = (
-                    file.location.auth_profile if file.location is not None else None
-                ) or profile
-                conversion = _push_conversion(
-                    file, clients[(file.service_type, selected)]
-                )
+                conversion = _push_conversion(file, client)
                 work = Path(temporary) / f"{index:04d}"
                 work.mkdir()
                 if conversion:
@@ -1256,25 +1030,15 @@ def push(
                     output = work / file.local.name
                     shutil.copyfile(file.local, output)
                     input_hash = output_hash = _file_sha256(output)
-                effective = replace(file, local=output, conversion=conversion)
-                if (
-                    effective.service_type is ServiceType.SHAREPOINT
-                    and output.stat().st_size > 250_000_000
-                ):
-                    raise ValueError(
-                        f"File exceeds Microsoft Graph's 250 MB PUT limit: {output}"
-                    )
-                effective, key = _bound_target(
-                    effective,
-                    clients[(file.service_type, selected)],
-                    compare_aliases=providers.count(file.service_type) > 1,
+                client_class_for(file.service_type)._validate_payload(output)
+                bound = _bound_target(
+                    file, client, compare_aliases=providers[file.service_type] > 1
                 )
+                key = bound.key
                 if key in destinations:
                     if destinations[key] == (output_hash, selected):
                         continue
-                    raise ValueError(
-                        f"Multiple publications target {effective.destination}"
-                    )
+                    raise ValueError(f"Multiple publications target {file.destination}")
                 destinations[key] = (output_hash, selected)
                 retained = output
                 if directory:
@@ -1293,47 +1057,13 @@ def push(
                 _report(replace(receipt, error=str(exc)))
                 raise
             _report(receipt)
-            prepared.append((effective, receipt))
+            prepared.append((partial(client._upload, bound, output), receipt))
         results = []
-        for file, receipt in prepared:
-            selected = (
-                file.location.auth_profile if file.location is not None else None
-            ) or profile
-            client = clients[(file.service_type, selected)]
+        for publish, receipt in prepared:
             receipt = replace(receipt, outcome="unknown", stage="upload")
             _report(receipt)
             try:
-                if file.direct_file and (
-                    file.service_type in {ServiceType.GOOGLE_DRIVE, ServiceType.S3}
-                    or file.location
-                    and file.location.service_id
-                ):
-                    assert (
-                        file.location is not None
-                    )  # Checked during batch preparation.
-                    client.upload_to_file(file.location, file.local)
-                else:
-                    folder = (
-                        file.remote.rsplit("/", 1)[0]
-                        if file.direct_file
-                        else file.remote
-                    )
-                    if file.location is not None and hasattr(
-                        client, "upload_to_location"
-                    ):
-                        location = file.location.model_copy(deep=True)
-                        if file.direct_file:
-                            location.path = folder
-                            location.service_id = (
-                                None  # Exact file ID is not a folder ID.
-                            )
-                            if location.remote_path is not None:
-                                location.remote_path = location.remote_path.rpartition(
-                                    "/"
-                                )[0]
-                        client.upload_to_location(location, file.relative, file.local)
-                    else:
-                        client.upload_to_folder(folder, file.relative, file.local)
+                publish()
             except Exception as exc:
                 _report(replace(receipt, error=str(exc)))
                 raise

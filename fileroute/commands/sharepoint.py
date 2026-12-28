@@ -24,16 +24,17 @@ def columns(
     ),
 ) -> None:
     """Print list identity and column definitions as JSON without reading items or file contents."""
-    from fileroute.clients.sharepoint import SharepointList
+    from fileroute.clients.sharepoint import SharePointClient, SharePointList
 
     with metadata_client(url, profile, config, sharepoint_only=True) as (
         client,
         source,
     ):
-        if not isinstance(source, SharepointList):
+        assert isinstance(client, SharePointClient)
+        if not isinstance(source, SharePointList):
             if source.entity_type != "Directory":
                 raise typer.BadParameter("Use a list, document library or folder URL.")
-            source = SharepointList(
+            source = SharePointList(
                 source.context["site_id"],
                 client.library_list_id(source.context["drive_id"]),
             )

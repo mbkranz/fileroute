@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, contextmanager
 import os
-from pathlib import Path
 import tempfile
 import time
-from typing import Iterator
+from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
+from typing import Generator
 
+from google.auth.external_account_authorized_user import (
+    Credentials as ExternalCredentials,
+)
 from google.oauth2.credentials import Credentials as UserCredentials
 
 
@@ -41,7 +44,7 @@ def atomic_private_write(path: Path, content: str) -> None:
 
 
 @contextmanager
-def private_file_lock(path: Path, *, timeout: float = 10.0) -> Iterator[None]:
+def private_file_lock(path: Path, *, timeout: float = 10.0) -> Generator[None, None, None]:
     """Serialize local updates with an exclusive lock file and bounded waiting.
 
     A terminated process can leave a stale lock. Report its path rather than
@@ -83,7 +86,7 @@ class JsonTokenStore:
             return None
         return UserCredentials.from_authorized_user_file(str(self.path))
 
-    def save(self, creds: UserCredentials) -> None:
+    def save(self, creds: UserCredentials | ExternalCredentials) -> None:
         atomic_private_write(self.path, creds.to_json())
 
 

@@ -3,9 +3,9 @@
 import subprocess
 import sys
 
+import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
-import pytest
 from typer.testing import CliRunner
 
 from fileroute.cli import app
@@ -86,18 +86,19 @@ def test_removed_python_conversion_flags_fail_before_writes(tmp_path):
             path="input.docx",
             to="markdown",
         )
-    with pytest.raises(TypeError, match="to_markdown"):
-        discover_report(descriptor, to_markdown=True)
+    from inspect import signature
+
+    assert "to_markdown" not in signature(discover_report).parameters
     with pytest.raises(ValidationError, match="to_markdown"):
-        DiscoveryRequest(descriptor=descriptor, to_markdown=True)
+        DiscoveryRequest.model_validate({"descriptor": descriptor, "to_markdown": True})
     with pytest.raises(ValidationError, match="to_markdown"):
-        ReconcileDiscoveryRequest(
-            catalog=Catalog(),
-            scans=[],
-            descriptor=descriptor,
-            root=tmp_path,
-            to_markdown=True,
-        )
+        ReconcileDiscoveryRequest.model_validate({
+            "catalog": Catalog(),
+            "scans": [],
+            "descriptor": descriptor,
+            "root": tmp_path,
+            "to_markdown": True,
+        })
     assert list(tmp_path.iterdir()) == []
 
 

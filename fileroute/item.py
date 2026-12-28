@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-import re
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterable, Iterator
 
 from fileroute.exceptions import AmbiguousPathError
-from fileroute.models import Catalog, Resource, Location, ServiceType
+from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
 
 if TYPE_CHECKING:
     from fileroute.resolution import ResolvedLocation
@@ -45,7 +45,7 @@ class _TraversalIndex:
         item._traversal_index = self
 
     def add_children(
-        self, parent: "ServiceItem", children: list["ServiceItem"]
+        self, parent: "ServiceItem", children: Iterable[ServiceItem]
     ) -> list["ServiceItem"]:
         ordered = sorted(
             children, key=lambda item: (item.path, item.name, str(item.id))
@@ -65,6 +65,9 @@ class _TraversalIndex:
 
 class ServiceItem(ABC):
     """Base interface for files and directories in a remote service."""
+
+    _traversal_index: _TraversalIndex | None = None
+    _traversal_parent_id: str | None = None
 
     def __repr__(self) -> str:
 
@@ -140,22 +143,22 @@ class ServiceItem(ABC):
         )
 
     @property
-    def parent(self) -> "ServiceItem" | None:
+    def parent(self) -> ServiceItem | None:
         """Best-known parent item from the active traversal snapshot."""
         parent_id = self.parent_id
         if parent_id is None:
             return None
-        index = getattr(self, "_traversal_index", None)
+        index = self._traversal_index
         if index is None:
             return None
         return index.items_by_id.get(str(parent_id))
 
     def _indexed_children(self) -> list["ServiceItem"] | None:
-        index = getattr(self, "_traversal_index", None)
+        index = self._traversal_index
         return index.children(self) if index is not None else None
 
-    def _cache_children(self, children: list["ServiceItem"]) -> list["ServiceItem"]:
-        index = getattr(self, "_traversal_index", None) or _TraversalIndex()
+    def _cache_children(self, children: Iterable[ServiceItem]) -> list["ServiceItem"]:
+        index = self._traversal_index or _TraversalIndex()
         return index.add_children(self, children)
 
     def _resolve_children(self, name: str) -> list["ServiceItem"]:
@@ -171,8 +174,8 @@ class ServiceItem(ABC):
                 descendants.extend(child._scan_descendants())
         return descendants
 
-    def _cache_descendants(self, descendants: list["ServiceItem"]) -> None:
-        index = getattr(self, "_traversal_index", None) or _TraversalIndex()
+    def _cache_descendants(self, descendants: list["ServiceItem"]) -> _TraversalIndex:
+        index = self._traversal_index or _TraversalIndex()
         index.add(self)
         by_parent_id: dict[str, list[ServiceItem]] = {}
 
@@ -193,14 +196,55 @@ class ServiceItem(ABC):
                 index.children_by_id.setdefault(str(item.id), [])
         index.children_by_id.setdefault(str(self.id), [])
         index.scanned_roots.add(str(self.id))
+        return index
 
     def _invalidate_traversal(self) -> None:
-        index = getattr(self, "_traversal_index", None)
+        index = self._traversal_index
         if index is None:
             return
         for item in index.items_by_id.values():
             item._traversal_index = None
         self._traversal_index = None
+
+    @property
+    def drive_id(self) -> str | None:
+        """Provider namespace, when present."""
+        return None
+
+    @property
+    def version(self) -> str | None:
+        """Observed change token. Historical version IDs are provider-specific."""
+        return None
+
+    def _ancestor(self, parent_id: str) -> ServiceItem:
+        raise NotImplementedError("Provider must resolve the parent by ID")
+
+    def require_descendant_of(self, root: ServiceItem) -> None:
+        """Prove the live parent chain including the collection itself."""
+        if not root.is_directory or self.service_type != root.service_type:
+            raise ValueError("Collection root type or provider differs")
+        current = self
+        seen = set()
+        while (
+            current.id and current.id not in seen and current.drive_id == root.drive_id
+        ):
+            if current.id == root.id:
+                return
+            seen.add(current.id)
+            parent = current.parent_id
+            if not parent:
+                break
+            current = self._ancestor(parent)
+            if current.id != parent or not current.is_directory:
+                break
+        raise ValueError("Could not verify item within its named collection")
+
+    def check_discovery_root(self) -> None:
+        """Enforce native restrictions before listing a collection."""
+
+    def include_child(self, child: ServiceItem) -> bool:
+        """Exclude provider aliases and reject invalid hierarchy edges."""
+        return True
 
     def get_path(self, relative_path: str | Path) -> "ServiceItem":
         """Resolve a descendant item by traversing child names in *relative_path*.
@@ -258,10 +302,9 @@ class ServiceItem(ABC):
             yield from self.children
             return
 
-        index = getattr(self, "_traversal_index", None)
+        index = self._traversal_index
         if index is None or str(self.id) not in index.scanned_roots:
-            self._cache_descendants(self._scan_descendants())
-            index = self._traversal_index
+            index = self._cache_descendants(self._scan_descendants())
 
         descendants: list[ServiceItem] = []
         pending = list(index.children_by_id.get(str(self.id), []))
@@ -394,7 +437,7 @@ class ServiceItem(ABC):
                 format=format_str,
             )
         resources: dict[str, Resource] = {}
-        catalogs: dict[str, Catalog] = {}
+        catalogs: dict[str, Catalog | CatalogLink] = {}
         for child in self.children:
             key = _registered_name(child.name)
             if key.casefold() in {name.casefold() for name in [*catalogs, *resources]}:

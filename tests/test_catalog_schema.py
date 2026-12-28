@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
-from fileroute.models import Catalog
-from fileroute.descriptor import load, save
+
 from fileroute.commands.config import resolve_descriptor_path, set_active_descriptor
+from fileroute.descriptor import load, save
+from fileroute.models import Catalog
 
 
 @pytest.mark.parametrize(
@@ -124,7 +125,10 @@ def test_discovery_precedence(tmp_path, monkeypatch):
 def test_export_version_and_determinism(tmp_path):
     path = Path(__file__).parents[1] / "scripts/export_schema.py"
     spec = importlib.util.spec_from_file_location("export_schema", path)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    assert spec is not None
+    assert spec.loader is not None
     spec.loader.exec_module(module)
     (tmp_path / "pyproject.toml").write_text('[project]\nversion="1.2.3"\n')
     destination = module.export(tmp_path)
@@ -174,6 +178,7 @@ def test_release_schema_upload_is_idempotent(tmp_path, monkeypatch, existing):
     """Run the actual workflow shell with a local GitHub CLI stand-in."""
     import os
     import subprocess
+
     from ruamel.yaml import YAML
 
     workflow = YAML(typ="safe").load(
@@ -231,6 +236,7 @@ def test_release_rejects_incomplete_schema_bundle_before_remote_changes(
 ):
     import os
     import subprocess
+
     from ruamel.yaml import YAML
 
     workflow = YAML(typ="safe").load(

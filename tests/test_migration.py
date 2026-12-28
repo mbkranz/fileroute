@@ -4,11 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
+from expectations import expect, required
 from typer.testing import CliRunner
 
 from fileroute.cli import app
+from fileroute.descriptor import find, load
 from fileroute.migration import migrate
-from fileroute.descriptor import load, find
+from fileroute.models import Catalog, CatalogLink, Resource
 from fileroute.transfer import plan_pull
 
 
@@ -43,7 +45,10 @@ resources:
     assert not Path("new").exists()
     invoke("migrate", "root.yaml", "new")
     migrated = "new/root.yaml"
-    assert load(migrated).catalogs["releases"].descriptor == "profiles.yaml"
+    assert (
+        expect(load(migrated).catalogs["releases"], CatalogLink).descriptor
+        == "profiles.yaml"
+    )
     assert load(migrated).resources["private"].targets == {}
     assert "archive-report" in invoke("list", migrated, "--format", "json")
     selector = "releases.archive-report"
@@ -106,10 +111,14 @@ catalogs:
     result = load(output / root.name, resolve_references=True)
     assert result.meta == {"owner": {"team": "analytics"}, "version": 2}
     assert "# retained metadata comment" in (output / root.name).read_text()
+    assert isinstance(result.catalogs["archive"], Catalog)
     report = result.catalogs["archive"].resources["report"]
     assert report.meta == {"classification": "internal"}
+    assert report.sources
     assert set(report.sources) == {"working", "s3", "local"}
+    assert report.sources is not None
     assert report.sources["working"].meta == {"custom": [True, None]}
+    assert report.targets is not None
     assert report.targets["googledrive"].meta == {"recipient": "team"}
 
 
@@ -180,7 +189,7 @@ def test_migrate_schema_key_to_profile(tmp_path):
     content = (target / source.name).read_text()
     assert "profile: fileroute-catalog" in content
     assert "$schema" in content
-    assert load(target / source.name).schema_uri.endswith(
+    assert required(load(target / source.name).schema_uri).endswith(
         "/fileroute-catalog.schema.json"
     )
 
@@ -221,8 +230,10 @@ def test_shared_graph_migration_preserves_files_and_metadata(tmp_path):
     result = load(out / "root.yaml", resolve_references=True)
     for name in ("left.file", "right.file"):
         resource = find(result, name)
+        assert isinstance(resource, Resource)
         assert resource.path == "out.csv" and resource.targets == {}
         assert resource.meta["extra"] == {"owner": "team"}
+        assert resource.sources is not None
         assert resource.sources["s3"].source_locator() == ("uri", "s3://bucket/out.csv")
     assert "# retained" in (out / "root.yaml").read_text()
     assert all(p.read_bytes() == data for p, data in before.items())
@@ -354,7 +365,7 @@ def test_source_migration_preserves_effective_address(tmp_path, source, locator)
     output = tmp_path / "out"
     migrate(old, output)
     descriptor = output / old.name
-    (converted,) = load(descriptor).resources["file"].sources.values()
+    (converted,) = required(load(descriptor).resources["file"].sources).values()
     (saved,) = json.loads(descriptor.read_text())["resources"]["file"][
         "sources"
     ].values()

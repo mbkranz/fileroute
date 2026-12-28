@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Optional
 from enum import StrEnum
@@ -38,26 +39,21 @@ def register_diagram_command(app: typer.Typer) -> None:
         from fileroute.diagram_reports import render_html, render_markdown
 
         try:
-            renderers = {
-                ".svg": render_svg,
-                ".mmd": render_mermaid,
-                ".html": render_html,
-                ".htm": render_html,
-                ".md": render_markdown,
-                ".markdown": render_markdown,
-            }
-            renderer = renderers.get(output.suffix.lower())
-            if renderer is None:
-                raise ValueError(
-                    "Output must end in .svg, .html, .htm, .md, .markdown, or .mmd."
-                )
-            path = prepare_descriptor_path(descriptor)
-            graph = load_graph(path)
-            destination = (
-                renderer(graph, output)
-                if renderer in {render_svg, render_mermaid}
-                else renderer(graph, output, detail=detail.value)
-            )
+            match output.suffix.lower():
+                case ".svg":
+                    renderer = render_svg
+                case ".mmd":
+                    renderer = render_mermaid
+                case ".html" | ".htm":
+                    renderer = partial(render_html, detail=detail.value)
+                case ".md" | ".markdown":
+                    renderer = partial(render_markdown, detail=detail.value)
+                case _:
+                    raise ValueError(
+                        "Output must end in .svg, .html, .htm, .md, .markdown, or .mmd."
+                    )
+            graph = load_graph(prepare_descriptor_path(descriptor))
+            destination = renderer(graph, output)
         except (OSError, ValueError) as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc

@@ -5,8 +5,9 @@ from unittest.mock import create_autospec
 
 import pytest
 
+from fileroute.clients._publication import BoundUpload
 from fileroute.clients.googledrive import GDriveItem, GoogleDriveClient
-from fileroute.clients.sharepoint import SharepointClient
+from fileroute.clients.sharepoint import SharePointClient
 from fileroute.exceptions import GraphApiDriveError
 from fileroute.models import Location
 
@@ -27,7 +28,7 @@ def test_sharepoint_saved_folder_id_survives_moved_authored_path(
 ):
     local = tmp_path / "brief.md"
     local.write_text("# Brief\n")
-    client = SharepointClient(access_token="test", host_url="contoso.sharepoint.com")
+    client = SharePointClient(access_token="test", host_url="contoso.sharepoint.com")
     calls = []
 
     def root_metadata(drive, *, item_id):
@@ -56,14 +57,16 @@ def test_sharepoint_saved_folder_id_survives_moved_authored_path(
     monkeypatch.setattr(client, "get_item_metadata", root_metadata)
     monkeypatch.setattr(client, "_request_json", child_metadata)
     monkeypatch.setattr(client, "_put_file", put)
-    result = client.upload_to_location(
-        Location(
-            path="https://contoso.sharepoint.com/sites/review/Shared%20Documents/Old%20folder",
-            serviceId="stable-folder",
-            driveId="drive",
-            remotePath="Old folder",
+    result = client._upload(
+        BoundUpload(
+            Location(
+                path="https://contoso.sharepoint.com/sites/review/Shared%20Documents/Old%20folder",
+                serviceId="stable-folder",
+                driveId="drive",
+                remotePath="Old folder",
+            ),
+            Path("nested folder/brief.md" if nested else "brief.md"),
         ),
-        Path("nested folder/brief.md" if nested else "brief.md"),
         local,
     )
     assert result.id == "published"
@@ -76,7 +79,7 @@ def test_sharepoint_saved_id_nested_creation_and_conflict_recheck_stay_id_relati
 ):
     local = tmp_path / "brief.md"
     local.write_text("# Brief\n")
-    client = SharepointClient(access_token="test")
+    client = SharePointClient(access_token="test")
     monkeypatch.setattr(
         client,
         "get_item_metadata",
@@ -128,7 +131,7 @@ def test_sharepoint_saved_id_rejects_conflicting_child_metadata(
 ):
     local = tmp_path / "brief.md"
     local.write_text("# Brief\n")
-    client = SharepointClient(access_token="test")
+    client = SharePointClient(access_token="test")
     monkeypatch.setattr(
         client,
         "get_item_metadata",

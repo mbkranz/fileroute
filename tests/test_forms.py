@@ -91,9 +91,11 @@ def test_google_section_paths_and_identity():
             if name == "room":
                 choices = q["choiceQuestion"]["options"]
                 assert all(o["goToAction"] == "SUBMIT_FORM" for o in choices)
-                assert [o["value"] for o in choices] == PROVIDERS[
-                    ServiceType.GOOGLE_DRIVE
-                ].choices[option["value"]]
+                provider = PROVIDERS[ServiceType.GOOGLE_DRIVE]
+                assert isinstance(provider, GoogleForms)
+                assert [o["value"] for o in choices] == provider.choices[
+                    option["value"]
+                ]
                 break
         assert fields == {
             k: k in variant["required"]
@@ -151,7 +153,9 @@ def test_invalid_discriminator_fails_closed(tmp_path):
 
 
 def test_drive_parent_and_form_binding():
-    target = load(ROOT / "catalog.yaml").resources["reservations"].targets["google"]
+    targets = load(ROOT / "catalog.yaml").resources["reservations"].targets
+    assert targets
+    target = targets["google"]
     assert generate()["google"]["destination"] == {
         "driveId": "synthetic-drive",
         "path": "Facilities/Room Bookings",
@@ -200,7 +204,10 @@ def test_drive_parent_and_form_binding():
 def test_named_drive_must_be_unique_and_folder_id_can_scope_directly():
     drive = GoogleDriveClient(credentials=Mock())
     target = Location(
-        serviceType="GoogleDrive", entityType="Form", drive="Pilot", path="Reservations"
+        serviceType=ServiceType.GOOGLE_DRIVE,
+        entityType="Form",
+        drive="Pilot",
+        path="Reservations",
     )
     drive.list_drives = Mock(
         return_value=[
@@ -235,7 +242,8 @@ def test_named_drive_must_be_unique_and_folder_id_can_scope_directly():
 def test_incomplete_or_conflicting_destination(values):
     with pytest.raises(ValueError):
         GoogleForms.check_destination(
-            Mock(), Location(serviceType="GoogleDrive", entityType="Form", **values)
+            Mock(),
+            Location(serviceType=ServiceType.GOOGLE_DRIVE, entityType="Form", **values),
         )
 
 
@@ -244,23 +252,29 @@ def inputs(name):
         load(ROOT / "catalog.yaml"), "reservations", root=ROOT
     )
     t = targets[name]
+    assert t.service_type
     return PROVIDERS[t.service_type], schema, t
 
 
-def drive_session(fail=None):
+def transport_for(google, fail=None):
+    if not google:
+        rest = ListRest()
+        rest.fail = fail
+        return rest, rest
     session = GoogleSession()
     session.fail = fail
-    return GoogleDriveClient(
-        credentials=Mock(valid=True, token="fixture"), session=session
+    drive = GoogleDriveClient(
+        credentials=Mock(valid=True, token="fixture"),
+        session=Mock(request=session.request, close=session.close),
     )
+    return drive, session
 
 
 @pytest.mark.parametrize("name", ["google", "sharepoint"])
 def test_real_creation_and_bound_replay(name):
     client, schema, target = inputs(name)
     google = name == "google"
-    transport = drive_session() if google else ListRest()
-    state = transport.session if google else transport
+    transport, state = transport_for(google)
     saved = []
 
     def record(key):
@@ -273,14 +287,14 @@ def test_real_creation_and_bound_replay(name):
         client.create(transport, schema, target, record=record)
     target.locate_by = "serviceId" if google else "uri"
     target.service_id = key
-    assert client.create(transport, schema, target, record=record) == key
-    if google:
-        assert not state.closed
+    assert client.verify(transport, schema, target) == key
+    if isinstance(state, GoogleSession):
+        assert not state.closed and state.form
         state.form["items"][0]["title"] = "changed"
     else:
         state.ct["ClientFormCustomFormatter"] = "{}"
     with pytest.raises(ValueError):
-        client.create(transport, schema, target, record=record)
+        client.verify(transport, schema, target)
     assert len(state.writes) == (3 if google else 6)
 
 
@@ -288,20 +302,16 @@ def test_real_creation_and_bound_replay(name):
 def test_acknowledgement_lost_after_success(fail):
     google = fail != "layout"
     client, schema, target = inputs("google" if google else "sharepoint")
-    transport = drive_session(fail) if google else ListRest()
-    if not google:
-        transport.fail = fail
+    transport, state = transport_for(google, fail)
     ids = []
     assert client.create(transport, schema, target, record=ids.append) == ids[0]
-    assert len(transport.session.writes if google else transport.writes) == (
-        3 if google else 6
-    )
+    assert len(state.writes) == (3 if google else 6)
 
 
 @pytest.mark.parametrize("failure", ["create", "missing", "stale"])
 def test_google_stops_without_retry(failure):
     client, schema, t = inputs("google")
-    drive = drive_session(failure)
+    drive, state = transport_for(True, failure)
     saved = []
     with pytest.raises(
         GoogleApiError if failure == "stale" else FormCreationUnconfirmed
@@ -309,7 +319,7 @@ def test_google_stops_without_retry(failure):
         client.create(drive, schema, t, record=saved.append)
     assert "private" not in str(caught.value)
     assert saved == ([] if failure == "create" else ["draft"])
-    assert len(drive.session.writes) == (1 if failure == "create" else 3)
+    assert len(state.writes) == (1 if failure == "create" else 3)
 
 
 @pytest.mark.parametrize("failure", ["etag", "field", "library", "origin"])
@@ -332,15 +342,17 @@ def test_sharepoint_guards(failure):
 @pytest.mark.parametrize("name", ["google", "sharepoint"])
 def test_checkpoint_failure_preserves_id_and_stops(name):
     client, schema, t = inputs(name)
-    transport = drive_session() if name == "google" else ListRest()
+    transport, state = transport_for(name == "google")
 
     def failed(key):
         raise OSError("private")
 
     with pytest.raises(FormCreationUnconfirmed) as err:
         client.create(transport, schema, t, record=failed)
-    assert err.value.service_id == ("draft" if name == "google" else transport.key)
-    assert len(transport.session.writes if name == "google" else transport.writes) == 1
+    assert err.value.service_id == (
+        "draft" if isinstance(state, GoogleSession) else state.key
+    )
+    assert len(state.writes) == 1
     assert "private" not in str(err.value)
 
 
@@ -362,9 +374,10 @@ def test_bound_list_rejects_lookup_drift():
     t.locate_by = "uri"
     t.service_id = key
     lookup = next(f for f in rest.fields if f["InternalName"] == "room")
+    assert isinstance(lookup["SchemaXml"], str)
     lookup["SchemaXml"] = lookup["SchemaXml"].replace(rest.library, key)
     with pytest.raises(ValueError, match="lookup"):
-        client.create(rest, schema, t, record=lambda _: None)
+        client.verify(rest, schema, t)
     assert len(rest.writes) == 6
 
 
@@ -407,3 +420,86 @@ def test_playwright_rest_creation_and_read_only_replay():
     from examples.forms.check_playwright import check
 
     check()
+
+
+def test_configured_session_allocates_without_rendering_default_guidance():
+    client, schema, target = inputs("sharepoint")
+    for row in schema.oneOf:
+        if "room" in row.properties:
+            row.properties["room"].title = "Guest's room"
+    rest = ListRest()
+    saved = []
+    layout = {"bodyJSONFormatter": {"sections": []}}
+    session = client.setup(rest, schema, layout=lambda _: layout)
+    with pytest.raises(ValueError, match="quote"):
+        client.plan(schema, target)
+    assert session.create_list(record=saved.append) == saved[0]
+    assert rest.writes == ["list"]
+    session.apply(session.plan())
+    assert session.plan().previous == layout
+
+
+def test_offline_planning_only_needs_plan():
+    class Preview:
+        def plan(self, schema, target):
+            return {"title": schema.title}
+
+    plans = plan_forms(
+        load(ROOT / "catalog.yaml"),
+        "reservations",
+        root=ROOT,
+        providers={key: Preview() for key in PROVIDERS},
+    )
+    assert plans == {
+        name: {"title": "Reservations"} for name in ("google", "sharepoint")
+    }
+
+
+def test_uncertain_effects_share_a_recovery_boundary():
+    from fileroute.clients.googledrive import DriveEffectUnconfirmed
+    from fileroute.clients.sharepointrest import SharePointUnconfirmed
+    from fileroute.exceptions import (
+        SharePointWriteUnconfirmed,
+        WorksheetWriteUnconfirmed,
+        WriteUnconfirmed,
+    )
+
+    for effect in (
+        FormCreationUnconfirmed,
+        SharePointWriteUnconfirmed,
+        WorksheetWriteUnconfirmed,
+        DriveEffectUnconfirmed,
+        SharePointUnconfirmed,
+    ):
+        assert issubclass(effect, WriteUnconfirmed)
+
+
+def test_publish_once_and_read_verified_responses():
+    provider, schema, target = inputs("google")
+    drive, state = transport_for(True)
+    assert isinstance(provider, GoogleForms) and isinstance(state, GoogleSession)
+    target.service_id = provider.create(drive, schema, target, record=Mock())
+    target.locate_by = "serviceId"
+    with pytest.raises(ValueError):
+        provider.responses(drive, schema, target)
+    state.fail = "publish"
+    for _ in range(2):
+        assert provider.publish(drive, schema, target) == "draft"
+    assert len(state.writes) == 4
+    one, two = {"responseId": "one"}, {"responseId": "two"}
+    state.pages = {
+        None: {"responses": [one], "nextPageToken": "next"},
+        "next": {"responses": [one, two]},
+    }
+    assert provider.responses(drive, schema, target) == [one, two]
+    assert provider.responses(drive, schema, target, response_id="one") == [one]
+    state.pages.update({"next": {"nextPageToken": "next"}})
+    with pytest.raises(ValueError, match="pagination"):
+        provider.responses(drive, schema, target)
+    state.pages[None]["responses"] = [two]
+    with pytest.raises(ValueError, match="identity"):
+        provider.responses(drive, schema, target, response_id="one")
+    assert state.form
+    state.form["settings"] = {}
+    with pytest.raises(ValueError, match="settings"):
+        provider.responses(drive, schema, target)

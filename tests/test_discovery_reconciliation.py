@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from expectations import required
 
 from fileroute.clients.googledrive import GDriveApiFile, GDriveItem, GoogleDriveClient
 from fileroute.descriptor import load, save
@@ -23,12 +24,12 @@ def observed(
     return Resource(
         path=f"data/{name}",
         sources={
-            "source": Location(
-                uri=f"https://drive.google.com/file/d/{item_id}/view",
-                serviceType="GoogleDrive",
-                serviceId=item_id,
-                locateBy="serviceId",
-                discovery={
+            "source": Location.model_validate({
+                "uri": f"https://drive.google.com/file/d/{item_id}/view",
+                "serviceType": ServiceType.GOOGLE_DRIVE,
+                "serviceId": item_id,
+                "locateBy": "serviceId",
+                "discovery": {
                     "scope": scope,
                     "relativePath": name,
                     "name": Path(name).name,
@@ -36,7 +37,7 @@ def observed(
                     "version": version,
                     "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 },
-            )
+            })
         },
     )
 
@@ -60,7 +61,9 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
     original = original.model_copy(
         update={"path": "reviewed/brief.md", "title": "Reviewed title"}
     )
+    assert original.sources is not None
     original.sources["working"] = original.sources.pop("source")
+    assert original.sources is not None
     original.sources["working"].meta["custom"] = {"retain": True}
     catalog = Catalog(resources={"stable_term": original})
     fresh = observed("other/renamed.docx", version="2", parent="new-folder")
@@ -72,10 +75,11 @@ def test_stable_identity_preserves_authored_fields_and_reports_simultaneous_chan
     assert list(report.catalog.resources) == ["stable_term"]
     resource = report.catalog.resources["stable_term"]
     assert resource.path == "reviewed/brief.md" and resource.title == "Reviewed title"
-    assert list(resource.sources) == ["working"]
+    assert resource.sources and list(resource.sources) == ["working"]
     assert resource.sources["working"].meta["custom"] == {"retain": True}
     assert report.observations[0].statuses == ["renamed", "moved", "changed"]
-    assert catalog.resources["stable_term"].sources["working"].discovery.version == "1"
+    original = required(catalog.resources["stable_term"].sources)["working"]
+    assert original.discovery and original.discovery.version == "1"
 
 
 def test_complete_empty_scan_reports_missing_without_deletion(tmp_path):
@@ -188,7 +192,7 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
         sources={
             "source": Location(
                 uri="https://drive.google.com/drive/folders/folder",
-                serviceType="GoogleDrive",
+                serviceType=ServiceType.GOOGLE_DRIVE,
                 resourcePathTemplate="{name}.docx",
             )
         },
@@ -200,11 +204,11 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     fake = object()
 
     @contextmanager
-    def clients(keys):
-        assert list(keys) == [(ServiceType.GOOGLE_DRIVE, None)]
-        yield {(ServiceType.GOOGLE_DRIVE, None): fake}
+    def clients(*, preflight):
+        assert list(preflight) == [(GoogleDriveClient, None)]
+        yield lambda service, profile: fake
 
-    monkeypatch.setattr("fileroute.discovery._location_clients", clients)
+    monkeypatch.setattr("fileroute.discovery.managed_clients", clients)
     monkeypatch.setattr(
         "fileroute.discovery.lookup_item", lambda client, location: object()
     )
@@ -230,6 +234,7 @@ def test_report_proposes_linked_owner_write_without_flattening_or_saving(
     assert isinstance(load(root_path).catalogs["briefs"], CatalogLink)
     assert (root_path.read_bytes(), child_path.read_bytes()) == initial
     written = report.writes[child_path]
+    assert written.sources is not None
     assert written.sources["source"].resource_path_template == "{name}.docx"
     assert next(iter(written.resources.values())).path == "brief.docx"
     assert report.observations[0].local_path == "data/brief.docx"
@@ -257,15 +262,22 @@ def test_move_between_scopes_keeps_original_owner_key_and_local_path(tmp_path):
         ],
     )
     assert report.observations[0].statuses == ["moved"]
+    assert isinstance(report.catalog.catalogs["left"], Catalog)
     assert list(report.catalog.catalogs["left"].resources) == ["stable"]
+    assert isinstance(report.catalog.catalogs["right"], Catalog)
     assert report.catalog.catalogs["right"].resources == {}
+    assert isinstance(report.catalog.catalogs["left"], Catalog)
     assert report.catalog.catalogs["left"].resources["stable"].path == prior.path
 
 
 def test_disappearing_optional_metadata_reports_unknown(tmp_path):
     current = observed()
     fresh = observed()
+    assert fresh.sources is not None
+    assert fresh.sources["source"].discovery is not None
     fresh.sources["source"].discovery.version = None
+    assert fresh.sources is not None
+    assert fresh.sources["source"].discovery is not None
     fresh.sources["source"].discovery.model_fields_set.discard("version")
     report = reconcile(
         tmp_path,
@@ -287,13 +299,11 @@ def test_real_drive_item_version_reaches_retained_pull_receipt(tmp_path, monkeyp
         version="42",
         mime_type="application/octet-stream",
     )
-    client.get_from_location.return_value = item
+    client.get_item.return_value = item
 
-    @contextmanager
-    def clients(entries, *, profile):
-        yield {(ServiceType.GOOGLE_DRIVE, None): client}
-
-    monkeypatch.setattr("fileroute.transfer._transfer_clients", clients)
+    monkeypatch.setattr(
+        "fileroute.clients.base.BaseClient.open", lambda *args, **kw: client
+    )
     entry = PullEntry(
         local=tmp_path / "brief.docx",
         remote="https://drive.google.com/file/d/file/view",
@@ -303,7 +313,9 @@ def test_real_drive_item_version_reaches_retained_pull_receipt(tmp_path, monkeyp
     )
     (receipt,) = pull((entry,), run_dir=tmp_path / "runs")
     assert receipt.source_version == "42"
+    assert receipt.raw_source is not None
     assert receipt.raw_source.read_bytes() == b"original bytes"
+    assert receipt.report is not None
     assert '"source_version": "42"' in receipt.report.read_text()
 
 
@@ -311,15 +323,15 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
     tmp_path,
 ):
     def resource(filename):
-        source = Location(
-            uri=f"https://contoso.sharepoint.com/sites/review/Shared%20Documents/{filename}",
-            path=filename,
-            serviceType=ServiceType.SHAREPOINT,
-            locateBy="serviceId",
-            serviceId="same-file",
-            driveId="same-drive",
-            discovery={"scope": "", "name": filename, "relativePath": filename},
-        )
+        source = Location.model_validate({
+            "uri": f"https://contoso.sharepoint.com/sites/review/Shared%20Documents/{filename}",
+            "path": filename,
+            "serviceType": ServiceType.SHAREPOINT,
+            "locateBy": "serviceId",
+            "serviceId": "same-file",
+            "driveId": "same-drive",
+            "discovery": {"scope": "", "name": filename, "relativePath": filename},
+        })
         return Resource(path="authored/brief.md", sources={"source": source})
 
     prior = resource("old.docx")
@@ -331,7 +343,9 @@ def test_sharepoint_rename_updates_parsed_remote_context_without_changing_author
     )
     updated = report.catalog.resources["stable"]
     assert updated.path == "authored/brief.md"
+    assert updated.sources is not None
     assert updated.sources["source"].path == "renamed.docx"
+    assert updated.sources is not None
     assert updated.sources["source"].service_id == "same-file"
 
 
@@ -372,9 +386,10 @@ def test_inventory_keeps_native_google_document_observation_without_declaring_co
     tmp_path,
 ):
     native = observed("Native document")
-    native.sources[
-        "source"
-    ].discovery.mime_type = "application/vnd.google-apps.document"
+    assert native.sources is not None
+    required(
+        native.sources["source"].discovery
+    ).mime_type = "application/vnd.google-apps.document"
     report = reconcile(
         tmp_path, Catalog(), [DiscoveryScan(scope="", resources={"native": native})]
     )
@@ -440,6 +455,7 @@ def test_report_compares_previous_complete_inventory_without_writing(
     assert all(not row.observed for row in partial.observations)
     absent = discover_report(path, root=tmp_path, previous=moved.inventory)
     assert absent.observations[0].statuses == ["missing_from_scope"]
+    assert absent.inventory is not None
     assert absent.inventory.files == []
 
 
@@ -448,20 +464,22 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     tmp_path, monkeypatch, scope
 ):
     root_address = Location(
-        serviceType="GoogleDrive",
+        serviceType=ServiceType.GOOGLE_DRIVE,
         drive="Reviews",
         path="Review",
         resourcePathTemplate="{filename}.docx",
     )
     scanned_root = Location(
-        serviceType="GoogleDrive",
+        serviceType=ServiceType.GOOGLE_DRIVE,
         serviceId="folder",
         path="Review",
         driveId="drive-root",
         rootId="drive-root",
         locateBy="serviceId",
     )
-    authored = Location(serviceType="GoogleDrive", path="Review/brief.docx", **scope)
+    authored = Location(
+        serviceType=ServiceType.GOOGLE_DRIVE, path="Review/brief.docx", **scope
+    )
     uncovered = authored.model_copy(update={"path": "Other/report.docx"})
     skipped = authored.model_copy(update={"path": "Review/skipped.csv"})
     path = tmp_path / "catalog.yaml"
@@ -488,7 +506,9 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
 
     def scan(item_id):
         resource = observed(item_id=item_id)
+        assert resource.sources is not None
         resource.sources["source"].root_id = "folder"
+        assert resource.sources is not None
         resource.sources["source"].path = "brief.docx"
         return [
             DiscoveryScan(
@@ -506,7 +526,8 @@ def test_previous_inventory_tracks_a_replacement_at_the_same_scoped_path(
     assert rows["skipped"].statuses == ["unknown"]
     assert rows["authored"].statuses == ["changed"]
     assert rows["authored"].service_id == "replacement"
-    source = second.catalog.resources["authored"].sources["source"]
+    assert second.catalog.resources is not None
+    source = required(second.catalog.resources["authored"].sources)["source"]
     assert source.source_locator() == ("path", "Review/brief.docx")
     assert source.drive == scope.get("drive") and source.drive_id == scope.get(
         "driveId"
@@ -520,15 +541,15 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
     tmp_path, monkeypatch
 ):
     def make_source(drive, filename):
-        return Location(
-            serviceType="SharePoint",
-            serviceId="same-item",
-            driveId=drive,
-            path=filename,
-            uri="https://tenant.sharepoint.com/:w:/r/unparsed",
-            locateBy="serviceId",
-            discovery={"relativePath": filename, "name": filename, "version": "1"},
-        )
+        return Location.model_validate({
+            "serviceType": ServiceType.SHAREPOINT,
+            "serviceId": "same-item",
+            "driveId": drive,
+            "path": filename,
+            "uri": "https://tenant.sharepoint.com/:w:/r/unparsed",
+            "locateBy": "serviceId",
+            "discovery": {"relativePath": filename, "name": filename, "version": "1"},
+        })
 
     scopes = {
         drive: Catalog(
@@ -536,7 +557,7 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
             targets={},
             sources={
                 "source": Location(
-                    serviceType="SharePoint",
+                    serviceType=ServiceType.SHAREPOINT,
                     serviceId="root",
                     driveId=drive,
                     resourcePathTemplate="{filename}",
@@ -552,13 +573,13 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
         for drive in ("first", "second")
     }
     descriptor = tmp_path / "catalog.yaml"
-    save(Catalog(catalogs=scopes), descriptor)
+    save(Catalog.model_validate({"catalogs": scopes}), descriptor)
 
     def scans(first, second):
         return [
             DiscoveryScan(
                 scope=drive,
-                root=catalog.sources["source"],
+                root=required(catalog.sources)["source"],
                 resources={
                     "candidate": Resource(
                         path=f"{drive}/{filename}",
@@ -581,8 +602,12 @@ def test_sharepoint_inventory_keeps_same_item_id_distinct_across_drives(
         "first": ["renamed"],
         "second": ["unchanged"],
     }
+    assert second.catalog.catalogs is not None
+    assert isinstance(second.catalog.catalogs["first"], Catalog)
     assert (
-        second.catalog.catalogs["first"].resources["authored"].sources["source"].path
+        required(second.catalog.catalogs["first"].resources["authored"].sources)[
+            "source"
+        ].path
         == "new.docx"
     )
 
@@ -602,6 +627,7 @@ def test_move_between_bound_collections_requires_reassignment(tmp_path, selected
             for name in ("left", "right")
         }
     )
+    assert isinstance(catalog.catalogs["left"], Catalog)
     catalog.catalogs["left"].resources["stable"] = observed(scope="left")
     scans = [
         DiscoveryScan(
@@ -612,6 +638,7 @@ def test_move_between_bound_collections_requires_reassignment(tmp_path, selected
         scans.append(DiscoveryScan(scope="left"))
     with pytest.raises(ValueError, match="outside"):
         reconcile(tmp_path, catalog, scans)
+    assert isinstance(catalog.catalogs["right"], Catalog)
     assert not catalog.catalogs["right"].resources
 
 

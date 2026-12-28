@@ -1,38 +1,37 @@
 from __future__ import annotations
-from collections.abc import Callable
+
 import json
 import mimetypes
-from hashlib import sha256
-from io import BytesIO
-from pathlib import Path
 import re
 import time
+from collections.abc import Callable
+from enum import Enum
+from hashlib import sha256
+from http import HTTPStatus
+from io import BytesIO
+from pathlib import Path
+from typing import Annotated, Any, Dict, Literal, Optional, Self, Union, cast
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
-from enum import Enum
-from http import HTTPStatus
 
-from fileroute.clients._http import is_transient_status, retry_delay
-from typing import Any, ClassVar, Dict, Literal, Optional, Union, cast
+import pydantic
 import requests
 from google.auth.credentials import Credentials
-from fileroute.item import ServiceItem
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from fileroute.auth.google import GoogleAuth
+from fileroute.clients._http import is_transient_status, retry_delay
+from fileroute.clients._publication import BoundUpload, bind_tree
+from fileroute.clients.base import BaseClient
 from fileroute.clients.googlesheets import GoogleSheetsClient
-from fileroute.clients.base import BaseClient, ClientCapabilities
-from fileroute.exceptions import GoogleApiError, GoogleDriveError
+from fileroute.exceptions import GoogleApiError, GoogleDriveError, WriteUnconfirmed
+from fileroute.item import ServiceItem
 from fileroute.models import Location, ServiceType
 from fileroute.resolution import ResolvedLocation, relative_path, source_address
-import pydantic
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
-from typing import Annotated
-
 
 GDriveKind = Annotated[
     Literal["drive", "file"], BeforeValidator(lambda v: v.replace("drive#", ""))
 ]
-GDriveParents = Annotated[list[str], Field(default_factory=list)]
 
 
 class GDriveApiFile(pydantic.BaseModel, validate_assignment=True):
@@ -42,7 +41,7 @@ class GDriveApiFile(pydantic.BaseModel, validate_assignment=True):
     id: Optional[str] = None
     name: Optional[str] = None
     mimeType: Optional[str] = None
-    parents: GDriveParents
+    parents: list[str] = Field(default_factory=list)
     webViewLink: Optional[str] = None
     driveId: Optional[str] = None
     trashed: bool | None = None
@@ -61,25 +60,67 @@ class GDriveApiDrive(pydantic.BaseModel, validate_assignment=True):
     name: Optional[str] = None
 
 
-class GoogleBaseClient(BaseClient):
-    """Shared Google client base: auth lifecycle and HTTP transport helpers.
+DRIVE_URL = "https://www.googleapis.com/drive/v3"
+UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 
-    Provides the Bearer-token header, a unified ``_request()`` method with
-    structured error handling, and stream-to-disk / stream-to-bytes helpers.
-    Concrete subclasses supply ``api_error_cls`` to choose which exception is
-    raised on HTTP failures.
+FOLDER_MIME = "application/vnd.google-apps.folder"
 
-    Design note: this class intentionally separates low-level HTTP transport
-    from drive-specific business logic so that non-Drive Google APIs (Sheets,
-    etc.) could extend it without carrying Drive-specific state.
 
-    """
+class GoogleMimeTypes(Enum):
+    """Google-native MIME types."""
 
-    api_error_cls = GoogleApiError
+    DOC = "application/vnd.google-apps.document"
+    SHEET = "application/vnd.google-apps.spreadsheet"
+    SLIDE = "application/vnd.google-apps.presentation"
+    DRAW = "application/vnd.google-apps.drawing"
+    FORM = "application/vnd.google-apps.form"
+    JAM = "application/vnd.google-apps.jam"
+    APP = "application/vnd.google-apps.script"
+    SHORT = "application/vnd.google-apps.shortcut"
 
-    # Satisfy BaseClient abstract requirements at the intermediate level so
-    # that direct subclasses only need to override if they want custom behaviour.
-    auth_methods: ClassVar[list[str]] = ["adc", "service_account", "user_oauth"]
+
+DEFAULT_EXPORTS = {
+    GoogleMimeTypes.DOC.value: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    GoogleMimeTypes.SHEET.value: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    GoogleMimeTypes.SLIDE.value: "application/pdf",
+    GoogleMimeTypes.DRAW.value: "application/pdf",
+    GoogleMimeTypes.FORM.value: "application/pdf",
+    GoogleMimeTypes.JAM.value: "application/pdf",
+    GoogleMimeTypes.APP.value: "application/zip",
+}
+
+ALT_EXPORTS = {
+    "docx": "application/pdf",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "csv": "text/csv",
+    "pdf": "application/pdf",
+}
+
+
+def _ambiguous_write(error: GoogleDriveError) -> bool:
+    """Read back the exact target after a timeout, rate limit or server failure."""
+    status = error.status_code
+    return (
+        status in (None, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+        or status >= 500
+    )
+
+
+class GoogleDriveClient(BaseClient):
+    """ID-first Google Drive operations. Borrowed sessions remain caller-owned."""
+
+    export_formats = DEFAULT_EXPORTS
+    service_type = ServiceType.GOOGLE_DRIVE
+    api_error_cls = GoogleDriveError
+    file_fields = list(GDriveApiFile.model_fields.keys())
+    _multipart_limit = 5 * 1024 * 1024
+    _upload_chunk_size = 8 * 1024 * 1024  # Drive requires multiples of 256 KiB.
+
+    @property
+    def sheets(self) -> GoogleSheetsClient:
+        """Bind Sheets ranges without a Drive lookup, borrowing this client's session."""
+        return GoogleSheetsClient(self._request)
 
     def __init__(
         self,
@@ -98,7 +139,7 @@ class GoogleBaseClient(BaseClient):
         elif auth is not None:
             self._auth = auth
         else:
-            raise ValueError("GoogleBaseClient requires either auth or credentials.")
+            raise ValueError("GoogleDriveClient requires either auth or credentials.")
 
         self._owns_session = session is None
         self.session = requests.Session() if session is None else session
@@ -181,121 +222,15 @@ class GoogleBaseClient(BaseClient):
         )
 
     @classmethod
-    def build_default(cls, *, interactive: bool = True) -> "GoogleBaseClient":
+    def _open_default(cls, *, interactive: bool) -> Self:
         """Construct from environment variables / settings.
 
         Reads ``GOOGLE_AUTH_MODE`` (and associated credentials) from the
-        environment or a ``.env`` file.  Override in concrete subclasses to
-        return the exact subclass type.
+        environment or a ``.env`` file.
         """
         from fileroute.auth.settings import GoogleAuthConfig
 
         return cls(auth=GoogleAuthConfig().to_auth(interactive=interactive))
-
-    @classmethod
-    def check_auth(cls) -> None:
-        """Validate that Google credentials are available.
-
-        Calls :meth:`~fileroute.auth.google.GoogleAuth.from_settings` which
-        raises :class:`~fileroute.exceptions.GoogleAuthError` if the
-        credentials are missing or invalid.
-        """
-        GoogleAuth.from_settings()
-
-
-DRIVE_URL = "https://www.googleapis.com/drive/v3"
-UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
-
-FOLDER_MIME = "application/vnd.google-apps.folder"
-
-
-class GoogleMimeTypes(Enum):
-    """Google-native MIME types."""
-
-    DOC = "application/vnd.google-apps.document"
-    SHEET = "application/vnd.google-apps.spreadsheet"
-    SLIDE = "application/vnd.google-apps.presentation"
-    DRAW = "application/vnd.google-apps.drawing"
-    FORM = "application/vnd.google-apps.form"
-    JAM = "application/vnd.google-apps.jam"
-    APP = "application/vnd.google-apps.script"
-    SHORT = "application/vnd.google-apps.shortcut"
-
-
-DEFAULT_EXPORTS = {
-    GoogleMimeTypes.DOC.value: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    GoogleMimeTypes.SHEET.value: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    GoogleMimeTypes.SLIDE.value: "application/pdf",
-    GoogleMimeTypes.DRAW.value: "application/pdf",
-    GoogleMimeTypes.FORM.value: "application/pdf",
-    GoogleMimeTypes.JAM.value: "application/pdf",
-    GoogleMimeTypes.APP.value: "application/zip",
-}
-
-ALT_EXPORTS = {
-    "docx": "application/pdf",
-    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "csv": "text/csv",
-    "pdf": "application/pdf",
-}
-
-
-def _ambiguous_write(error: GoogleDriveError) -> bool:
-    """Read back the exact target after a timeout, rate limit or server failure."""
-    status = error.status_code
-    return (
-        status in (None, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
-        or status >= 500
-    )
-
-
-class GoogleDriveClient(GoogleBaseClient):
-    """Google Drive client (ID-first) with read/write and full export coverage.
-
-    Supports My Drive and Shared Drives via the Drive REST API v3.
-
-    Instantiate via a :class:`~fileroute.auth.google.GoogleAuth` object::
-
-        auth = GoogleAuth.from_adc()
-        client = GoogleDriveClient(auth)
-
-        # Or from environment variables / .env file:
-        client = GoogleDriveClient.build_default()
-
-    The *credentials* keyword argument is a low-level escape hatch kept for
-    tests only; prefer :class:`~fileroute.auth.google.GoogleAuth` in all
-    production code.
-
-    The class is registered as the ``"googledrive"`` provider via the
-    Selected by ServiceType through fileroute.clients.get_provider.
-
-
-    NOTE: may need to bring over resourceKey for handling google drive items that you are not explicitly a member of.
-    """
-
-    api_error_cls = GoogleDriveError
-    file_fields = list(GDriveApiFile.model_fields.keys())
-    capabilities = ClientCapabilities(supports_download=True, supports_upload=True)
-    _multipart_limit = 5 * 1024 * 1024
-    _upload_chunk_size = 8 * 1024 * 1024  # Drive requires multiples of 256 KiB.
-
-    @property
-    def sheets(self) -> GoogleSheetsClient:
-        """Bind Sheets ranges without a Drive lookup, borrowing this client's session."""
-        return GoogleSheetsClient(self._request)
-
-    def __init__(
-        self,
-        auth: GoogleAuth | None = None,
-        *,
-        credentials: Credentials | None = None,
-        session: requests.Session | None = None,
-        timeout: int = 120,
-    ):
-        super().__init__(
-            auth=auth, credentials=credentials, session=session, timeout=timeout
-        )
 
     @staticmethod
     def _is_google_workspace_file(file_mime_type: str) -> bool:
@@ -878,8 +813,8 @@ class GoogleDriveClient(GoogleBaseClient):
                 "Content-Type": "application/json; charset=UTF-8",
             },
         )
-        session_url = initiation.headers.get("Location")
-        parsed_session = urlparse(session_url or "")
+        session_url = initiation.headers.get("Location", "")
+        parsed_session = urlparse(session_url)
         if (
             parsed_session.scheme != "https"
             or parsed_session.hostname != "www.googleapis.com"
@@ -948,30 +883,40 @@ class GoogleDriveClient(GoogleBaseClient):
         api_metadata = GDriveApiFile(**response.json())
         return GDriveItem._from_api_response(api_metadata=api_metadata, client=self)
 
-    def upload_to_folder(
-        self, folder_url: str, relative_path: Path, local_file_path: str | Path
-    ) -> GDriveItem:
-        """Create or replace a binary file below an existing Drive folder URL."""
-        return self.upload_to_location(
-            Location(path=folder_url, serviceType=ServiceType.GOOGLE_DRIVE),
-            relative_path,
-            local_file_path,
-        )
+    @classmethod
+    def _validate_upload(
+        cls, target: Location, relative: Path | None, payload: Path | None
+    ) -> None:
+        path = target.target_path()
+        url = urlparse(path)
+        if (url.query or url.fragment) and not cls.recognizes_url(path):
+            raise ValueError(
+                "Upload needs a direct folder/file URL without a query or fragment"
+            )
+        if relative is None and not target.service_id and target.entity_type != "File":
+            raise ValueError(
+                f"Google Drive file target {target.path!r} needs an ID; "
+                "use a file URL or a folder target to create a file"
+            )
 
-    def upload_to_location(
-        self, location: Location, relative_path: Path, local_file_path: str | Path
-    ) -> GDriveItem:
+    def _bind_upload(
+        self, address: Location, relative: Path | None, boundaries: tuple[Location, ...]
+    ) -> BoundUpload:
+        return bind_tree(self.get_item, address, relative, boundaries)
+
+    def _upload(self, target: BoundUpload, payload: Path) -> GDriveItem:
         """Publish beneath a folder ID, URL, or scoped Drive path.
 
         Only missing *child* folders are created. Names are not unique in
         Drive, so an ambiguous folder or file name is never chosen arbitrarily.
         See https://developers.google.com/workspace/drive/api/reference/rest/v3/files.
         """
-        relative = Path(relative_path)
+        location, relative = target.address, target.remaining
+        if relative is None:
+            return self._replace_file(location, payload)
         if relative.is_absolute() or ".." in relative.parts or not relative.name:
             raise ValueError(f"Unsafe relative upload path: {relative}")
-        local = Path(local_file_path)
-        folder = self.get_from_location(location)
+        folder = self.get_item(location)
         if not folder.is_directory:
             raise ValueError(
                 f"Publication destination is not a folder: {location.path}"
@@ -1001,15 +946,15 @@ class GoogleDriveClient(GoogleBaseClient):
             match = matches[0]
             self._require_binary_file(match.mimeType, match.name or relative.name)
             return self.update_file(
-                str(match.id), file_in_bytes_or_path=local, mime_type=mime_type
+                str(match.id), file_in_bytes_or_path=payload, mime_type=mime_type
             )
-        return self.create_file(relative.name, parent_id, local, mime_type=mime_type)
+        return self.create_file(relative.name, parent_id, payload, mime_type=mime_type)
 
-    def upload_to_file(
+    def _replace_file(
         self, location: Location, local_file_path: str | Path
     ) -> GDriveItem:
         """Replace the content of an exact file target by its stable Drive ID."""
-        item = self.get_from_location(location)
+        item = self.get_item(location)
         self._require_binary_file(item.mime_type, item.name)
         mime_type = mimetypes.guess_type(item.name)[0] or "application/octet-stream"
         return self.update_file(
@@ -1025,7 +970,7 @@ class GoogleDriveClient(GoogleBaseClient):
                 f"Cannot replace Google Workspace file, shortcut, or folder {name!r} with binary content"
             )
 
-    def get_from_weburl(self, url: str) -> GDriveItem:
+    def get_by_url(self, url: str) -> GDriveItem:
         """Resolve a Google Drive file or folder URL."""
         return self.get_from_id(self._extract_id_from_url(str(url)))
 
@@ -1056,13 +1001,29 @@ class GoogleDriveClient(GoogleBaseClient):
             if (value := getattr(location, key)) is not None
         }
         if cls.recognizes_url(path):
+            folder = "/folders/" in parsed.path
+            if folder and location.entity_type == "File":
+                raise ValueError(
+                    f"Google Drive folder URL cannot be a file target: {path}"
+                )
+            if (
+                not folder
+                and location.entity_type in {"Directory", "Container"}
+                and "/d/" in parsed.path
+            ):
+                raise ValueError("Google Drive file URL cannot be a folder target")
             item_id = (
                 cls._extract_source_id(path)
                 if source
                 else cls._extract_id_from_url(path)
             )
             return ResolvedLocation(
-                ServiceType.GOOGLE_DRIVE, service_id=item_id, context=context
+                ServiceType.GOOGLE_DRIVE,
+                service_id=item_id,
+                entity_type="Directory"
+                if folder and not location.entity_type
+                else None,
+                context=context,
             )
         if parsed.scheme:
             if parsed.scheme not in {"http", "https"}:
@@ -1083,7 +1044,7 @@ class GoogleDriveClient(GoogleBaseClient):
             ServiceType.GOOGLE_DRIVE, relative_path(path), context=context
         )
 
-    def get_from_location(self, location: Location) -> GDriveItem:
+    def get_item(self, location: Location) -> GDriveItem:
         if location.locate_by is not None or location.uri is not None:
             address = source_address(location)
             if address is None or address.service_type != ServiceType.GOOGLE_DRIVE:
@@ -1096,7 +1057,7 @@ class GoogleDriveClient(GoogleBaseClient):
             if path is None:
                 path = relative_path(location.target_path())
             return self._get_from_scoped_path(location, path)
-        return self.get_from_weburl(location.target_path())
+        return self.get_by_url(location.target_path())
 
     def _get_from_scoped_path(self, location: Location, path: str) -> GDriveItem:
         if location.root_id:
@@ -1137,7 +1098,7 @@ class GoogleDriveClient(GoogleBaseClient):
             from fileroute.resolution import target_address
 
             location = target_address(location)
-        item = self.get_from_location(location)
+        item = self.get_item(location)
         context = {
             key: value
             for key in ("drive", "drive_id")
@@ -1440,6 +1401,33 @@ class GDriveItem(ServiceItem):
         ]
         return self._cache_children(child_items)
 
+    @property
+    def drive_id(self) -> str | None:
+        return self._drive_id
+
+    def check_discovery_root(self) -> None:
+        if self._file.trashed:
+            raise ValueError(f"Google Drive root {self.id!r} is trashed")
+        if self.kind == "drive":
+            metadata = self.client.get_file(self.id)
+            if (
+                metadata.id != self.id
+                or metadata.mimeType != FOLDER_MIME
+                or metadata.trashed
+                or (metadata.driveId and metadata.driveId != self.drive_id)
+            ):
+                raise ValueError(f"Invalid Google Drive root metadata for {self.id!r}")
+
+    def _ancestor(self, parent_id: str) -> GDriveItem:
+        return self.client.get_from_id(parent_id)
+
+    def include_child(self, child: ServiceItem) -> bool:
+        if not isinstance(child, GDriveItem):
+            raise ValueError("Unexpected child provider")
+        return (
+            child.mime_type != GoogleMimeTypes.SHORT.value and not child._file.trashed
+        )
+
     def _child_path(self, name: str) -> str:
         return f"{self.path.rstrip('/')}/{name}".strip("/")
 
@@ -1590,7 +1578,7 @@ class GDriveItem(ServiceItem):
             if output_path:
                 self.download(target=output_path)
                 return output_path
-            return cast(Union[bytes, str], self.client.download_file(self.id))
+            return self.client.download_file(self.id)
 
         return self.client.export_file(
             file_id=self.id, mime_type=target_mime_type, output_path=output_path
@@ -1682,6 +1670,8 @@ class SourceObservation(BaseModel):
         relative_path: str | None,
         trashed: bool,
     ) -> SourceObservation:
+        if not item.id or not item.mimeType:
+            raise GoogleDriveError("Missing Drive file ID or MIME type")
         return cls(
             id=item.id,
             url=item.webViewLink or f"https://drive.google.com/file/d/{item.id}/view",
@@ -1718,7 +1708,7 @@ def _observe_file(
     )
 
 
-class DriveEffectUnconfirmed(RuntimeError):
+class DriveEffectUnconfirmed(WriteUnconfirmed):
     """The provider could not confirm the requested effect by exact identity."""
 
 
@@ -1851,7 +1841,6 @@ def checked_move(
 
 
 __all__ = [
-    "GoogleBaseClient",
     "GoogleMimeTypes",
     "GoogleDriveClient",
     "GDriveItem",

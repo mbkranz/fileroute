@@ -1,21 +1,22 @@
 """Real document conversion through ordinary transfer plans and CLI commands."""
 
-from hashlib import sha256
-from io import BytesIO
 import json
-from pathlib import Path
 import shutil
 import subprocess
-from types import SimpleNamespace
 import xml.etree.ElementTree as ET
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 from typer.testing import CliRunner
 
 from fileroute.cli import app
+from fileroute.clients._publication import BoundUpload
 from fileroute.descriptor import save
-from fileroute.models import ServiceType, Catalog, Location, Resource
+from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.transfer import plan_pull, plan_push, pull, push
 
 REMOTE = "https://tenant.sharepoint.com/sites/review/Docs/report.docx"
@@ -72,27 +73,20 @@ def provider(monkeypatch, data, *, name="report.docx", mime_type=None):
         download=download,
     )
     value = SimpleNamespace(
-        get_from_location=lambda location: item,
-        get_from_weburl=lambda url: item,
-        upload_to_location=lambda location, relative, local: uploads.append((
-            location,
-            relative,
+        get_item=lambda location: item,
+        get_by_url=lambda url: item,
+        _upload=lambda target, local: uploads.append((
+            target.address,
+            target.remaining,
             local.read_bytes(),
         )),
-        upload_to_file=lambda location, local: uploads.append((
-            location,
-            None,
-            local.read_bytes(),
-        )),
+        _bind_upload=lambda address, relative, boundaries: BoundUpload(
+            address, relative
+        ),
         close=lambda: None,
     )
     monkeypatch.setattr(
-        "fileroute.transfer.get_provider",
-        lambda service: SimpleNamespace(
-            capabilities=SimpleNamespace(supports_download=True, supports_upload=True),
-            recognizes_url=lambda url: True,
-            build_default=lambda: value,
-        ),
+        "fileroute.clients.base.BaseClient.open", lambda *a, **kw: value
     )
     return value, downloads, uploads
 
@@ -110,6 +104,7 @@ def test_pull_edit_push_converts_and_keeps_source_evidence(
     (acquired,) = pull(entries, **options)
     assert acquired.source_id == "source-id" and acquired.source_version == "revision-7"
     assert acquired.source_sha256 == sha256(document).hexdigest()
+    assert acquired.raw_source is not None
     assert acquired.raw_source.read_bytes() == document
     assert acquired.output_sha256 == sha256(acquired.output.read_bytes()).hexdigest()
     assert downloads[0] != acquired.output
@@ -126,16 +121,20 @@ def test_pull_edit_push_converts_and_keeps_source_evidence(
     assert published.output_sha256 == sha256(uploads[0][2]).hexdigest()
     assert published.conversion == "md-to-docx" and published.outcome == "complete"
     assert acquired.output.read_bytes() == before_review
+    assert acquired.raw_source is not None
     assert acquired.raw_source.read_bytes() == document
     assert catalog.read_bytes() == before_descriptor
-    assert uploads[0][1] == Path("report.docx")
+    assert uploads[0][0].remote_path.endswith("report.docx") and uploads[0][1] is None
     if retain_run:
         assert published.output.read_bytes() == uploads[0][2]
         assert len(list((tmp_path / "runs").glob("**/receipt.json"))) == 2
     with ZipFile(BytesIO(uploads[0][2])) as archive:
         comment = ET.fromstring(archive.read("word/comments.xml")).find(W + "comment")
+        assert comment is not None
         assert comment.get(W + "author") == "Reviewer"
+        assert comment is not None
         assert comment.get(W + "initials") == "RV"
+        assert comment is not None
         assert "".join(comment.itertext()) == "Clarify scope."
         assert "Edited" in "".join(
             ET.fromstring(archive.read("word/document.xml")).itertext()
@@ -160,7 +159,7 @@ def test_google_native_source_and_exact_binary_target_use_actual_metadata(
     assert entries[0].conversion is None  # The URL alone has no file extension.
     (acquired,) = pull(entries)
     assert acquired.conversion == "docx-to-md"
-    value.get_from_location = lambda location: SimpleNamespace(name="published.docx")
+    value.get_item = lambda location: SimpleNamespace(name="published.docx")
     (published,) = push(plan_push(catalog, root=tmp_path))
     assert published.conversion == "md-to-docx"
     assert uploads[0][0].service_id == "target-id"
@@ -200,7 +199,7 @@ def test_transfer_dry_runs_show_conversion_without_pandoc_auth_or_writes(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr(
-        "fileroute.transfer._transfer_clients",
+        "fileroute.clients.base.BaseClient.open",
         lambda *a, **kw: pytest.fail("Dry runs must not authenticate"),
     )
     for action, conversion in [("pull", "docx-to-md"), ("push", "md-to-docx")]:

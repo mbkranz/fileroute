@@ -9,7 +9,7 @@ from fileroute.cli import app
 from fileroute.descriptor import load, resolve, select
 from fileroute.diagram import build_graph
 from fileroute.migration import migrate
-from fileroute.models import Catalog, Resource
+from fileroute.models import Catalog, Location, Resource
 from fileroute.transfer import plan_pull, plan_push
 
 
@@ -42,6 +42,7 @@ catalogs:
     original = child.read_bytes()
     document = load(root, resolve_references=True)
     east = select(document, "east.data.survey")
+    assert isinstance(east.model, Resource)
     assert east.model.path == "raw/42.csv"
     assert east.effective_path == "build/east/raw/raw/42.csv"
     assert (
@@ -53,6 +54,7 @@ catalogs:
         document, "$.catalogs.east.catalogs.data.resources.survey.sources.upstream"
     )
     assert location.effective_path is None
+    assert isinstance(location.model, Location)
     assert location.model.uri == "s3://archive/input.csv"
     assert {
         node.path for node in build_graph(document).nodes if node.kind == "resource"
@@ -110,9 +112,13 @@ resources:
     migrate(root, out, input_paths="working-root")
     migrated = load(out / root.name, resolve_references=True)
     row = select(migrated, "linked.report")
+    assert isinstance(row.model, Resource)
     assert row.model.path == "2026.csv"
     assert row.effective_path == "build/survey/2026.csv"
+    assert row.model.sources is not None
+    assert isinstance(row.model, Resource)
     assert row.model.sources["draft"].path == "drafts/report.csv"
+    assert isinstance(migrated.catalogs["linked"], Catalog)
     assert migrated.catalogs["linked"].path == "survey"
     assert load(child).resources["report"].path == "build/survey/2026.csv"
     child.write_text("resources:\n  report: {path: outside.csv}\n")
@@ -134,6 +140,7 @@ def test_absolute_templates_keep_the_full_metadata_path(absolute):
         },
     )
     resolved = resolve(catalog)
+    assert isinstance(resolved.catalogs["survey"], Catalog)
     resource = resolved.catalogs["survey"].resources["report"]
     assert resource.path_properties == {"year": 2026, "file": "report"}
     assert select(resolved, "report").effective_path == resource.path
@@ -155,7 +162,7 @@ def test_catalog_base_path_alias_in_cli_and_saved_output(tmp_path):
     assert "basePath" not in root.read_text()
     assert select(load(root), "archive").effective_path == "data/new"
     with pytest.raises(ValueError, match="must agree"):
-        Catalog(basePath="archive", path="different")
+        Catalog.model_validate({"basePath": "archive", "path": "different"})
 
 
 def test_migrate_keeps_parent_relative_paths_under_base_path_including_links(tmp_path):
@@ -178,7 +185,9 @@ resources: {report: {path: 2026.csv}}
     for entry in (root, out / root.name):
         selection = select(resolve(load(entry, resolve_references=True)), "report")
         assert selection.effective_path == expected
+        assert isinstance(selection.model, Resource)
         assert selection.model.path == "2026.csv"
+        assert isinstance(selection.model, Resource)
         assert selection.model.path_properties == {"year": 2026}
     assert "basePath" not in (out / root.name).read_text()
     assert load(out / child.name).resources["report"].path == "2026.csv"

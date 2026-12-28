@@ -9,11 +9,16 @@ from typer.testing import CliRunner
 from fileroute.cli import app
 from fileroute.diagram import build_graph, render_svg
 from fileroute.diagram_reports import render_html, render_markdown
-from fileroute.models import Catalog, Location, Resource
+from fileroute.models import Catalog, Location, Resource, ServiceType
 
 
 def test_metadata_and_target_origin_survive_projection():
-    target = Location(uri="https://example.org/output", serviceId="folder-1", serviceType="GoogleDrive", locateBy="serviceId")
+    target = Location(
+        uri="https://example.org/output",
+        serviceId="folder-1",
+        serviceType=ServiceType.GOOGLE_DRIVE,
+        locateBy="serviceId",
+    )
     graph = build_graph(
         Catalog(
             title="root",

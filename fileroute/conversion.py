@@ -736,7 +736,10 @@ def markdown_to_docx(request: MarkdownToDocxRequest) -> ConversionResult:
                     comment_inlines[key] if endpoint == "start" else [],
                 ]
         if node["t"] == "Image":
-            relative = unquote(node["c"][2][0])
+            asset = node["c"][2][0]
+            if not isinstance(asset, str):
+                raise ValueError("Expected an image path")
+            relative = unquote(asset)
             if relative not in profile.assets:
                 raise ValueError(f"Image is not a declared retained asset: {relative}")
             node["c"][2][0] = str(

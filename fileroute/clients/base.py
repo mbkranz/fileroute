@@ -1,47 +1,38 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Self
+from collections.abc import Callable, Mapping
+
+from fileroute.models import Location, ServiceType
 
 if TYPE_CHECKING:
+    from fileroute.auth.profiles import AuthProfile
     from fileroute.item import ServiceItem
-    from fileroute.models import Location
     from fileroute.resolution import ResolvedLocation
 
-
-@dataclass(frozen=True)
-class ClientCapabilities:
-    supports_download: bool = True
-    supports_upload: bool = False
+    ProfileValidator = Callable[[str, AuthProfile], None]
+else:
+    ProfileValidator = Callable[[str, object], None]
 
 
 class BaseClient(ABC):
-    """Abstract base for all drive service clients.
+    """Contract for catalog providers. Native conditional writes stay provider-specific."""
 
-    Concrete providers define:
+    service_type: ClassVar[ServiceType]
+    export_formats: ClassVar[Mapping[str, str]] = {}
 
-    - ``auth_methods``: supported auth-mode identifiers.
-    - ``capabilities``: supported transfer operations.
-
-    Implementations must provide:
-
-    - ``build_default`` to construct a client from environment/settings.
-    - ``check_auth`` to validate credentials without performing a transfer.
-    - ``get_from_weburl`` to resolve a remote locator into a runtime ServiceItem.
-    """
-
-    auth_methods: ClassVar[list[str]] = []
-    capabilities: ClassVar[ClientCapabilities] = ClientCapabilities()
+    @staticmethod
+    def _validate_payload(payload: Path) -> None:
+        """Check prepared bytes when a provider imposes a payload limit."""
 
     def close(self) -> None:
         """Release owned transport resources; providers without any need no action.
 
         HTTP providers override this to close only sessions they create.
-        Injected sessions remain caller-owned. This is deliberately nonabstract
-        so existing providers keep working without a new implementation.
+        Injected sessions remain caller-owned.
         """
 
     def __enter__(self) -> Self:
@@ -56,17 +47,36 @@ class BaseClient(ABC):
         self.close()
 
     @classmethod
-    @abstractmethod
-    def build_default(cls, *, interactive: bool = True) -> "BaseClient":
-        raise NotImplementedError
+    def open(
+        cls,
+        profile: str | None = None,
+        *,
+        interactive: bool = False,
+        config_path: Path | None = None,
+        validate_profile: ProfileValidator | None = None,
+    ) -> Self:
+        """Open an owned client. Only an explicit profile may use a config path."""
+        if profile is None:
+            if config_path is not None:
+                raise ValueError("config_path requires a profile")
+            return cls._open_default(interactive=interactive)
+        from fileroute.auth.profiles import _open_profile
+
+        return _open_profile(
+            profile,
+            cls,
+            config_path=config_path,
+            interactive=interactive,
+            validate=validate_profile,
+        )
 
     @classmethod
     @abstractmethod
-    def check_auth(cls) -> None:
+    def _open_default(cls, *, interactive: bool) -> Self:
         raise NotImplementedError
 
     @abstractmethod
-    def get_from_weburl(self, url: str) -> ServiceItem:
+    def get_by_url(self, url: str) -> ServiceItem:
         raise NotImplementedError
 
     @classmethod
@@ -74,24 +84,19 @@ class BaseClient(ABC):
         return False
 
     @classmethod
+    @abstractmethod
     def parse_location(
         cls, location: "Location", *, source: bool = False
     ) -> "ResolvedLocation":
         raise NotImplementedError
 
-    def get_from_location(self, location: "Location") -> ServiceItem:
+    @abstractmethod
+    def get_item(self, location: "Location") -> ServiceItem:
         raise NotImplementedError
 
+    @abstractmethod
     def resolve_location(self, location: "Location") -> "ResolvedLocation":
         raise NotImplementedError
 
-    def upload_to_folder(
-        self, folder_url: str, relative_path: Path, local_file_path: str | Path
-    ) -> ServiceItem:
-        """Create or replace a file relative to a remote directory URL."""
-        raise NotImplementedError(
-            f"Directory uploads are not supported by {type(self).__name__}"
-        )
 
-
-__all__ = ["ClientCapabilities", "BaseClient"]
+__all__ = ["BaseClient", "ProfileValidator"]

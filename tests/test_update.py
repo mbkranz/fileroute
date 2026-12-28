@@ -279,7 +279,9 @@ def test_update_replaces_source_uri_but_rejects_retired_remote_path(
     assert updated.exit_code == 0, updated.output
     before = descriptor.read_bytes()
     assert (
-        yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]["uri"]
+        yaml.safe_load(before.decode())["resources"]["spec-workbook"]["sources"][
+            "source"
+        ]["uri"]
         == uri
     )
 
@@ -313,7 +315,9 @@ def test_update_selects_source_locator_and_requires_its_value(tmp_path: Path) ->
     )
     assert updated.exit_code == 0, updated.output
     before = descriptor.read_bytes()
-    source = yaml.safe_load(before)["resources"]["spec-workbook"]["sources"]["source"]
+    source = yaml.safe_load(before.decode())["resources"]["spec-workbook"]["sources"][
+        "source"
+    ]
     assert source["locateBy"] == "serviceId"
     assert source["serviceId"] == "reviewed-item"
 

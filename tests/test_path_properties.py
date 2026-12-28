@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from expectations import expect
 from jsonschema import Draft202012Validator
 
 from fileroute.descriptor import load, resolve, resolve_selection, save
@@ -79,11 +80,15 @@ def test_nearest_template_inherits_declaring_base_and_can_override():
         },
     )
     result = resolve(catalog)
+    assert isinstance(result.catalogs["inherited"], Catalog)
     assert result.catalogs["inherited"].resources["file"].path_properties == {
         "phase": "review",
         "filename": "result",
     }
-    assert result.catalogs["override"].resources["file"].path_properties == {"brief": 42}
+    assert isinstance(result.catalogs["override"], Catalog)
+    assert result.catalogs["override"].resources["file"].path_properties == {
+        "brief": 42
+    }
 
 
 @pytest.mark.parametrize(
@@ -138,10 +143,10 @@ def test_captured_basename_must_match_completely(basename):
     ["drive://other/review/a.csv", "drive://test/review/", "drive://test/review/a.csv"],
 )
 def test_literal_filename_requires_a_full_match(path):
-    catalog = Catalog(
-        pathTemplate="drive://test/{phase}/test.csv",
-        resources={"file": Resource(path=path)},
-    )
+    catalog = Catalog.model_validate({
+        "pathTemplate": "drive://test/{phase}/test.csv",
+        "resources": {"file": Resource(path=path)},
+    })
     assert resolve(catalog).resources["file"].path_properties == {}
 
 
@@ -150,7 +155,7 @@ def test_literal_filename_requires_a_full_match(path):
 )
 def test_invalid_templates_fail_with_actionable_error(template):
     with pytest.raises(ValueError, match="Invalid resourcePathTemplate"):
-        resolve(Catalog(pathTemplate=template))
+        resolve(Catalog.model_validate({"pathTemplate": template}))
 
 
 def test_aliases_agree_and_canonical_serialization_roundtrips(tmp_path):
@@ -169,13 +174,19 @@ def test_aliases_agree_and_canonical_serialization_roundtrips(tmp_path):
         "file": "a",
     }
     with pytest.raises(ValueError, match="must agree"):
-        Catalog(pathTemplate="a", resourcePathTemplate="b")
+        Catalog.model_validate({"pathTemplate": "a", "resourcePathTemplate": "b"})
 
 
 def test_template_alias_and_native_python_field_cannot_disagree():
     with pytest.raises(ValueError, match="must agree"):
-        Catalog(pathTemplate="{id}.csv", resource_path_template="{id:d}.csv")
-    catalog = Catalog(pathTemplate="{id}.csv", resource_path_template="{id}.csv")
+        Catalog.model_validate({
+            "pathTemplate": "{id}.csv",
+            "resource_path_template": "{id:d}.csv",
+        })
+    catalog = Catalog.model_validate({
+        "pathTemplate": "{id}.csv",
+        "resource_path_template": "{id}.csv",
+    })
     assert "resource_path_template" not in catalog.model_dump(by_alias=True)
 
 
@@ -202,6 +213,7 @@ catalogs:
         path: a.csv
 """)
     result = resolve_selection(descriptor, selector, write=True)
+    assert isinstance(result.model, (Resource, Catalog))
     resource = (
         result.model
         if isinstance(result.model, Resource)
@@ -209,7 +221,9 @@ catalogs:
     )
     assert resource.path_properties == {"phase": "ready", "filename": "a"}
     assert (
-        load(descriptor).catalogs["nested"].resources["file"].path_properties
+        expect(load(descriptor).catalogs["nested"], Catalog)
+        .resources["file"]
+        .path_properties
         == resource.path_properties
     )
 
@@ -223,6 +237,7 @@ def test_expanded_link_inherits_template_but_write_targets_only_origin(tmp_path)
     )
     before = parent.read_bytes()
     expanded = resolve(load(parent, resolve_references=True))
+    assert isinstance(expanded.catalogs["linked"], Catalog)
     assert (
         expanded.catalogs["linked"].resources["file"].path_properties["phase"]
         == "ready"

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from string import Formatter
 import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from string import Formatter
+from urllib.parse import urlparse
 
-from parse import Parser, compile as compile_template
+from parse import Parser
+from parse import compile as compile_template
 
-from fileroute.models import Catalog, Location, ServiceType, _URI_PATTERN
+from fileroute.clients import client_class_for
 from fileroute.clients.base import BaseClient
 from fileroute.item import ServiceItem
-
+from fileroute.models import _URI_PATTERN, Catalog, Location, ServiceType
 
 _SOURCE_SCOPE_FIELDS = ("site", "site_id", "drive", "drive_id", "root_id", "bucket")
 
@@ -142,17 +145,48 @@ class ResolvedLocation:
             setattr(location, field_name, value)
 
 
-def _provider_class(service_type: ServiceType) -> type[BaseClient]:
-    # Offline selection imports only classes: it does not build clients or auth.
-    from fileroute.clients.googledrive import GoogleDriveClient
-    from fileroute.clients.sharepoint import SharepointClient
-    from fileroute.clients.s3 import S3Client
+_Identity = tuple[ServiceType, str | None, str]
 
-    return {
-        ServiceType.GOOGLE_DRIVE: GoogleDriveClient,
-        ServiceType.SHAREPOINT: SharepointClient,
-        ServiceType.S3: S3Client,
-    }[service_type]
+
+def _observed_identity(
+    service: ServiceType | None, drive_id: str | None, item_id: str | None
+) -> _Identity:
+    if (
+        service is None
+        or not item_id
+        or (service == ServiceType.SHAREPOINT and not drive_id)
+    ):
+        raise ValueError("Remote identity needs a provider and scoped serviceId")
+    return service, drive_id if service == ServiceType.SHAREPOINT else None, item_id
+
+
+def destination_key(address: Location, child: Path | None) -> tuple:
+    """Compare IDs exactly. Only SharePoint names are case-insensitive."""
+    service = address.service_type
+    if service == ServiceType.S3:
+        return service, address.bucket, address.remote_path
+    suffix = child.as_posix() if child else None
+
+    def name(value: str | None) -> str | None:
+        return (
+            value.casefold() if value and service == ServiceType.SHAREPOINT else value
+        )
+
+    if address.service_id:
+        return _observed_identity(service, address.drive_id, address.service_id), name(
+            suffix
+        )
+    return (
+        service,
+        name(urlparse(address.path or "").hostname),
+        address.site_id,
+        name(address.site),
+        address.drive_id,
+        name(address.drive),
+        address.root_id,
+        name(address.remote_path),
+        name(suffix),
+    )
 
 
 def relative_path(path: str) -> str:
@@ -169,7 +203,7 @@ def _infer_service(uri: str) -> ServiceType | None:
         (
             service
             for service in ServiceType
-            if _provider_class(service).recognizes_url(uri)
+            if client_class_for(service).recognizes_url(uri)
         ),
         None,
     )
@@ -201,7 +235,7 @@ def parse_location(location: Location, *, required: bool = False) -> Location:
         location.service_type = inferred
     # Explicit providers may use nonstandard HTTP links, but local paths need
     # enough namespace context to avoid searching an entire remote account.
-    result = _provider_class(location.service_type).parse_location(location)
+    result = client_class_for(location.service_type).parse_location(location)
     result.apply(location)
     return location
 
@@ -237,7 +271,7 @@ def source_address(source: Location) -> Location | None:
     if field == "uri" and inferred is None:
         raise ValueError(f"Unsupported {service} source URI: {value!r}")
 
-    address = Location(service_type=service, entity_type=source.entity_type)
+    address = Location(serviceType=service, entityType=source.entity_type)
     if field == "path":
         address.path = value
         address.bucket = source.bucket
@@ -249,7 +283,7 @@ def source_address(source: Location) -> Location | None:
     if field == "path" or (field == "serviceId" and service == ServiceType.SHAREPOINT):
         address.site, address.site_id = source.site, source.site_id
         address.drive, address.drive_id = source.drive, source.drive_id
-    _provider_class(service).parse_location(address, source=True).apply(address)
+    client_class_for(service).parse_location(address, source=True).apply(address)
     return address
 
 
@@ -295,11 +329,11 @@ def _authored_target(target: Location) -> Location:
 def target_address(target: Location) -> Location:
     """Resolve only the authored binding into a private provider execution address."""
     if target.entity_type == "Form" and target.service_type == ServiceType.SHAREPOINT:
-        from fileroute.clients.sharepoint import SharepointClient
+        from fileroute.clients.sharepoint import SharePointClient
 
         if not target.uri or target.source_locator()[0] != "uri":
             raise ValueError("A SharePoint form needs a canonical list URI")
-        SharepointClient.parse_list_url(target.uri)
+        SharePointClient.parse_list_url(target.uri)
         return target.model_copy(deep=True)
     if (
         target.path
@@ -317,8 +351,8 @@ def target_address(target: Location) -> Location:
         address = parse_location(
             Location(
                 path=target.uri,
-                service_type=target.service_type,
-                entity_type=target.entity_type,
+                serviceType=target.service_type,
+                entityType=target.entity_type,
             ),
             required=True,
         )
@@ -410,7 +444,7 @@ def lookup_item(client: BaseClient, location: Location) -> ServiceItem:
     address = source_address(location)
     if address is None:
         raise ValueError(f"Source cannot be pulled: {location.source_locator()[1]!r}")
-    item = client.get_from_location(address)
+    item = client.get_item(address)
     if isinstance(item, ServiceItem):
         if item.service_type != address.service_type:
             raise ValueError(f"Provider returned an item from {item.service_type}")
@@ -419,6 +453,15 @@ def lookup_item(client: BaseClient, location: Location) -> ServiceItem:
                 f"Provider returned a different item for {address.service_id!r}"
             )
     return item
+
+
+def check_source_boundaries(
+    client: BaseClient, item: ServiceItem, boundaries: tuple[Location, ...]
+) -> None:
+    for loc in reversed(boundaries):
+        boundary = lookup_item(client, loc)
+        item.require_descendant_of(boundary)
+        item = boundary
 
 
 def resolve_online(location: Location, client: BaseClient) -> Location:
@@ -440,6 +483,7 @@ __all__ = [
     "parse_location",
     "target_address",
     "resolve_online",
+    "check_source_boundaries",
     "lookup_item",
     "relative_path",
 ]

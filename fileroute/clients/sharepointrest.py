@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID, uuid4
 
-from fileroute.clients.sharepoint import SharepointClient
-from fileroute.exceptions import GraphApiError
+from fileroute.clients.sharepoint import SharePointClient
+from fileroute.exceptions import GraphApiError, WriteUnconfirmed
 
 
 class SharePointConflict(ValueError):
@@ -20,7 +20,7 @@ class SharePointRejected(RuntimeError):
     """The server rejected a metadata write."""
 
 
-class SharePointUnconfirmed(RuntimeError):
+class SharePointUnconfirmed(WriteUnconfirmed):
     """Verify the resource before any subsequent write."""
 
 
@@ -50,7 +50,7 @@ class SharePointTarget:
             )
         ):
             raise ValueError("Invalid SharePoint site binding")
-        SharepointClient.parse_list_url(self.list_uri)
+        SharePointClient.parse_list_url(self.list_uri)
 
     @property
     def list_uri(self) -> str:
@@ -61,7 +61,7 @@ class SharePointTarget:
     def from_urls(cls, list_uri: str, library_uri: str):
         """Bind a list and lookup library (or its child folder) to one HTTPS site."""
         url = urlsplit(list_uri)
-        site = "/sites/" + SharepointClient.parse_list_url(list_uri)
+        site = "/sites/" + SharePointClient.parse_list_url(list_uri)
         library = urlsplit(library_uri)
         path = unquote(library.path)
         if (
@@ -212,7 +212,7 @@ class SharePointRest:
         body = None
         if payload is not None:
             if method != "POST" or etag is not None:
-                if not _etag(etag):
+                if not etag or not _etag(etag):
                     raise SharePointConflict(
                         "Missing version for a conditional SharePoint write."
                     )

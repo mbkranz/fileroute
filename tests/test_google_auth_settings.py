@@ -9,6 +9,11 @@ from fileroute.auth.google import GoogleAuth
 from fileroute.auth.settings import GoogleAuthConfig, GoogleAuthMode
 
 
+def _config(**values):
+    values["_env_file"] = None
+    return GoogleAuthConfig(**values)
+
+
 def _clear_google_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "GOOGLE_AUTH_MODE",
@@ -26,7 +31,7 @@ def test_google_auth_config_defaults_to_adc_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_google_auth_env(monkeypatch)
-    config = GoogleAuthConfig(_env_file=None)
+    config = _config()
 
     assert config.auth_mode == GoogleAuthMode.ADC
 
@@ -35,7 +40,7 @@ def test_google_auth_config_normalizes_comma_separated_scopes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_google_auth_env(monkeypatch)
-    config = GoogleAuthConfig(scopes="scope-a, scope-b", _env_file=None)
+    config = _config(scopes="scope-a, scope-b")
 
     assert config.scopes == ["scope-a", "scope-b"]
 
@@ -45,7 +50,7 @@ def test_google_auth_config_requires_service_account_path(
 ) -> None:
     _clear_google_auth_env(monkeypatch)
     with pytest.raises(ValidationError):
-        GoogleAuthConfig(auth_mode=GoogleAuthMode.SERVICE_ACCOUNT, _env_file=None)
+        _config(auth_mode=GoogleAuthMode.SERVICE_ACCOUNT)
 
 
 def test_google_auth_config_requires_oauth_secrets_for_user_oauth(
@@ -53,7 +58,7 @@ def test_google_auth_config_requires_oauth_secrets_for_user_oauth(
 ) -> None:
     _clear_google_auth_env(monkeypatch)
     with pytest.raises(ValidationError):
-        GoogleAuthConfig(auth_mode=GoogleAuthMode.USER_OAUTH, _env_file=None)
+        _config(auth_mode=GoogleAuthMode.USER_OAUTH)
 
 
 def test_google_auth_config_to_auth_returns_google_auth(
@@ -72,7 +77,7 @@ def test_google_auth_config_to_auth_returns_google_auth(
         lambda scopes: (DummyCreds(), "project"),
     )
 
-    config = GoogleAuthConfig(auth_mode=GoogleAuthMode.ADC, _env_file=None)
+    config = _config(auth_mode=GoogleAuthMode.ADC)
     auth = config.to_auth()
 
     assert isinstance(auth, GoogleAuth)
@@ -100,13 +105,12 @@ def test_google_auth_config_builds_user_oauth_auth_with_token_store(
         lambda *a, **kw: DummyFlow(),
     )
 
-    config = GoogleAuthConfig(
+    config = _config(
         auth_mode=GoogleAuthMode.USER_OAUTH,
         oauth_client_secrets=Path("oauth-client.json"),
         oauth_token_path=tmp_path / "token.json",
         scopes=["scope-a"],
         use_local_server=True,
-        _env_file=None,
     )
 
     auth = config.to_auth()

@@ -1,16 +1,18 @@
 """Acquisition observations persist only to successfully pulled source origins."""
 
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
-from jsonschema import Draft202012Validator
 import pytest
+from expectations import expect, required
+from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
 from fileroute.cli import app
-from fileroute.clients.sharepoint import SharepointClient, SharepointItem
+from fileroute.clients.sharepoint import SharePointClient, SharePointItem
 from fileroute.descriptor import load, save
 from fileroute.models import Catalog, Location, Resource
 from fileroute.transfer import plan_pull, pull
@@ -35,9 +37,7 @@ def remote(monkeypatch):
             raise value
         return value
 
-    client = SimpleNamespace(
-        get_from_location=lookup, download_content=download, close=lambda: None
-    )
+    client = Mock(spec=SharePointClient, get_item=lookup, download_content=download)
 
     def add(key, *, item_id=None, directory=False, data=b"downloaded"):
         item_id = item_id or "id-" + key
@@ -54,12 +54,12 @@ def remote(monkeypatch):
             },
             **({"folder": {}} if directory else {}),
         }
-        item = SharepointItem._from_api_response(payload, client, path=key)
+        item = SharePointItem._from_api_response(payload, client, path=key)
         items[key] = items[item_id] = item
         content[item_id] = data
         return item
 
-    monkeypatch.setattr(SharepointClient, "build_default", lambda: client)
+    monkeypatch.setattr(SharePointClient, "open", lambda profile=None, **kw: client)
     return add, requests, hook
 
 
@@ -75,7 +75,9 @@ def catalog(tmp_path, *, key="file.csv", directory=False):
         )
     )
     save(
-        Catalog(**{("catalogs" if directory else "resources"): {"report": entity}}),
+        Catalog.model_validate({
+            **{("catalogs" if directory else "resources"): {"report": entity}}
+        }),
         descriptor,
     )
     return descriptor
@@ -97,13 +99,15 @@ def test_pull_write_uses_acquisition_metadata_and_reports_completion(
     after = datetime.now(timezone.utc)
     assert result.exit_code == 0, result.output
     (receipt,) = json.loads(result.stdout)
-    source = load(descriptor).resources["report"].sources["source"]
+    source = required(load(descriptor).resources["report"].sources)["source"]
     assert requests == ["file.csv"]  # No second metadata-only resolution.
     assert source.source_locator() == ("uri", REMOTE + "/file.csv")
     assert source.service_id == "id-file.csv"
     assert source.drive_id == "drive-a" and source.site_id == "site-a"
     assert source.path == "file.csv" and source.meta == {"keep": True}
+    assert source.last_pull_date_time
     assert before <= source.last_pull_date_time <= after
+    assert source.last_pull_date_time is not None
     assert receipt["completed_at"] == source.last_pull_date_time.isoformat().replace(
         "+00:00", "Z"
     )
@@ -131,7 +135,10 @@ def test_write_updates_only_selected_physical_origin(tmp_path, remote):
     plan = plan_pull(expanded, root=tmp_path, selector="linked.report")
     assert plan == plan_pull(root, root=tmp_path, selector="linked.report")
     pull(plan, write=True)
-    assert load(child).resources["report"].sources["source"].service_id == "id-file.csv"
+    assert (
+        required(load(child).resources["report"].sources)["source"].service_id
+        == "id-file.csv"
+    )
     assert root.read_bytes() == root_before
     assert untouched.read_bytes() == untouched_before
 
@@ -210,9 +217,13 @@ def test_later_failed_acquisition_keeps_preceding_source_write(tmp_path, remote)
         )
     restored = load(descriptor)
     assert (
-        restored.resources["report"].sources["source"].last_pull_date_time is not None
+        required(restored.resources["report"].sources)["source"].last_pull_date_time
+        is not None
     )
-    assert restored.resources["other"].sources["source"].last_pull_date_time is None
+    assert (
+        required(restored.resources["other"].sources)["source"].last_pull_date_time
+        is None
+    )
     reports = sorted((tmp_path / "runs").glob("**/receipt.json"))
     assert [json.loads(path.read_text())["outcome"] for path in reports] == [
         "complete",
@@ -226,9 +237,9 @@ def test_changed_source_version_never_updates_pull_time(tmp_path, remote):
     item._api_payload["eTag"] = "version-1"
     descriptor = catalog(tmp_path)
     document = load(descriptor)
-    document.resources["report"].sources["source"].last_pull_date_time = datetime(
-        2026, 1, 1, tzinfo=timezone.utc
-    )
+    required(document.resources["report"].sources)[
+        "source"
+    ].last_pull_date_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
     save(document, descriptor)
     before = descriptor.read_bytes()
     output = tmp_path / "download/file.csv"
@@ -280,8 +291,11 @@ def test_directory_metadata_is_saved_only_after_every_file_succeeds(
             plan_pull(descriptor, root=tmp_path, recursive=True, selector="report"),
             write=True,
         )
-        source = load(descriptor).catalogs["report"].sources["source"]
+        source = required(expect(load(descriptor).catalogs["report"], Catalog).sources)[
+            "source"
+        ]
         assert source.service_id == folder.id  # Never save a child's identity here.
+        assert source.last_pull_date_time is not None
         assert source.last_pull_date_time.isoformat().replace("+00:00", "Z") == (
             receipts[-1].completed_at
         )
@@ -298,7 +312,8 @@ def test_empty_directory_acquisition_can_record_completion(
     monkeypatch.setattr(folder, "iter_files", lambda: iter(()))
     descriptor = catalog(tmp_path, key="folder", directory=True)
     if root_catalog:
-        save(load(descriptor).catalogs["report"], descriptor)
+        nested = load(descriptor).catalogs["report"]
+        save(expect(nested, Catalog), descriptor)
     (receipt,) = pull(
         plan_pull(
             descriptor,
@@ -311,27 +326,38 @@ def test_empty_directory_acquisition_can_record_completion(
     assert receipt.output.is_dir() and receipt.outcome == "complete"
     assert receipt.metadata_written and receipt.completed_at is not None
     restored = load(descriptor)
-    source = (restored if root_catalog else restored.catalogs["report"]).sources[
-        "source"
-    ]
+    owner = restored if root_catalog else expect(restored.catalogs["report"], Catalog)
+    source = required(owner.sources)["source"]
     assert source.service_id == folder.id
 
 
-def test_changed_binding_is_not_overwritten_after_download(tmp_path, remote):
+@pytest.mark.parametrize("removed", [False, True])
+def test_changed_binding_is_not_overwritten_after_download(tmp_path, remote, removed):
     add, _, hook = remote
     add("file.csv")
     descriptor = catalog(tmp_path)
 
     def change_binding(item_id):
         document = load(descriptor)
-        document.resources["report"].sources["source"].uri = REMOTE + "/replacement.csv"
+        resource = document.resources["report"]
+        if removed:
+            resource.sources = None
+        else:
+            assert resource.sources
+            resource.sources["source"].uri = REMOTE + "/replacement.csv"
         save(document, descriptor)
 
     hook.download = change_binding
     (receipt,) = pull(plan_pull(descriptor, root=tmp_path), write=True)
     assert receipt.outcome == "complete" and not receipt.metadata_written
-    assert "binding changed" in receipt.metadata_error
-    source = load(descriptor).resources["report"].sources["source"]
+    assert (tmp_path / "download/file.csv").read_bytes() == b"downloaded"
+    assert receipt.metadata_error
+    sources = load(descriptor).resources["report"].sources
+    if removed:
+        assert "no longer exists" in receipt.metadata_error and sources is None
+        return
+    assert "binding changed" in receipt.metadata_error and sources
+    source = sources["source"]
     assert source.uri == REMOTE + "/replacement.csv"
     assert source.last_pull_date_time is None
 
@@ -357,9 +383,10 @@ def test_write_preflight_protects_root_descriptor_and_requires_origins(
 
 
 def test_pull_datetime_validates_and_serializes_as_a_source_property():
-    source = Location(
-        uri=REMOTE + "/file.csv", lastPullDateTime="2026-12-09T12:30:00-06:00"
-    )
+    source = Location.model_validate({
+        "uri": REMOTE + "/file.csv",
+        "lastPullDateTime": "2026-12-09T12:30:00-06:00",
+    })
     document = Catalog(
         resources={"report": Resource(path="file.csv", sources={"source": source})}
     )

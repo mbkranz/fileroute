@@ -1,11 +1,14 @@
 """Link expansion, physical provenance, and canonical I/O."""
 
 import json
+
 import pytest
+from expectations import required
 from typer.testing import CliRunner
+
 from fileroute.cli import app
+from fileroute.descriptor import find, load, save, select, walk
 from fileroute.models import Catalog, CatalogLink, Location, Resource
-from fileroute.descriptor import load, save, walk, find, select
 
 
 def test_roundtrip_preserves_metadata_and_mutated_defaults(tmp_path):
@@ -17,16 +20,16 @@ def test_roundtrip_preserves_metadata_and_mutated_defaults(tmp_path):
     )
     source = Location(path="guide.qmd")
     source.meta["observations"] = [None, {"nested": [True, 1, 1.5, "text"]}]
-    model.resources["guide"].sources["quarto"] = source
+    required(model.resources["guide"].sources)["quarto"] = source
     for suffix in ("json", "yaml"):
         path = tmp_path / f"catalog.{suffix}"
         save(model, path)
         result = load(path)
         assert result.resources["guide"].targets == {}
-        assert result.resources["guide"].meta["schema"]["fields"][0]["name"] == "id"
+        assert result.resources["guide"].meta["schema"] == {"fields": [{"name": "id"}]}
         assert result.meta["custom"] == {"owner": "team"}
         assert result.catalogs["linked"].meta == {"note": None}
-        assert result.resources["guide"].sources["quarto"].meta == source.meta
+        assert required(result.resources["guide"].sources)["quarto"].meta == source.meta
 
 
 @pytest.mark.parametrize(

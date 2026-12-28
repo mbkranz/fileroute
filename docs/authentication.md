@@ -248,13 +248,12 @@ there is no additional Fileroute settings source or implicit secret fallback.
 
 ```python
 from dotenv import load_dotenv
-from fileroute.auth.profiles import build_profile_client
-from fileroute.models import ServiceType
+from fileroute.clients.sharepoint import SharePointClient
 
 load_dotenv("/absolute/private/path/.env", override=False)
 
-with build_profile_client("work-automation", ServiceType.SHAREPOINT) as client:
-    item = client.get_from_weburl("https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv")
+with SharePointClient.open("work-automation") as client:
+    item = client.get_by_url("https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv")
     item.download("report.csv")
 ```
 
@@ -284,12 +283,12 @@ that require cleanup.
 ```python
 import requests
 from fileroute.auth.microsoft import MicrosoftAuth
-from fileroute.clients.sharepoint import SharepointClient
+from fileroute.clients.sharepoint import SharePointClient
 
 auth = MicrosoftAuth.from_settings()
 with requests.Session() as session:
-    with SharepointClient(auth=auth, session=session) as client:
-        item = client.get_from_weburl("https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv")
+    with SharePointClient(auth=auth, session=session) as client:
+        item = client.get_by_url("https://contoso.sharepoint.com/sites/data/Shared%20Documents/report.csv")
         item.download("report.csv")
     # The outer session is still open here.
 ```
@@ -306,7 +305,7 @@ acquired token and performs no I/O.
 Runtime acquisition never opens a browser, even for an object initially created
 with `interactive=True`. If silent acquisition fails, run the explicit login
 command again. Raw-token constructors (`MicrosoftAuth(token)` or
-`SharepointClient(access_token=token)`) have no renewal source. Presigned
+`SharePointClient(access_token=token)`) have no renewal source. Presigned
 downloads do not acquire or attach a Microsoft token, and authentication errors
 do not trigger automatic replay of mutations.
 

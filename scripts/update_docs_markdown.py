@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import ast
 import argparse
+import ast
 import re
 import subprocess
 import sys
@@ -9,85 +9,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-API_MODULES = [
-    {
-        "module": "fileroute.clients.sharepointrest",
-        "path": ROOT / "fileroute" / "clients" / "sharepointrest.py",
-    },
-    {
-        "module": "fileroute.clients.listform",
-        "path": ROOT / "fileroute" / "clients" / "listform.py",
-    },
-    {
-        "module": "fileroute.clients.googleforms",
-        "path": ROOT / "fileroute" / "clients" / "googleforms.py",
-    },
-    {
-        "module": "fileroute.clients.sharepointforms",
-        "path": ROOT / "fileroute" / "clients" / "sharepointforms.py",
-    },
-    {"module": "fileroute.forms", "path": ROOT / "fileroute" / "forms.py"},
-    {"module": "fileroute.tabular", "path": ROOT / "fileroute" / "tabular.py"},
-    {
-        "module": "fileroute.clients.googlesheets",
-        "path": ROOT / "fileroute" / "clients" / "googlesheets.py",
-    },
-    {
-        "module": "fileroute.clients.graphexcel",
-        "path": ROOT / "fileroute" / "clients" / "graphexcel.py",
-    },
-    {"module": "fileroute.conversion", "path": ROOT / "fileroute" / "conversion.py"},
-    {"module": "fileroute.acquisition", "path": ROOT / "fileroute" / "acquisition.py"},
-    {"module": "fileroute.discovery", "path": ROOT / "fileroute" / "discovery.py"},
-    {
-        "module": "fileroute.clients.base",
-        "path": ROOT / "fileroute" / "clients" / "base.py",
-    },
-    {"module": "fileroute.transfer", "path": ROOT / "fileroute" / "transfer.py"},
-    {"module": "fileroute.descriptor", "path": ROOT / "fileroute" / "descriptor.py"},
-    {"module": "fileroute.resolution", "path": ROOT / "fileroute" / "resolution.py"},
-    {"module": "fileroute.migration", "path": ROOT / "fileroute" / "migration.py"},
-    {"module": "fileroute.exceptions", "path": ROOT / "fileroute" / "exceptions.py"},
-    {"module": "fileroute.diagram", "path": ROOT / "fileroute" / "diagram.py"},
-    {
-        "module": "fileroute.diagram_reports",
-        "path": ROOT / "fileroute" / "diagram_reports.py",
-    },
-    {"module": "fileroute.models", "path": ROOT / "fileroute" / "models.py"},
-    {"module": "fileroute.item", "path": ROOT / "fileroute" / "item.py"},
-    {
-        "module": "fileroute.clients.s3",
-        "path": ROOT / "fileroute" / "clients" / "s3.py",
-    },
-    {
-        "module": "fileroute.clients.googledrive",
-        "path": ROOT / "fileroute" / "clients" / "googledrive.py",
-    },
-    {
-        "module": "fileroute.auth.google",
-        "path": ROOT / "fileroute" / "auth" / "google.py",
-    },
-    {
-        "module": "fileroute.auth.microsoft",
-        "path": ROOT / "fileroute" / "auth" / "microsoft.py",
-    },
-    {
-        "module": "fileroute.auth.token_store",
-        "path": ROOT / "fileroute" / "auth" / "token_store.py",
-    },
-    {
-        "module": "fileroute.auth.settings",
-        "path": ROOT / "fileroute" / "auth" / "settings.py",
-    },
-    {
-        "module": "fileroute.auth.profiles",
-        "path": ROOT / "fileroute" / "auth" / "profiles.py",
-    },
-    {
-        "module": "fileroute.clients.sharepoint",
-        "path": ROOT / "fileroute" / "clients" / "sharepoint.py",
-    },
-]
+API_MODULES = {
+    "fileroute.clients": ROOT / "fileroute/clients/__init__.py",
+    "fileroute.clients.sharepointrest": ROOT / "fileroute/clients/sharepointrest.py",
+    "fileroute.clients.listform": ROOT / "fileroute/clients/listform.py",
+    "fileroute.clients.googleforms": ROOT / "fileroute/clients/googleforms.py",
+    "fileroute.clients.sharepointforms": ROOT / "fileroute/clients/sharepointforms.py",
+    "fileroute.forms": ROOT / "fileroute/forms.py",
+    "fileroute.tabular": ROOT / "fileroute/tabular.py",
+    "fileroute.clients.googlesheets": ROOT / "fileroute/clients/googlesheets.py",
+    "fileroute.clients.graphexcel": ROOT / "fileroute/clients/graphexcel.py",
+    "fileroute.conversion": ROOT / "fileroute/conversion.py",
+    "fileroute.acquisition": ROOT / "fileroute/acquisition.py",
+    "fileroute.discovery": ROOT / "fileroute/discovery.py",
+    "fileroute.clients.base": ROOT / "fileroute/clients/base.py",
+    "fileroute.transfer": ROOT / "fileroute/transfer.py",
+    "fileroute.descriptor": ROOT / "fileroute/descriptor.py",
+    "fileroute.resolution": ROOT / "fileroute/resolution.py",
+    "fileroute.migration": ROOT / "fileroute/migration.py",
+    "fileroute.exceptions": ROOT / "fileroute/exceptions.py",
+    "fileroute.diagram": ROOT / "fileroute/diagram.py",
+    "fileroute.diagram_reports": ROOT / "fileroute/diagram_reports.py",
+    "fileroute.models": ROOT / "fileroute/models.py",
+    "fileroute.item": ROOT / "fileroute/item.py",
+    "fileroute.clients.s3": ROOT / "fileroute/clients/s3.py",
+    "fileroute.clients.googledrive": ROOT / "fileroute/clients/googledrive.py",
+    "fileroute.auth.google": ROOT / "fileroute/auth/google.py",
+    "fileroute.auth.microsoft": ROOT / "fileroute/auth/microsoft.py",
+    "fileroute.auth.token_store": ROOT / "fileroute/auth/token_store.py",
+    "fileroute.auth.settings": ROOT / "fileroute/auth/settings.py",
+    "fileroute.auth.profiles": ROOT / "fileroute/auth/profiles.py",
+    "fileroute.clients.sharepoint": ROOT / "fileroute/clients/sharepoint.py",
+}
 
 
 def _render_cli_markdown() -> str:
@@ -188,7 +141,6 @@ def _resolve_exported_name(
     top_assignments: dict[str, ast.Assign | ast.AnnAssign],
     aliases: dict[str, ast.expr],
     imported_modules: dict[str, str],
-    module_map: dict[str, Path],
 ) -> tuple[str, str, ast.AST] | None:
     if exported_name in top_functions:
         return ("function", exported_name, top_functions[exported_name])
@@ -213,7 +165,7 @@ def _resolve_exported_name(
     resolved_module_target = _resolve_module_alias_target(alias_expr, imported_modules)
     if resolved_module_target is not None:
         target_module, target_name = resolved_module_target
-        target_path = module_map.get(target_module)
+        target_path = API_MODULES.get(target_module)
         if target_path is not None:
             target_ast = _parse_module(target_path)
             (
@@ -230,7 +182,6 @@ def _resolve_exported_name(
                 top_assignments=target_assignments,
                 aliases=target_aliases,
                 imported_modules=target_imports,
-                module_map=module_map,
             )
             if resolved is not None:
                 resolved_kind, _resolved_name, resolved_node = resolved
@@ -260,7 +211,7 @@ def _parse_dunder_all(module_ast: ast.Module) -> list[str]:
     raise ValueError("Module is missing __all__")
 
 
-def _doc_first_line(node: ast.AST) -> str:
+def _doc_first_line(node: ast.ClassDef | ast.FunctionDef) -> str:
     doc = ast.get_docstring(node)
     if not doc:
         return ""
@@ -381,14 +332,12 @@ def _render_api_markdown() -> str:
     lines.append("Auto-generated from source signatures and docstrings.")
     lines.append("")
 
-    for module_spec in API_MODULES:
-        module_name = module_spec["module"]
-        module_ast = _parse_module(module_spec["path"])
+    for module_name, path in API_MODULES.items():
+        module_ast = _parse_module(path)
         top_functions, top_classes, top_assignments, aliases, imported_modules = (
             _top_level_maps(module_ast)
         )
         exported_names = _parse_dunder_all(module_ast)
-        module_map = {spec["module"]: spec["path"] for spec in API_MODULES}
 
         constants: list[tuple[str, ast.Assign | ast.AnnAssign]] = []
         functions: list[tuple[str, ast.FunctionDef]] = []
@@ -402,7 +351,6 @@ def _render_api_markdown() -> str:
                 top_assignments=top_assignments,
                 aliases=aliases,
                 imported_modules=imported_modules,
-                module_map=module_map,
             )
             if resolved is None:
                 continue

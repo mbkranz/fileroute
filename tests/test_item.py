@@ -6,7 +6,7 @@ import pytest
 
 from fileroute import AmbiguousPathError
 from fileroute.item import ServiceItem
-from fileroute.models import Catalog, Resource
+from fileroute.models import Catalog, Resource, ServiceType
 
 
 class _Item(ServiceItem):
@@ -17,17 +17,18 @@ class _Item(ServiceItem):
         name: str,
         path: str,
         source_url: str,
-        service_type: str = "GoogleDrive",
+        service_type: ServiceType = ServiceType.GOOGLE_DRIVE,
         is_directory: bool = False,
-        children: list[ServiceItem] | None = None,
+        children: list[_Item] | None = None,
     ) -> None:
+        self._parent_id: str | None = None
         self._id = id
         self._name = name
         self._path = path
         self._source_url = source_url
         self._service_type = service_type
         self._is_directory = is_directory
-        self._children = children or []
+        self._children: list[ServiceItem] = list(children or [])
         self.downloaded_to: list[Path] = []
         self.refresh_calls: list[bool] = []
 
@@ -44,7 +45,7 @@ class _Item(ServiceItem):
         return self._path
 
     @property
-    def service_type(self) -> str:
+    def service_type(self) -> ServiceType:
         return self._service_type
 
     @property
@@ -83,8 +84,11 @@ def test_file_to_catalog_uses_artifact_path_and_remote_source() -> None:
     assert isinstance(resource, Resource)
     assert resource.title == "Report.CSV"
     assert resource.path == "reports/Report.CSV"
+    assert resource.sources is not None
     assert resource.sources["source"].uri == "https://drive.google.com/file/d/file-1"
+    assert resource.sources is not None
     assert resource.sources["source"].service_id == "file-1"
+    assert resource.sources is not None
     assert resource.sources["source"].service_type == "GoogleDrive"
     assert resource.entity_type == "File"
     assert resource.format == "csv"
@@ -96,7 +100,7 @@ def test_file_to_catalog_leaves_format_empty_without_extension() -> None:
         name="README",
         path="README",
         source_url="s3://example-bucket/README",
-        service_type="S3",
+        service_type=ServiceType.S3,
     )
 
     resource = item.to_catalog()
@@ -111,14 +115,14 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
         name="detail.parquet",
         path="archive/detail.parquet",
         source_url="s3://example-bucket/archive/detail.parquet",
-        service_type="S3",
+        service_type=ServiceType.S3,
     )
     nested_folder = _Item(
         id="example-bucket:archive/",
         name="archive",
         path="archive",
         source_url="s3://example-bucket/archive/",
-        service_type="S3",
+        service_type=ServiceType.S3,
         is_directory=True,
         children=[nested_file],
     )
@@ -127,27 +131,32 @@ def test_directory_to_catalog_preserves_child_resources_and_catalogs() -> None:
         name="summary.csv",
         path="summary.csv",
         source_url="s3://example-bucket/summary.csv",
-        service_type="S3",
+        service_type=ServiceType.S3,
     )
     root = _Item(
         id="example-bucket:",
         name="bucket",
         path="",
         source_url="s3://example-bucket",
-        service_type="S3",
+        service_type=ServiceType.S3,
         is_directory=True,
         children=[nested_folder, root_file],
     )
     catalog = root.to_catalog()
     assert isinstance(catalog, Catalog)
     assert catalog.title == "bucket"
+    assert catalog.sources is not None
     assert catalog.sources["source"].uri == "s3://example-bucket"
+    assert catalog.sources is not None
     assert catalog.sources["source"].service_id == "example-bucket:"
+    assert catalog.sources is not None
     assert catalog.sources["source"].service_type == "S3"
     assert catalog.entity_type == "Directory"
     assert list(catalog.resources) == ["summary-csv"]
     assert list(catalog.catalogs) == ["archive"]
+    assert isinstance(catalog.catalogs["archive"], Catalog)
     assert list(catalog.catalogs["archive"].resources) == ["detail-parquet"]
+    assert isinstance(catalog.catalogs["archive"], Catalog)
     assert (
         catalog.catalogs["archive"].resources["detail-parquet"].path == "detail.parquet"
     )

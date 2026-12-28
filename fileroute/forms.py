@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Annotated, Literal, Protocol, TypeVar
+from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from fileroute.descriptor import local_path, select
+from fileroute.exceptions import WriteUnconfirmed
 from fileroute.models import Catalog, Location, Resource, ServiceType
 
 _Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")]
@@ -60,7 +61,7 @@ class FormSchema(BaseModel):
         return rows
 
 
-class FormCreationUnconfirmed(RuntimeError):
+class FormCreationUnconfirmed(WriteUnconfirmed):
     """Reconcile the recorded ID before retrying. Never infer ownership by name."""
 
     def __init__(self, service_id: str | None):
@@ -76,22 +77,8 @@ def _checkpoint(record: Callable[[str], None], key: str) -> None:
         raise FormCreationUnconfirmed(key) from None
 
 
-_Transport = TypeVar("_Transport", contravariant=True)
-
-
-class FormProvisioner(Protocol[_Transport]):
-    """Plan offline and explicitly create with a borrowed provider transport."""
-
-    def create(
-        self,
-        client: _Transport,
-        schema: FormSchema,
-        target: Location,
-        *,
-        record: Callable[[str], None],
-    ) -> str:
-        """Record newly allocated identity before configuration. Verify bound targets read-only."""
-        ...
+class FormPlanner(Protocol):
+    """Render a provider preview without credentials or a transport."""
 
     def plan(self, schema: FormSchema, target: Location) -> dict:
         """Return provider payloads and the bindings needed for readback."""
@@ -136,21 +123,23 @@ def plan_forms(
     selector: str,
     *,
     root: Path,
-    providers: dict[ServiceType, FormProvisioner],
+    providers: Mapping[ServiceType, FormPlanner],
 ) -> dict[str, dict]:
     """Render all explicit targets without provider I/O."""
     schema, targets = form_source(catalog, selector, root=root)
-    if any(t.service_type not in providers for t in targets.values()):
-        raise ValueError("Missing form provider")
-    return {
-        name: providers[t.service_type].plan(schema, t) for name, t in targets.items()
-    }
+    plans = {}
+    for name, target in targets.items():
+        service = target.service_type
+        if service is None or service not in providers:
+            raise ValueError("Missing form provider")
+        plans[name] = providers[service].plan(schema, target)
+    return plans
 
 
 __all__ = [
     "FormCreationUnconfirmed",
     "form_source",
-    "FormProvisioner",
+    "FormPlanner",
     "FormSchema",
     "plan_forms",
 ]

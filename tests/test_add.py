@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pytest
 import yaml_support as yaml
+from expectations import required
 
 from fileroute.commands.descriptor import _add_resource_to_descriptor
-from fileroute.models import Catalog, Location
 from fileroute.descriptor import resolve
+from fileroute.models import Catalog, Location
 
 
 def _write_catalog_descriptor(path: Path) -> None:
@@ -145,9 +146,9 @@ def test_add_resource_to_descriptor_allows_create_if_missing(tmp_path: Path) -> 
 )
 def test_infer_service_type(source: str, expected: str) -> None:
     assert (
-        resolve(Catalog(targets={"target": Location(path=source)}))
-        .targets["target"]
-        .service_type
+        required(resolve(Catalog(targets={"target": Location(path=source)})).targets)[
+            "target"
+        ].service_type
         == expected
     )
 

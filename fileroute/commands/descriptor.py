@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 import re
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
 
@@ -11,6 +11,7 @@ import typer
 from boto3.exceptions import S3UploadFailedError
 from botocore.exceptions import BotoCoreError, ClientError
 
+from fileroute.commands.config import active_descriptor, set_active_descriptor
 from fileroute.commands.toolkit import (
     DESCRIPTOR_DEFAULT_HELP,
     OutputFormat,
@@ -19,28 +20,27 @@ from fileroute.commands.toolkit import (
     parse_field_args,
     prepare_descriptor_path,
 )
-from fileroute.exceptions import GoogleApiError, GoogleRefreshError, GraphApiError
-from fileroute.commands.config import active_descriptor, set_active_descriptor
 from fileroute.descriptor import (
-    load,
-    save,
-    walk,
+    _local_artifact_path,
+    _match,
+    _pointer_json_path,
     find,
+    load,
     resolve,
     resolve_selection,
-    select as select_entry,
-    _pointer_json_path,
-    _match,
-    _local_artifact_path,
+    save,
+    walk,
 )
+from fileroute.descriptor import select as select_entry
+from fileroute.exceptions import GoogleApiError, GoogleRefreshError, GraphApiError
 from fileroute.models import (
+    _URI_PATTERN,
     Catalog,
     CatalogLink,
-    Resource,
-    normalize_entity_type,
     Location,
-    _URI_PATTERN,
+    Resource,
     _catalog_path_input,
+    normalize_entity_type,
 )
 
 
@@ -170,12 +170,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     err=format == OutputFormat.JSON,
                 )
             if not dry_run:
-                options = {}
-                if profile is not None:
-                    options["profile"] = profile
-                if run_dir is not None:
-                    options["run_dir"] = run_dir
-                receipts = push(files, **options)
+                receipts = push(files, profile=profile, run_dir=run_dir)
                 if format == OutputFormat.JSON:
                     echo_json(
                         json.loads(
@@ -247,14 +242,7 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
                     err=format == OutputFormat.JSON,
                 )
             if not dry_run:
-                options = {}
-                if profile is not None:
-                    options["profile"] = profile
-                if run_dir is not None:
-                    options["run_dir"] = run_dir
-                if write:
-                    options["write"] = True
-                receipts = pull(entries, **options)
+                receipts = pull(entries, profile=profile, run_dir=run_dir, write=write)
                 if format == OutputFormat.JSON:
                     echo_json(
                         json.loads(
@@ -597,14 +585,18 @@ def register_descriptor_commands(app: typer.Typer, clone_app: typer.Typer) -> No
             }.get(property_name, property_name)
             value = raw_value
             if property_path == "service_type":
-                value = Location(path="metadata", service_type=value).service_type
+                value = Location.model_validate({
+                    "path": "metadata",
+                    "serviceType": value,
+                }).service_type
             elif property_path == "entity_type":
                 value = normalize_entity_type(value)
             field_target = target
             if (
                 property_path == "service_type"
                 and name is not None
-                and getattr(target, "sources", None)
+                and isinstance(target, (Catalog, Resource))
+                and target.sources
             ):
                 sources = target.sources
                 if len(sources) != 1:

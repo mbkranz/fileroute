@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
 import json
-from pathlib import Path
 import shlex
 import sys
-from typing import Any, Iterator, Optional
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any, Generator, Optional
 
-from pydantic import ValidationError
 import typer
+from pydantic import ValidationError
 
 from fileroute.commands.toolkit import examples_epilog, load_env_file
 from fileroute.models import Location, ServiceType
@@ -29,7 +29,7 @@ def _required_setting(value: str | None, option: str, label: str) -> str:
 
 
 @contextmanager
-def _profile_errors() -> Iterator[None]:
+def _profile_errors() -> Generator[None, None, None]:
     """Display profile errors without SDK payloads or Pydantic input values."""
     from fileroute.auth.profiles import ProfileError
 
@@ -58,8 +58,8 @@ def metadata_client(
     url: str, profile: str | None, config: Path | None, *, sharepoint_only: bool = False
 ):
     """Parse before authentication and never retry an explicit profile with defaults."""
-    from fileroute.auth.profiles import build_profile_client
-    from fileroute.clients import get_provider
+    from fileroute.clients import client_class_for
+    from fileroute.clients.sharepoint import SharePointClient
     from fileroute.resolution import parse_location
 
     try:
@@ -67,18 +67,17 @@ def metadata_client(
     except ValueError:
         raise typer.BadParameter("Provide a supported remote URL.") from None
     provider = location.service_type
+    assert provider is not None
     if sharepoint_only and (provider != ServiceType.SHAREPOINT or not location.drive):
         raise typer.BadParameter("Provide a SharePoint list or library URL.")
     if profile is not None:
         with _profile_errors():
-            client = build_profile_client(
-                profile, provider, config_path=config, interactive=False
-            )
+            client = client_class_for(provider).open(profile, config_path=config)
     else:
         if config is not None:
             raise typer.BadParameter("--config requires --profile.")
         try:
-            client = get_provider(provider).build_default(interactive=False)
+            client = client_class_for(provider).open()
         except Exception:
             typer.echo(
                 f"Could not authenticate with default {provider.value} credentials. Check provider settings or use a signed-in profile.",
@@ -87,7 +86,7 @@ def metadata_client(
             raise typer.Exit(1) from None
     with closing(client):
         try:
-            if provider == ServiceType.SHAREPOINT and location.drive == "Lists":
+            if isinstance(client, SharePointClient) and location.drive == "Lists":
                 resolved = client.resolve_list(url)
             else:
                 resolved = client.resolve_location(location)
@@ -109,19 +108,16 @@ def metadata_client(
 def _profile_login(
     name: str, provider: ServiceType, config: Path | None, *, conflicts: bool
 ) -> None:
-    from fileroute.auth.profiles import authenticate_profile, get_profile
+    from fileroute.auth.profiles import authenticate_profile
 
     if conflicts:
         raise typer.BadParameter(
             "Use --profile by itself; change saved settings with 'fileroute auth configure'."
         )
     with _profile_errors():
-        profile = get_profile(name, config_path=config)
-        if profile.provider != provider:
-            raise typer.BadParameter(
-                f"Profile '{name}' is for {profile.provider}, not {provider}."
-            )
-        authenticate_profile(name, config_path=config, interactive=True)
+        authenticate_profile(
+            name, expected_provider=provider, config_path=config, interactive=True
+        )
     typer.echo(f"Authentication ready for profile '{name}' ({provider}).")
 
 
@@ -199,7 +195,9 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         Missing required settings are prompted for in a terminal. Complete flags
         work unattended. Existing profiles require --replace.
         """
-        from fileroute.auth.profiles import AuthProfile, save_profile
+        from typing import cast
+
+        from fileroute.auth.profiles import AuthProfile, ProfileMode, save_profile
 
         guided = provider is None
         provider = _required_setting(
@@ -280,7 +278,7 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
                 oauth_client_secrets = oauth_client_secrets.expanduser().absolute()
             profile = AuthProfile(
                 provider=service,
-                mode=mode,
+                mode=cast(ProfileMode, mode),
                 tenant_id=tenant_id,
                 client_id=client_id,
                 host_url=host_url,
@@ -477,17 +475,11 @@ def register_auth_commands(auth_app: typer.Typer, auth_login_app: typer.Typer) -
         if scope is not None:
             config_kwargs["scopes"] = scope
 
-        config = GoogleAuthConfig(**config_kwargs)
-        config.to_auth()
-
-        if config.oauth_token_path is not None:
-            typer.echo(
-                f"Google Drive login succeeded. Token saved to {config.oauth_token_path}"
-            )
-        else:
-            typer.echo(
-                "Google Drive login succeeded. No token path was configured, so credentials are only available for this process."
-            )
+        google = GoogleAuthConfig(**config_kwargs)
+        google.to_auth()
+        typer.echo(
+            f"Google Drive login succeeded. Token saved to {google.oauth_token_path}"
+        )
 
     @auth_login_app.command(
         "microsoft",

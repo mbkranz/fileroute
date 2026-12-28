@@ -1,29 +1,35 @@
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock
-from hashlib import sha256
 
 import pytest
 
 from fileroute.acquisition import (
     VerifiedContent,
     acquire_verified,
-    checked_move,
-    observe_drive,
     plan_incremental_pull,
-    ensure_reserved_binary,
 )
-from fileroute.clients.googledrive import FOLDER_MIME, GDriveApiFile
+from fileroute.clients.googledrive import (
+    FOLDER_MIME,
+    GDriveApiFile,
+    checked_move,
+    ensure_reserved_binary,
+    observe_drive,
+)
 from fileroute.discovery import (
     DiscoveryObservation,
-    match_source_path,
     _changed_observations,
+    match_source_path,
 )
-from fileroute.models import Location
 from fileroute.exceptions import GoogleDriveError
+from fileroute.models import Location, ServiceType
 
 
-class Drive:
+class Drive(Mock):
     def __init__(self):
+        super().__init__(
+            spec=["get_file", "create_file", "export_file", "files", "writes", "race"]
+        )
         self.files = {
             key: GDriveApiFile(
                 id=key,
@@ -96,13 +102,13 @@ def test_reuse_requires_matching_verified_content_and_export():
     row = DiscoveryObservation(
         resource="file",
         scope="review",
-        service_type="GoogleDrive",
+        service_type=ServiceType.GOOGLE_DRIVE,
         service_id="doc",
         statuses=["moved"],
         metadata={"version": "1", "mimeType": "native"},
     )
     prior = VerifiedContent(
-        service_type="GoogleDrive",
+        service_type=ServiceType.GOOGLE_DRIVE,
         service_id="doc",
         version="1",
         mime_type="native",
@@ -127,18 +133,20 @@ def test_reuse_requires_matching_verified_content_and_export():
 
 def test_reserved_upload_lost_response_and_unsupported_and_stale_move(tmp_path):
     drive = Drive()
-    args = dict(
-        parent="folder",
-        name="copy.docx",
-        source=tmp_path,
-        mime_type="application/binary",
-        properties={"pr": "1"},
-    )
-    source = ensure_reserved_binary(drive, "reserved", **args)
-    assert (
-        ensure_reserved_binary(drive, "reserved", **args) == source
-        and drive.writes == 1
-    )
+
+    def reserve():
+        return ensure_reserved_binary(
+            drive,
+            "reserved",
+            parent="folder",
+            name="copy.docx",
+            source=tmp_path,
+            mime_type="application/binary",
+            properties={"pr": "1"},
+        )
+
+    source = reserve()
+    assert reserve() == source and drive.writes == 1
     assert checked_move(drive, source, "done").outcome == "unsupported"
     drive.get_file_with_etag = lambda key: (drive.get_file(key), "etag")
 
@@ -183,32 +191,38 @@ def test_reservation_can_verify_one_retained_revision(case):
         return b"bad" if case == "bad-bytes" else b"approved"
 
     drive.read_binary_revision = Mock(side_effect=read)
-    options = dict(
-        parent="folder",
-        name="Other" if case == "renamed" else "Proposal",
-        properties={},
-        mime_type=file.mimeType,
-        source=b"approved",
-        retain_revision_sha256=digest,
-    )
-    if case == "wrong-source":
-        options["source"] = b"wrong"
+
+    def reserve():
+        assert file.mimeType
+        return ensure_reserved_binary(
+            drive,
+            "doc",
+            parent="folder",
+            name="Other" if case == "renamed" else "Proposal",
+            properties={},
+            mime_type=file.mimeType,
+            source=b"wrong" if case == "wrong-source" else b"approved",
+            retain_revision_sha256=digest,
+        )
+
     if case == "ok":
-        assert ensure_reserved_binary(drive, "doc", **options).revision_id == "r1"
+        assert reserve().revision_id == "r1"
     else:
         invalid = case in ("moved", "wrong-source", "renamed", "wrong-checksum")
         with pytest.raises(ValueError if invalid else DriveEffectUnconfirmed):
-            ensure_reserved_binary(drive, "doc", **options)
+            reserve()
         if invalid:
             drive.read_binary_revision.assert_not_called()
             return
     drive.read_binary_revision.assert_called_once_with("doc", "r1", retain=True)
 
 
-def test_segment_inventory_skips_other_roots_and_compares_the_live_path(tmp_path):
-    from fileroute.discovery import discover_report
+def test_segment_inventory_skips_other_roots_and_compares_the_live_path(
+    tmp_path, monkeypatch
+):
     from fileroute.acquisition import discovered_drive_file
     from fileroute.clients.googledrive import GDriveItem
+    from fileroute.discovery import discover_report
 
     drive = Drive()
     drive.files["process"] = GDriveApiFile(
@@ -229,8 +243,13 @@ def test_segment_inventory_skips_other_roots_and_compares_the_live_path(tmp_path
         return [file for file in drive.files.values() if file.parents == [key]]
 
     drive.list_children = children
-    drive.get_from_location = lambda location: GDriveItem._from_api_response(
-        drive.get_file(location.service_id), drive
+    monkeypatch.setattr(
+        drive,
+        "get_item",
+        lambda location: GDriveItem._from_api_response(
+            drive.get_file(location.service_id), drive
+        ),
+        raising=False,
     )
     descriptor = tmp_path / "catalog.yaml"
     descriptor.write_text(
@@ -252,14 +271,14 @@ def test_missing_or_modified_raw_product_requires_a_pull(tmp_path):
     row = DiscoveryObservation(
         resource="doc",
         scope="review",
-        service_type="GoogleDrive",
+        service_type=ServiceType.GOOGLE_DRIVE,
         service_id="doc",
         statuses=["unchanged"],
         metadata={"version": "1", "mimeType": "binary"},
     )
     raw = tmp_path / "raw"
     prior = VerifiedContent(
-        service_type="GoogleDrive",
+        service_type=ServiceType.GOOGLE_DRIVE,
         service_id="doc",
         version="1",
         mime_type="binary",
@@ -295,13 +314,13 @@ def test_incremental_reuse_is_qualified_by_sharepoint_library():
         resource="file",
         scope="",
         statuses=["unchanged"],
-        service_type="SharePoint",
+        service_type=ServiceType.SHAREPOINT,
         drive_id="A",
         service_id="item",
         metadata={"version": "1", "mimeType": "binary"},
     )
     receipt = VerifiedContent(
-        service_type="SharePoint",
+        service_type=ServiceType.SHAREPOINT,
         service_id="item",
         version="1",
         mime_type="binary",
@@ -378,8 +397,8 @@ def test_verified_acquisition_rejects_symlinked_destination(tmp_path):
 @pytest.mark.parametrize(
     "case", ["lost", "stale", "moved", "missing", "different", "same", "conflict"]
 )
-def test_drive_conditional_replacement(case):
-    from fileroute.clients.googledrive import GoogleDriveClient, DriveEffectUnconfirmed
+def test_drive_conditional_replacement(case, monkeypatch):
+    from fileroute.clients.googledrive import DriveEffectUnconfirmed, GoogleDriveClient
 
     drive = Drive()
     item = drive.files["doc"]
@@ -389,11 +408,12 @@ def test_drive_conditional_replacement(case):
     before = observe_drive(drive, "doc")
     if case == "stale":
         item.version = "2"
-    client = GoogleDriveClient.__new__(GoogleDriveClient)
-    client.get_file = drive.get_file
-    client.get_file_with_etag = lambda key: (
-        drive.get_file(key),
-        None if case == "missing" else '"tag"',
+    client = GoogleDriveClient(credentials=Mock(valid=True, token="fixture"))
+    monkeypatch.setattr(client, "get_file", drive.get_file)
+    monkeypatch.setattr(
+        client,
+        "get_file_with_etag",
+        lambda key: (drive.get_file(key), None if case == "missing" else '"tag"'),
     )
     client.download_file = Mock(return_value=b"bad" if case == "different" else b"new")
 

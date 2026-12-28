@@ -1,3 +1,4 @@
+from expectations import required
 from typer.testing import CliRunner
 
 from fileroute.cli import app
@@ -6,10 +7,10 @@ from fileroute.models import Catalog, Location, Resource, ServiceType
 
 
 def test_build_graph_applies_catalog_targets_to_resources():
-    target = Location(
-        path="https://tenant.sharepoint.com/sites/docs/Shared%20Documents/output",
-        service_type=ServiceType.SHAREPOINT,
-    )
+    target = Location.model_validate({
+        "path": "https://tenant.sharepoint.com/sites/docs/Shared%20Documents/output",
+        "service_type": ServiceType.SHAREPOINT,
+    })
     graph = build_graph(
         Catalog(
             title="docs",
@@ -28,7 +29,7 @@ def test_build_graph_applies_catalog_targets_to_resources():
     target_node = next(
         node
         for node in graph.nodes
-        if node.kind == "target" and node.path.endswith(" :: guide.docx")
+        if node.kind == "target" and required(node.path).endswith(" :: guide.docx")
     )
     source_node = next((node for node in graph.nodes if node.kind == "source"))
     assert nodes["catalog:root"].path == "docs/_output"
@@ -86,13 +87,14 @@ def test_mermaid_shows_distinct_destinations_and_local_provenance(tmp_path):
                     path="output/guide.docx",
                     sources={"source": Location(path="docs/guide.qmd")},
                     targets={
-                        "primary": Location(
-                            path="https://tenant.sharepoint.com/sites/docs/Shared%20Documents/guide.docx",
-                            service_type=ServiceType.SHAREPOINT,
-                        ),
-                        "secondary": Location(
-                            path="s3://bucket/guide.docx", service_type=ServiceType.S3
-                        ),
+                        "primary": Location.model_validate({
+                            "path": "https://tenant.sharepoint.com/sites/docs/Shared%20Documents/guide.docx",
+                            "service_type": ServiceType.SHAREPOINT,
+                        }),
+                        "secondary": Location.model_validate({
+                            "path": "s3://bucket/guide.docx",
+                            "service_type": ServiceType.S3,
+                        }),
                     },
                 )
             }

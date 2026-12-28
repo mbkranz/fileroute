@@ -1,32 +1,21 @@
 from __future__ import annotations
-from fileroute.models import Location, ServiceType
-from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
-from pathlib import Path
 import mimetypes
 import re
-from typing import Any
+from contextlib import closing
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import TemporaryDirectory
+from typing import Any, Self
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-import boto3
 from botocore.exceptions import ClientError
 
-from fileroute.clients.base import BaseClient, ClientCapabilities
+from fileroute.clients._publication import BoundUpload
+from fileroute.clients.base import BaseClient
 from fileroute.item import ServiceItem
-
-
-def check_s3_credentials() -> None:
-    """Validate that AWS credentials are available for S3 operations."""
-    session = boto3.Session()
-    credentials = session.get_credentials()
-    if credentials is None:
-        raise RuntimeError(
-            "No AWS credentials were found in the current environment or configuration."
-        )
-
-    frozen = credentials.get_frozen_credentials()
-    if not frozen.access_key or not frozen.secret_key:
-        raise RuntimeError("AWS credentials are incomplete for S3 operations.")
+from fileroute.models import Location, ServiceType
+from fileroute.resolution import ResolvedLocation, relative_path, source_address
 
 
 def _parse_s3_source_url(
@@ -103,27 +92,23 @@ def _s3_id(value: str) -> tuple[str, str]:
 
 
 class S3Client(BaseClient):
-    auth_methods = ["aws_credentials"]
-    capabilities = ClientCapabilities(supports_upload=True)
+    service_type = ServiceType.S3
 
-    def __init__(self, *, client: Any = None, owns_client: bool = False) -> None:
-        self._owns_client = client is None or owns_client
-        self.client = boto3.client("s3") if client is None else client
+    def __init__(self, *, client: Any, owns_client: bool = False) -> None:
+        self._owns_client = owns_client
+        self.client = client
 
     def close(self) -> None:
         if self._owns_client:
             self.client.close()
 
     @classmethod
-    def build_default(cls, *, interactive: bool = True) -> "S3Client":
-        check_s3_credentials()
-        return cls()
+    def _open_default(cls, *, interactive: bool) -> Self:
+        from fileroute.auth.profiles import _aws_session
 
-    @classmethod
-    def check_auth(cls) -> None:
-        check_s3_credentials()
+        return cls(client=_aws_session(None).client("s3"), owns_client=True)
 
-    def get_from_weburl(self, url: str) -> "S3Item":
+    def get_by_url(self, url: str) -> "S3Item":
         bucket, key = _parse_s3_source_url(url, allow_empty_key=True)
         return self.get_from_path(bucket=bucket, key=key)
 
@@ -232,18 +217,50 @@ class S3Client(BaseClient):
         bucket, key = _s3_id(item_id)
         return self.get_from_path(bucket=bucket, key=key, entity_type=entity_type)
 
-    def upload_to_file(
-        self, location: Location, local_file_path: str | Path
-    ) -> "S3Item":
+    def download_object(self, bucket: str, key: str, destination: Path) -> None:
+        """Fetch a literal inventory key directly. Adopt bytes only on success."""
+        if not bucket or not key:
+            raise ValueError("Expected a bucket and literal object key")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent) as folder:
+            staged = Path(folder) / "object"
+            # A managed download may issue a preliminary HEAD for multipart planning.
+            with closing(
+                self.client.get_object(Bucket=bucket, Key=key)["Body"]
+            ) as body:
+                with staged.open("wb") as stream:
+                    copyfileobj(body, stream)
+            staged.replace(destination)
+
+    @classmethod
+    def _validate_upload(
+        cls, target: Location, relative: Path | None, payload: Path | None
+    ) -> None:
+        if relative is not None:
+            raise ValueError("S3 push requires explicit file targets")
+        if cls._target_bucket_key(target, exact_file=True) != (
+            target.bucket,
+            target.remote_path,
+        ):
+            raise ValueError("S3 target disagrees with its resolved bucket or key")
+
+    def _bind_upload(
+        self, address: Location, relative: Path | None, boundaries: tuple[Location, ...]
+    ) -> BoundUpload:
+        # Bucket and literal prefix boundaries are known at planning time.
+        return BoundUpload(address, None)
+
+    def _upload(self, target: BoundUpload, payload: Path) -> "S3Item":
         """Upload bytes to an explicit S3 object key using the configured SDK client."""
-        bucket, key = self._target_bucket_key(location, exact_file=True)
+        bucket, key = target.address.bucket, target.address.remote_path
+        assert bucket and key
         mime_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
         self.client.upload_file(
-            str(local_file_path), bucket, key, ExtraArgs={"ContentType": mime_type}
+            str(payload), bucket, key, ExtraArgs={"ContentType": mime_type}
         )
         return S3Item(client=self, bucket=bucket, key=key, is_directory=False)
 
-    def get_from_location(self, location: Location) -> "S3Item":
+    def get_item(self, location: Location) -> "S3Item":
         if (
             location.locate_by is not None
             or location.uri is not None
@@ -266,7 +283,7 @@ class S3Client(BaseClient):
                 key=location.remote_path or "",
                 entity_type=location.entity_type,
             )
-        return self.get_from_weburl(location.target_path())
+        return self.get_by_url(location.target_path())
 
     def resolve_location(self, location: Location) -> ResolvedLocation:
         """Resolve target metadata using the unchanged target key rules."""
@@ -392,6 +409,26 @@ class S3Item(ServiceItem):
         self.key = key
         self._is_directory = is_directory
 
+    def require_descendant_of(self, root: ServiceItem) -> None:
+        if (
+            not isinstance(root, S3Item)
+            or not root.is_directory
+            or self.bucket != root.bucket
+            or (root.key and not self.key.startswith(root.key.rstrip("/") + "/"))
+        ):
+            raise ValueError("Could not verify item within its named collection")
+
+    def include_child(self, child: ServiceItem) -> bool:
+        prefix = self.key.rstrip("/") + "/" if self.key else ""
+        expected = prefix + child.name + ("/" if child.is_directory else "")
+        if (
+            not isinstance(child, S3Item)
+            or child.bucket != self.bucket
+            or child.key != expected
+        ):
+            raise ValueError(f"Invalid S3 key {child.path!r} below {self.path!r}")
+        return True
+
     def move(self, new_parent_id: str) -> "S3Item":
         raise NotImplementedError("Moving S3 items is not implemented")
 
@@ -445,7 +482,7 @@ class S3Item(ServiceItem):
         )
 
     @property
-    def children(self) -> list["S3Item"]:
+    def children(self) -> list["ServiceItem"]:
         if not self.is_directory:
             return []
         indexed = self._indexed_children()
@@ -540,15 +577,14 @@ class S3Item(ServiceItem):
             raise
         return [item]
 
-    def download(self, target_dir: str | Path) -> None:
+    def download(self, target: str | Path) -> None:
         if self.is_directory:
-            super().download(target_dir)
+            super().download(target)
             return
-        target = Path(target_dir)
+        target = Path(target)
         if target.is_dir():
             target = target / self.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        self.client.client.download_file(self.bucket, self.key, str(target))
+        self.client.download_object(self.bucket, self.key, target)
 
 
-__all__ = ["S3Client", "S3Item", "check_s3_credentials"]
+__all__ = ["S3Client", "S3Item"]

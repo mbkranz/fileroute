@@ -8,6 +8,8 @@ poe check
 poe docs-validate
 ```
 
+`poe check` runs Ruff, ty and pytest. Use `poe typecheck` for the package, scripts, examples and tests alone.
+
 `poe docs-update` refreshes the generated CLI/API reference and the YAML
 and Mermaid blocks on the [use-cases page](use-cases.md). Commit generated
 changes with their source changes; `poe docs-check` detects stale output.

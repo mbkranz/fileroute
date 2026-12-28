@@ -10,8 +10,11 @@ from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2 import service_account
 from google_auth_oauthlib.flow import InstalledAppFlow
+
+import fileroute.auth as auth
 from fileroute.auth.token_store import JsonTokenStore
 from fileroute.exceptions import GoogleAuthError
+
 
 DEFAULT_DRIVE_SCOPES = ("https://www.googleapis.com/auth/drive",)
 DEFAULT_DRIVE_READONLY_SCOPES = ("https://www.googleapis.com/auth/drive.readonly",)
@@ -136,7 +139,7 @@ class GoogleAuth:
     @classmethod
     def from_user_oauth(
         cls,
-        scopes: Sequence[str] | str,
+        scopes: Sequence[str] | str | None,
         client_secrets_path: str | Path | None = None,
         token_path: str | Path | None = None,
         token_store: Any = None,
@@ -214,17 +217,13 @@ class GoogleAuth:
         return cls(creds, token_store=store, scopes=normalized_scopes)
 
     @classmethod
-    def from_settings(cls, config: object | None = None) -> "GoogleAuth":
+    def from_settings(cls, config: auth.GoogleAuthConfig | None = None) -> "GoogleAuth":
         """Build from environment variables or a :class:`~fileroute.auth.settings.GoogleAuthConfig`.
 
         When *config* is ``None`` the settings are read from the environment
         (and any ``.env`` file in the working directory).
         """
-        from fileroute.auth.settings import GoogleAuthConfig
-
-        resolved: GoogleAuthConfig = (
-            config if config is not None else GoogleAuthConfig()
-        )  # type: ignore[assignment]
+        resolved = config if config is not None else auth.GoogleAuthConfig()
         return resolved.to_auth()
 
     @property

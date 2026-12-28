@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+from google.auth.credentials import Credentials
 from google.oauth2.credentials import Credentials as UserCredentials
 
 from fileroute.auth.google import GoogleAuth, normalize_google_scopes
@@ -10,17 +12,19 @@ from fileroute.auth.token_store import JsonTokenStore
 from fileroute.exceptions import GoogleAuthError
 
 
-class DummyCreds:
+class DummyCreds(Credentials):
+    refresh_token: str | None = None
+    granted_scopes: list[str] | None = None
+
     def __init__(self, *, valid: bool = True, token: str | None = "token") -> None:
-        self.valid = valid
+        super().__init__()
         self.token = token
-        self.expired = not valid
+        self.expiry = None if valid else datetime(2000, 1, 1)
         self.refresh_count = 0
 
-    def refresh(self, _request) -> None:
+    def refresh(self, request) -> None:
         self.refresh_count += 1
-        self.valid = True
-        self.expired = False
+        self.expiry = None
         self.token = "refreshed-token"
 
 
@@ -193,7 +197,7 @@ def test_runtime_oauth_refresh_persists_rotated_credentials():
     auth = GoogleAuth.from_user_oauth(
         scopes=["scope-a"], token_store=store, interactive=False
     )
-    creds.valid = False
+    creds.expiry = datetime(2000, 1, 1)
     auth.ensure_valid()
     assert creds.refresh_count == 1
     assert store.saved == [creds]
@@ -205,7 +209,7 @@ def test_runtime_refresh_reuses_other_process_refreshed_cache():
     auth = GoogleAuth.from_user_oauth(
         scopes=["scope-a"], token_store=store, interactive=False
     )
-    original.valid = False
+    original.expiry = datetime(2000, 1, 1)
     latest = DummyCreds(valid=True, token="other-process-token")
     store.creds = latest
     auth.ensure_valid()

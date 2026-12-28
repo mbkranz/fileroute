@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
-from pathlib import Path, PureWindowsPath
 import re
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, Literal
 from urllib.parse import parse_qsl, urlsplit
 
@@ -13,10 +13,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 from parse import Parser
 from pydantic import BaseModel, ConfigDict, Field
 
+from fileroute.clients import client_class_for, managed_clients
 from fileroute.clients.base import BaseClient
-from fileroute.clients.googledrive import FOLDER_MIME, GDriveItem, GoogleMimeTypes
-from fileroute.clients.s3 import S3Item
-from fileroute.clients.sharepoint import SharepointItem
+from fileroute.clients.googledrive import GDriveItem
 from fileroute.descriptor import (
     _local_artifact_path,
     _match,
@@ -38,12 +37,14 @@ from fileroute.models import (
 from fileroute.resolution import (
     ResolvedLocation,
     _compile_template,
+    _Identity,
     _normalized_path,
+    _observed_identity,
+    check_source_boundaries,
     lookup_item,
     refresh_source,
     source_address,
 )
-from fileroute.transfer import _check_source_boundaries, _location_clients
 
 
 def _compile_source_template(template: str) -> Parser:
@@ -79,24 +80,7 @@ def _iter_file_matches(
         raise NotADirectoryError(
             f"Discovery root is not a folder or prefix: {root.path!r}"
         )
-    if isinstance(root, SharepointItem) and root._api_payload.get("remoteItem"):
-        raise ValueError(
-            "Declare the SharePoint shortcut's target folder as the discovery root"
-        )
-    if isinstance(root, GDriveItem):
-        if root._file.trashed:
-            raise ValueError(f"Google Drive root {root.id!r} is trashed")
-        if root.kind == "drive":
-            # Drive names and driveId paths can resolve to a synthesized root.
-            metadata = root.client.get_file(root.id)
-            if (
-                metadata.id != root.id
-                or metadata.mimeType != FOLDER_MIME
-                or metadata.trashed
-                or (metadata.driveId and metadata.driveId != root._drive_id)
-            ):
-                raise ValueError(f"Invalid Google Drive root metadata for {root.id!r}")
-
+    root.check_discovery_root()
     seen = {root.id}
     pending = [(root, "")]
     while pending:
@@ -115,16 +99,8 @@ def _iter_file_matches(
                         f"Invalid or repeated child {child.id!r} below {item.id!r}"
                     )
                 seen.add(child.id)
-                if isinstance(child, GDriveItem) and (
-                    child.mime_type == GoogleMimeTypes.SHORT.value
-                    or child._file.trashed
-                ):
+                if not item.include_child(child):
                     continue
-                if isinstance(child, SharepointItem) and child._api_payload.get(
-                    "remoteItem"
-                ):
-                    continue
-
                 name = child.name
                 if (
                     not name
@@ -138,24 +114,6 @@ def _iter_file_matches(
                         f"Unrepresentable remote name {name!r} for {child.id!r}"
                     )
                 child_path = f"{relative}/{name}" if relative else name
-                if isinstance(root, S3Item):
-                    prefix = f"{root.key.rstrip('/')}/" if root.key else ""
-                    suffix = "/" if child.is_directory else ""
-                    if (
-                        not isinstance(child, S3Item)
-                        or child.bucket != root.bucket
-                        or child.key != f"{prefix}{child_path}{suffix}"
-                    ):
-                        raise ValueError(
-                            f"Invalid S3 key {child.path!r} below {root.path!r}"
-                        )
-                if isinstance(item, SharepointItem) and isinstance(
-                    child, SharepointItem
-                ):
-                    if item._drive_id and child._drive_id != item._drive_id:
-                        raise ValueError(
-                            f"Invalid SharePoint drive for child {child.id!r}"
-                        )
                 depth = child_path.count("/") + 1
                 if segments is not None:
                     if depth > len(segments) or child.is_directory != (
@@ -213,7 +171,9 @@ def _prepare_discovery(
     rows = list(walk(document, include_self=True))
     if output is not None:
         resolved_output = output.resolve()
-        origins = {row.origin_descriptor for row in rows} - {None}
+        origins = {
+            row.origin_descriptor for row in rows if row.origin_descriptor is not None
+        }
         if any(
             resolved_output == origin or (output.exists() and output.samefile(origin))
             for origin in origins
@@ -539,7 +499,7 @@ def _scan_source(
             raise ValueError(
                 "Resolved root differs from the configured provider or identity"
             )
-        _check_source_boundaries(client, item, tuple(source.boundaries.values()))
+        check_source_boundaries(client, item, tuple(source.boundaries.values()))
         scan.root = item._catalog_source()
         for match in source.matches(item):
             local = local_path(match.relative_path, source.local, reject_symlinks=True)
@@ -588,19 +548,16 @@ def _scan_sources(
     sources: list[_DiscoverySource], profile: str | None
 ) -> list[DiscoveryScan]:
     keys = [
-        (source.service, source.location.auth_profile or profile) for source in sources
+        (client_class_for(source.service), source.location.auth_profile or profile)
+        for source in sources
     ]
     try:
-        with _location_clients(keys) as clients:
+        with managed_clients(preflight=keys) as get_client:
             return [
                 _scan_source(
-                    source,
-                    client=clients[
-                        (source.service, source.location.auth_profile or profile)
-                    ],
-                    profile=source.location.auth_profile or profile,
+                    source, client=get_client(provider, selected), profile=selected
                 )
-                for source in sources
+                for source, (provider, selected) in zip(sources, keys, strict=True)
             ]
     except (
         OSError,
@@ -683,7 +640,6 @@ def _discovery_destinations(catalog: Catalog, root: Path) -> dict[str, str]:
 
 
 _LocatorKey = tuple[ServiceType, Literal["id", "path"], tuple[str, ...], str]
-_Identity = tuple[ServiceType, str | None, str]
 
 
 def _locator_key(address: Location) -> _LocatorKey:
@@ -794,21 +750,9 @@ def _root_keys(owner: Catalog, scan: DiscoveryScan) -> set[_LocatorKey]:
     return {key for key in keys if key[1] == "path"}
 
 
-def _observed_identity(
-    service: ServiceType | None, drive_id: str | None, item_id: str | None
-) -> _Identity:
-    if (
-        service is None
-        or not item_id
-        or (service == ServiceType.SHAREPOINT and not drive_id)
-    ):
-        raise ValueError("Discovery observation needs a provider and scoped serviceId")
-    return service, drive_id if service == ServiceType.SHAREPOINT else None, item_id
-
-
 def _covers_observation(owner: Catalog, metadata: dict) -> bool:
     relative = metadata.get("relativePath")
-    if len(owner.sources or {}) != 1 or not isinstance(relative, str):
+    if not owner.sources or len(owner.sources) != 1 or not isinstance(relative, str):
         return True
     template = next(iter(owner.sources.values()))
     return (
@@ -867,7 +811,11 @@ def _reconcile(
     outside = {}
     for row in walk(catalog):
         resource = row.model
-        if not isinstance(resource, Resource) or len(resource.sources or {}) != 1:
+        if (
+            not isinstance(resource, Resource)
+            or not resource.sources
+            or len(resource.sources) != 1
+        ):
             continue
         (source,) = resource.sources.values()
         address = source_address(source)
@@ -972,9 +920,9 @@ def _reconcile(
                     source.service_id not in (None, identity[2])
                     and "changed" not in statuses
                 ):
-                    statuses = [
-                        status for status in statuses if status != "unchanged"
-                    ] + ["changed"]
+                    if "unchanged" in statuses:
+                        statuses.remove("unchanged")
+                    statuses.append("changed")
                 updated_source = refresh_source(
                     source,
                     ResolvedLocation(
@@ -1017,7 +965,7 @@ def _reconcile(
                 owner.resources[key] = resource
                 owner.model_fields_set.add("resources")
                 registered = ".".join(filter(None, (scan.scope, key)))
-                statuses = ["new"]
+                statuses: list[DiscoveryStatus] = ["new"]
             result.observations.append(
                 DiscoveryObservation(
                     resource=registered,
@@ -1151,7 +1099,7 @@ def discover_report(
         source.name: (
             source.address.service_id
             if source.service == ServiceType.GOOGLE_DRIVE and source.address.service_id
-            else source.location.uri
+            else source.location.source_locator()[1]
             if source.location.source_locator()[0] == "uri"
             else json.dumps(_locator_key(source.address))
         )

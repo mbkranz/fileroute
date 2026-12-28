@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from fileroute.auth.microsoft import MicrosoftAuth
-from fileroute.clients.sharepoint import SharepointClient, SharepointItem
+from fileroute.clients._publication import BoundUpload
+from fileroute.clients.sharepoint import SharePointClient, SharePointItem
 from fileroute.exceptions import GraphApiDriveError
 
 
@@ -20,7 +21,7 @@ class DummyResponse:
         content: bytes = b"",
         headers: dict[str, str] | None = None,
         ok: bool | None = None,
-        payload: dict[str, object] | None = None,
+        payload: dict | None = None,
     ) -> None:
         self.status_code = status_code
         self.reason = reason
@@ -36,7 +37,7 @@ class DummyResponse:
 
 def test_sharepoint_client_accepts_microsoft_auth() -> None:
     auth = MicrosoftAuth("my-bearer-token")
-    client = SharepointClient(auth=auth, host_url="contoso.sharepoint.com")
+    client = SharePointClient(auth=auth, host_url="contoso.sharepoint.com")
 
     assert client.access_token == "my-bearer-token"
     assert client.host_url == "contoso.sharepoint.com"
@@ -45,12 +46,12 @@ def test_sharepoint_client_accepts_microsoft_auth() -> None:
 def test_sharepoint_client_rejects_both_auth_and_access_token() -> None:
     auth = MicrosoftAuth("token")
     with pytest.raises(ValueError, match="either auth or access_token"):
-        SharepointClient(auth=auth, access_token="token")
+        SharePointClient(auth=auth, access_token="token")
 
 
 def test_sharepoint_item_move_is_explicitly_unsupported() -> None:
-    client = SharepointClient(access_token="token")
-    item = SharepointItem(
+    client = SharePointClient(access_token="token")
+    item = SharePointItem(
         client=client, id="item-1", name="report.csv", path="report.csv"
     )
 
@@ -58,12 +59,8 @@ def test_sharepoint_item_move_is_explicitly_unsupported() -> None:
         item.move("new-parent")
 
 
-def test_sharepoint_client_reports_upload_capability() -> None:
-    assert SharepointClient.capabilities.supports_upload
-
-
 def test_download_content_requires_identifiers_or_download_url() -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
 
     with pytest.raises(GraphApiDriveError, match="Need drive_id and item_id"):
         client.download_content()
@@ -72,7 +69,7 @@ def test_download_content_requires_identifiers_or_download_url() -> None:
 def test_download_content_raises_graph_error_for_http_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
 
     monkeypatch.setattr(
         client.session,
@@ -93,7 +90,7 @@ def test_download_content_raises_graph_error_for_http_failure(
 def test_download_raises_graph_error_before_writing_failed_response(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     target = tmp_path / "report.csv"
 
     monkeypatch.setattr(
@@ -104,7 +101,7 @@ def test_download_raises_graph_error_before_writing_failed_response(
         ),
     )
 
-    item = SharepointItem(
+    item = SharePointItem(
         client=client,
         api_payload={
             "file": {},
@@ -118,7 +115,7 @@ def test_download_raises_graph_error_before_writing_failed_response(
 
     monkeypatch.setattr("fileroute.clients.sharepoint.time.sleep", lambda _: None)
     with pytest.raises(GraphApiDriveError) as exc_info:
-        item.download(target)
+        item.download(target=target)
 
     assert exc_info.value.status_code == 500
     assert not target.exists()
@@ -127,7 +124,7 @@ def test_download_raises_graph_error_before_writing_failed_response(
 def test_update_file_replaces_existing_content(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     local_file = tmp_path / "report.csv"
     local_file.write_text("updated", encoding="utf-8")
     captured: dict[str, object] = {}
@@ -171,7 +168,7 @@ def test_update_file_replaces_existing_content(
 def test_upload_file_creates_missing_content(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     local_file = tmp_path / "report.csv"
     local_file.write_text("created", encoding="utf-8")
     captured: dict[str, object] = {}
@@ -216,7 +213,7 @@ def test_upload_file_creates_missing_content(
 def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     root_metadata = {
         "id": "root",
         "name": "Approvals",
@@ -252,7 +249,7 @@ def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
         client, "get_item_metadata", lambda *_args, **_kwargs: root_metadata
     )
 
-    root = client.get_from_weburl(
+    root = client.get_by_url(
         "https://contoso.sharepoint.com/sites/Test/Shared Documents/Approvals"
     )
     files = list(root.iter_files())
@@ -265,7 +262,7 @@ def test_sharepoint_item_iter_files_paths_are_relative_to_weburl_root(
 def test_sharepoint_item_from_path_resolves_library_relative_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     calls: dict[str, object] = {}
     metadata = {
         "id": "file-1",
@@ -309,7 +306,7 @@ def test_sharepoint_item_from_path_resolves_library_relative_path(
 def test_sharepoint_item_from_path_resolves_library_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     calls: dict[str, object] = {}
     metadata = {
         "id": "root",
@@ -347,8 +344,8 @@ def test_sharepoint_item_from_path_resolves_library_root(
 def test_sharepoint_delta_traversal_deduplicates_and_filters_subtree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = SharepointClient(access_token="token")
-    root = SharepointItem(
+    client = SharePointClient(access_token="token")
+    root = SharePointItem(
         client=client,
         api_payload={
             "id": "root",
@@ -416,12 +413,8 @@ def test_sharepoint_delta_traversal_deduplicates_and_filters_subtree(
 def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp_path):
     local = tmp_path / "catalog.xlsx"
     local.write_bytes(b"xls")
-    client = SharepointClient(access_token="fake", host_url="contoso.sharepoint.com")
-    monkeypatch.setattr(
-        client,
-        "_resolve_weburl",
-        lambda url: {"drive_id": "drive", "item_path": "/Docs"},
-    )
+    client = SharePointClient(access_token="fake", host_url="contoso.sharepoint.com")
+    from fileroute.models import Location
 
     calls = []
 
@@ -450,9 +443,10 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
             or {"id": "file", "name": "catalog.xlsx", "file": {}}
         ),
     )
-    client.upload_to_folder(
-        "https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs",
-        Path("surveys/catalog.xlsx"),
+    client._upload(
+        BoundUpload(
+            Location(driveId="drive", remotePath="Docs"), Path("surveys/catalog.xlsx")
+        ),
         local,
     )
     assert ("post", "surveys") in calls
@@ -464,9 +458,10 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
         "get_item_metadata",
         lambda drive, *, item_path: {"id": "folder", "folder": {}},
     )
-    client.upload_to_folder(
-        "https://contoso.sharepoint.com/sites/dev/Shared%20Documents/Docs",
-        Path("surveys/catalog.xlsx"),
+    client._upload(
+        BoundUpload(
+            Location(driveId="drive", remotePath="Docs"), Path("surveys/catalog.xlsx")
+        ),
         local,
     )
     assert len([kind for kind, _ in calls if kind == "post"]) == 1
@@ -474,7 +469,7 @@ def test_upload_creates_missing_nested_folder_and_replaces_file(monkeypatch, tmp
 
 
 def test_resolve_column_names_uses_display_titles_across_pages(monkeypatch):
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     url = "https://graph.microsoft.com/v1.0/drives/a%20drive/list/columns"
     continuation = url + "?$skiptoken=next"
     calls = []
@@ -516,7 +511,7 @@ def test_resolve_column_names_uses_display_titles_across_pages(monkeypatch):
 def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
     monkeypatch, extra, error
 ):
-    client = SharepointClient(access_token="token")
+    client = SharePointClient(access_token="token")
     pages = iter([
         {
             "value": [{"displayName": "Title", "name": "Title"}],
@@ -538,9 +533,10 @@ def test_resolve_column_names_rejects_incomplete_or_ambiguous_results(
 )
 def test_conditional_replacement_reconciles_one_bound_file(case):
     from unittest.mock import Mock
-    from fileroute.exceptions import SharepointWriteUnconfirmed
 
-    client = SharepointClient(access_token="test")
+    from fileroute.exceptions import SharePointWriteUnconfirmed
+
+    client = SharePointClient(access_token="test")
     before = dict(
         id="item",
         eTag="original",
@@ -574,7 +570,7 @@ def test_conditional_replacement_reconciles_one_bound_file(case):
         assert client.replace_file_if_match("drive", before, b"new") == (after, "2")
     else:
         with pytest.raises(
-            GraphApiDriveError if case == "stale" else SharepointWriteUnconfirmed
+            GraphApiDriveError if case == "stale" else SharePointWriteUnconfirmed
         ):
             client.replace_file_if_match("drive", before, b"new")
     calls = client._request.call_args_list

@@ -1,25 +1,22 @@
 """Client scopes release owned sessions without taking over injected resources."""
 
 from contextlib import nullcontext
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import requests
 
 from fileroute.clients.googledrive import GoogleDriveClient
-from fileroute.clients.sharepoint import SharepointClient
 from fileroute.clients.s3 import S3Client
+from fileroute.clients.sharepoint import SharePointClient
 
 
-@pytest.fixture(params=[SharepointClient, GoogleDriveClient])
+@pytest.fixture(params=[SharePointClient, GoogleDriveClient])
 def client_factory(request):
     def build(**kwargs):
-        if request.param is SharepointClient:
-            return SharepointClient(access_token="token", **kwargs)
-        return GoogleDriveClient(
-            credentials=SimpleNamespace(valid=True, token="token"), **kwargs
-        )
+        if request.param is SharePointClient:
+            return SharePointClient(access_token="token", **kwargs)
+        return GoogleDriveClient(credentials=Mock(valid=True, token="token"), **kwargs)
 
     return build
 
@@ -56,7 +53,7 @@ def test_injected_falsey_session_remains_caller_owned(client_factory, monkeypatc
     close.assert_called_once_with()
 
 
-@pytest.mark.parametrize("client_class", [SharepointClient, GoogleDriveClient])
+@pytest.mark.parametrize("client_class", [SharePointClient, GoogleDriveClient])
 def test_invalid_constructor_does_not_allocate_session(client_class, monkeypatch):
     monkeypatch.setattr(
         requests, "Session", lambda: pytest.fail("session allocated before validation")

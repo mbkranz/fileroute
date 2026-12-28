@@ -33,9 +33,10 @@ class GoogleSession:
     """Exercise the real Drive traversal, move and Forms requests at the HTTP boundary."""
 
     def __init__(self):
+        self.pages: dict[str | None, dict] = {}
         self.writes = []
-        self.file = None
-        self.form = None
+        self.file: dict | None = None
+        self.form: dict | None = None
         self.fail = None
         self.closed = False
 
@@ -53,6 +54,7 @@ class GoogleSession:
         if url.startswith(forms):
             assert kwargs["allow_redirects"] is False
         if url == drive:
+            assert params
             assert params["driveId"] == "synthetic-drive"
             if "'synthetic-drive' in parents" in params["q"]:
                 rows = [
@@ -73,6 +75,7 @@ class GoogleSession:
             data = {"files": rows}
         elif url == forms and method == "POST":
             assert params == {"unpublished": "true"} and self.file is None
+            assert json
             self.file = dict(
                 id="draft",
                 name=json["info"]["documentTitle"],
@@ -90,6 +93,7 @@ class GoogleSession:
             data = self.form
         elif url == drive + "/draft":
             if method == "PATCH":
+                assert params and self.file and self.form
                 assert (
                     params["addParents"] == "folder"
                     and params["removeParents"] == "root"
@@ -101,7 +105,21 @@ class GoogleSession:
             data = self.file
         elif url == forms + "/draft" and method == "GET":
             data = self.form
+        elif url == forms + "/draft:setPublishSettings":
+            assert self.form and method == "POST" and json
+            assert json["updateMask"] == "publishState"
+            self.form["publishSettings"] = json["publishSettings"]
+            if self.fail == "publish":
+                raise Timeout("private")
+            data = {}
+        elif url == forms + "/draft/responses":
+            assert method == "GET"
+            data = self.pages[(params or {}).get("pageToken")]
+        elif url == forms + "/draft/responses/one":
+            assert method == "GET"
+            data = self.pages[None]["responses"][0]
         elif url == forms + "/draft:batchUpdate" and method == "POST":
+            assert self.form and json
             assert json["writeControl"] == {"requiredRevisionId": "placed"}
             if self.fail == "stale":
                 reply.status_code = 400
@@ -138,7 +156,7 @@ class ListRest:
         )
         self.library = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         self.key = None
-        self.fields = [
+        self.fields: list[dict] = [
             dict(
                 Id=str(UUID(int=1)),
                 InternalName="Title",

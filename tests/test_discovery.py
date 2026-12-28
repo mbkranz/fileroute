@@ -1,12 +1,15 @@
 """Discovery through the CLI, native catalog, and existing provider clients."""
 
-from datetime import date
 import json
+from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from expectations import required
 from jsonschema import Draft202012Validator
+from test_googledrive_client import DummyCreds, DummyResponse, DummySession
+from test_sharepoint_client import DummyResponse as GraphResponse
 from typer.testing import CliRunner
 
 from fileroute.cli import app
@@ -16,14 +19,12 @@ from fileroute.clients.googledrive import (
     GoogleMimeTypes,
 )
 from fileroute.clients.s3 import S3Client
-from fileroute.clients.sharepoint import SharepointClient, SharepointItem
+from fileroute.clients.sharepoint import SharePointClient, SharePointItem
 from fileroute.descriptor import load, resolve, save
 from fileroute.discovery import discover_resources
 from fileroute.exceptions import GoogleDriveError, GraphApiDriveError
-from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
+from fileroute.models import Catalog, CatalogLink, Location, Resource
 from fileroute.transfer import plan_pull, plan_push, pull
-from test_googledrive_client import DummyCreds, DummyResponse, DummySession
-from test_sharepoint_client import DummyResponse as GraphResponse
 
 
 def collection(
@@ -35,7 +36,7 @@ def collection(
     return Catalog(
         path="data",
         sources={
-            "source": Location(resourcePathTemplate=template, **locator, **source)
+            "source": Location.model_validate({"resourcePathTemplate": template, **locator, **source})
         },
     )
 
@@ -73,11 +74,12 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
     ]
     remote = S3Client(client=sdk, owns_client=True)
     profiles = Mock(return_value=remote)
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", profiles)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", profiles)
 
     result = discover_resources(
         descriptor, root=tmp_path, selector="/catalogs/definitions", profile="default"
     )
+    assert isinstance(result.catalogs["definitions"], Catalog)
     resources = result.catalogs["definitions"].resources
     assert resources["item-2026-11-07-v1-json"].path == "2026-11-07/v1.json"
     assert list(resources) == ["item-2026-11-07-v1-json", "item-2026-11-07-v2-json"]
@@ -85,7 +87,9 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
         {"day": date(2026, 11, 7), "revision": 1},
         {"day": date(2026, 11, 7), "revision": 2},
     ]
-    profiles.assert_called_once_with("reader", ServiceType.S3)
+    profiles.assert_called_once_with(
+        "reader", S3Client, config_path=None, interactive=False, validate=None
+    )
     assert [call.kwargs["Prefix"] for call in sdk.list_objects_v2.call_args_list] == [
         "definitions/",
         "definitions/",
@@ -94,25 +98,29 @@ def test_linked_s3_discovery_and_pull_use_exact_keys_and_profile(tmp_path, monke
     assert sdk.list_objects_v2.call_args_list[1].kwargs["ContinuationToken"] == "p2"
     assert child.read_bytes() == original
     assert not (tmp_path / "project").exists()
-    sdk.download_file.assert_not_called()
+    sdk.get_object.assert_not_called()
     sdk.head_object.assert_not_called()
     sdk.close.assert_called_once()
 
     output = tmp_path / "reports/discovered.yaml"
     save(result, output)
     resolved = resolve(load(output))
+    assert isinstance(resolved.catalogs["definitions"], Catalog)
     assert resolved.catalogs["definitions"].resources[
         "item-2026-11-07-v1-json"
     ].path_properties == {"day": "2026-11-07", "revision": 1}
     plan = plan_pull(output, root=tmp_path)
-    assert [entry.location.service_id for entry in plan] == [
+    assert [required(entry.location).service_id for entry in plan] == [
         "bucket:definitions/2026-11-07/v1.json",
         "bucket:definitions/2026-11-07/v2.json",
     ]
+    from io import BytesIO
+
     download = Mock()
+    download.get_object.side_effect = lambda **kw: {"Body": BytesIO(b"data")}
     profiles.return_value = S3Client(client=download, owns_client=True)
     pull(plan, profile="different-default")
-    assert [call.args[1] for call in download.download_file.call_args_list] == [
+    assert [call.kwargs["Key"] for call in download.get_object.call_args_list] == [
         "definitions/2026-11-07/v1.json",
         "definitions/2026-11-07/v2.json",
     ]
@@ -136,7 +144,7 @@ def test_discovery_modes_share_one_scan_and_preserve_observations(
         "Contents": [{"Key": "definitions/report.json"}]
     }
     factory = Mock(return_value=S3Client(client=sdk, owns_client=True))
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", factory)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", factory)
     read = Mock(wraps=load)
     monkeypatch.setattr("fileroute.discovery.load", read)
     monkeypatch.chdir(tmp_path)
@@ -158,13 +166,19 @@ def test_discovery_modes_share_one_scan_and_preserve_observations(
     assert observation["relativePath"] == "report.json"
     assert resource["pathProperties"] == {"name": "report"}
     assert "targets" not in resource
-    factory.assert_called_once_with("reader", ServiceType.S3)
+    factory.assert_called_once_with(
+        "reader", S3Client, config_path=None, interactive=False, validate=None
+    )
     sdk.list_objects_v2.assert_called_once()
-    sdk.download_file.assert_not_called()
+    sdk.get_object.assert_not_called()
     sdk.close.assert_called_once()
-    assert sum(
-        call.kwargs.get("resolve_references") is True for call in read.call_args_list
-    ) == 1
+    assert (
+        sum(
+            call.kwargs.get("resolve_references") is True
+            for call in read.call_args_list
+        )
+        == 1
+    )
     if mode == "write":
         assert path.read_bytes() != before
     else:
@@ -186,7 +200,7 @@ def test_item_matches_use_strict_paths_and_keep_anonymous_captures_out():
         },
     }
     sdk.list_objects_v2.side_effect = lambda **request: pages[request["Prefix"]]
-    root = S3Client(client=sdk).get_from_weburl("s3://bucket/base/")
+    root = S3Client(client=sdk).get_by_url("s3://bucket/base/")
     matches = list(root.iter_file_matches("{scope}/definition-{}.json"))
     assert [(m.relative_path, m.path_properties) for m in matches] == [
         ("dev/us/definition-v7.json", {"scope": "dev/us"})
@@ -206,7 +220,7 @@ def test_preflight_rejects_invalid_templates_without_auth(
 ):
     descriptor = save_catalog(tmp_path, collection(template=template))
     factory = Mock(side_effect=AssertionError("unexpected auth"))
-    monkeypatch.setattr("fileroute.transfer.get_provider", factory)
+    monkeypatch.setattr("fileroute.discovery.client_class_for", factory)
     with pytest.raises(ValueError, match="resourcePathTemplate"):
         discover_resources(descriptor, root=tmp_path)
     factory.assert_not_called()
@@ -246,7 +260,7 @@ def test_dry_run_and_guards_observe_selection_and_links(tmp_path, monkeypatch):
     runner = CliRunner()
     with monkeypatch.context() as patch:
         factory = Mock(side_effect=AssertionError("unexpected auth"))
-        patch.setattr("fileroute.transfer.get_provider", factory)
+        patch.setattr("fileroute.discovery.client_class_for", factory)
         result = runner.invoke(
             app, ["discover", str(descriptor), "--select", "nested", "--dry-run"]
         )
@@ -308,8 +322,8 @@ def test_cli_failed_discovery_does_not_write_output(tmp_path, monkeypatch, page)
     sdk = Mock()
     sdk.list_objects_v2.return_value = page
     factory = Mock()
-    factory.build_default.return_value = S3Client(client=sdk, owns_client=True)
-    monkeypatch.setattr("fileroute.transfer.get_provider", lambda _: factory)
+    factory.return_value = S3Client(client=sdk, owns_client=True)
+    monkeypatch.setattr(S3Client, "open", factory)
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(
         app, ["discover", str(path), "--format", "json", "--output", str(output)]
@@ -319,7 +333,7 @@ def test_cli_failed_discovery_does_not_write_output(tmp_path, monkeypatch, page)
     assert "s3://bucket/definitions/" in result.stderr
     assert json.loads(output.read_text()) == {"existing": True}
     sdk.close.assert_called_once()
-    sdk.download_file.assert_not_called()
+    sdk.get_object.assert_not_called()
 
 
 def test_setup_closes_previous_client_before_any_listing(tmp_path, monkeypatch):
@@ -341,12 +355,12 @@ def test_setup_closes_previous_client_before_any_listing(tmp_path, monkeypatch):
             ValueError("wrong provider"),
         ]
     )
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", profiles)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", profiles)
     with pytest.raises(ValueError, match="wrong provider"):
         discover_resources(descriptor, root=tmp_path)
     assert [call.args for call in profiles.call_args_list] == [
-        ("valid", ServiceType.S3),
-        ("invalid", ServiceType.GOOGLE_DRIVE),
+        ("valid", S3Client),
+        ("invalid", GoogleDriveClient),
     ]
     sdk.close.assert_called_once()
     sdk.list_objects_v2.assert_not_called()
@@ -361,7 +375,8 @@ def test_output_cannot_replace_a_discovered_artifact(tmp_path, monkeypatch):
         "Contents": [{"Key": "definitions/report.json"}]
     }
     monkeypatch.setattr(
-        "fileroute.auth.profiles.build_profile_client", lambda *_: S3Client(client=sdk)
+        "fileroute.auth.profiles._open_profile",
+        lambda *_, interactive, config_path, validate: S3Client(client=sdk),
     )
     output = tmp_path / "data/report.json"
     monkeypatch.chdir(tmp_path)
@@ -379,7 +394,7 @@ def test_output_cannot_replace_a_discovered_artifact(tmp_path, monkeypatch):
 def test_s3_walk_rejects_keys_outside_the_exact_walked_path(key):
     sdk = Mock()
     sdk.list_objects_v2.return_value = {"Contents": [{"Key": key}]}
-    root = S3Client(client=sdk).get_from_weburl("s3://bucket/definitions/")
+    root = S3Client(client=sdk).get_by_url("s3://bucket/definitions/")
     with pytest.raises(ValueError, match="Invalid S3 key"):
         list(root.iter_file_matches("{name}.json"))
 
@@ -428,7 +443,7 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     ])
     client = GoogleDriveClient(credentials=DummyCreds(), session=session)
     profiles = Mock(return_value=client)
-    monkeypatch.setattr("fileroute.auth.profiles.build_profile_client", profiles)
+    monkeypatch.setattr("fileroute.auth.profiles._open_profile", profiles)
     path = save_catalog(
         tmp_path,
         collection(
@@ -449,6 +464,7 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
     assert json.loads(cli.stdout) == saved
     (entry,) = result.resources.values()
     assert entry.path_properties == {"name": "group/Mike's café 10%"}
+    assert entry.sources is not None
     (source,) = entry.sources.values()
     assert source.service_id == "report"
     assert source.uri == "https://drive.google.com/file/d/report/view"
@@ -477,7 +493,8 @@ def test_drive_folder_paging_and_exact_sources(tmp_path, monkeypatch, shared_dri
 
     renamed = drive_entry("report", "renamed.csv", parent="sub", drive=shared_drive)
     session.responses.extend(
-        DummyResponse(payload=payload) for payload in (renamed, folder, nested, folder, nested, folder)
+        DummyResponse(payload=payload)
+        for payload in (renamed, folder, nested, folder, nested, folder)
     )
     download = Mock()
     monkeypatch.setattr(client, "download_file", download)
@@ -524,7 +541,8 @@ def test_same_drive_names_are_distinct_matches_but_conflicting_destinations(
         m.item.id for m in client.get_from_id("folder").iter_file_matches("{name}.csv")
     ] == ["one", "two"]
     monkeypatch.setattr(
-        "fileroute.auth.profiles.build_profile_client", lambda *_: client
+        "fileroute.auth.profiles._open_profile",
+        lambda *_, interactive, config_path, validate: client,
     )
     path = save_catalog(
         tmp_path,
@@ -539,8 +557,8 @@ def test_same_drive_names_are_distinct_matches_but_conflicting_destinations(
 
 
 def test_sharepoint_walk_follows_children_links_and_rejects_repetition(monkeypatch):
-    client = SharepointClient(access_token="test")
-    root = SharepointItem._from_api_response(
+    client = SharePointClient(access_token="test")
+    root = SharePointItem._from_api_response(
         {"id": "root", "folder": {}, "parentReference": {"driveId": "drive"}}, client
     )
     link = "https://graph.microsoft.com/v1.0/drives/drive/items/root/children?$skiptoken=next"

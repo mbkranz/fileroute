@@ -2,29 +2,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from test_google_auth import DummyCreds
 
 from fileroute.auth.google import GoogleAuth
-from fileroute.clients.googledrive import (
-    FOLDER_MIME,
-    GoogleBaseClient,
-    GoogleDriveClient,
-)
+from fileroute.clients._publication import BoundUpload
+from fileroute.clients.googledrive import FOLDER_MIME, GoogleDriveClient
 from fileroute.exceptions import GoogleDriveError
-from fileroute.models import Location
-
-
-class DummyCreds:
-    def __init__(self, *, valid: bool = True, token: str | None = "token") -> None:
-        self.valid = valid
-        self.token = token
-        self.refresh_calls = 0
-
-    def refresh(self, _request) -> None:
-        self.refresh_calls += 1
-        self.valid = True
-        self.token = "refreshed-token"
+from fileroute.models import Location, ServiceType
 
 
 class DummyResponse:
@@ -53,19 +40,17 @@ class DummyResponse:
         yield from self._chunks
 
 
-class DummySession:
+
+
+class DummySession(Mock):
     def __init__(self, responses: list[DummyResponse]) -> None:
+        super().__init__()
         self.responses = list(responses)
         self.calls = []
 
     def request(self, method: str, url: str, **kwargs):
         self.calls.append((method, url, kwargs))
         return self.responses.pop(0)
-
-
-class DummyGoogleClient(GoogleBaseClient):
-    def get_from_weburl(self, url: str):
-        raise NotImplementedError
 
 
 def test_client_uses_explicit_auth() -> None:
@@ -95,7 +80,7 @@ def test_request_refreshes_credentials_before_call() -> None:
     result = client.get_file("123")
 
     assert result.id == "123"
-    assert creds.refresh_calls == 1
+    assert creds.refresh_count == 1
     method, url, kwargs = session.calls[0]
     assert method == "GET"
     assert url.endswith("/files/123")
@@ -133,7 +118,7 @@ def test_item_from_weburl_downloads_to_path(tmp_path) -> None:
     client = GoogleDriveClient(credentials=creds, session=session)
 
     output_path = tmp_path / "result.pdf"
-    item = client.get_from_weburl("https://drive.google.com/file/d/file123/view")
+    item = client.get_by_url("https://drive.google.com/file/d/file123/view")
     item.download(output_path)
 
     assert output_path.read_bytes() == b"abc123"
@@ -148,31 +133,16 @@ def test_extract_id_from_url_supports_spreadsheets() -> None:
     )
 
 
-def test_google_base_client_requires_auth_or_credentials() -> None:
+def test_google_client_requires_auth_or_credentials() -> None:
     with pytest.raises(ValueError):
-        DummyGoogleClient()
+        GoogleDriveClient()
 
 
-def test_google_base_client_rejects_both_auth_and_credentials() -> None:
+def test_google_client_rejects_both_auth_and_credentials() -> None:
     creds = DummyCreds(valid=True)
     auth = GoogleAuth(creds)
     with pytest.raises(ValueError):
-        DummyGoogleClient(auth=auth, credentials=creds)
-
-
-def test_google_base_client_uses_generic_google_api_error() -> None:
-    creds = DummyCreds(valid=True)
-    response = DummyResponse(
-        ok=False, status_code=500, payload={"error": {"message": "backend error"}}
-    )
-    session = DummySession([response])
-    client = DummyGoogleClient(credentials=creds, session=session)
-
-    with pytest.raises(Exception) as exc_info:
-        client._request("GET", "https://example.test")
-
-    assert exc_info.value.__class__.__name__ == "GoogleApiError"
-    assert "backend error" in str(exc_info.value)
+        GoogleDriveClient(auth=auth, credentials=creds)
 
 
 def test_gdrive_item_iter_files_paths_are_relative_to_weburl_root() -> None:
@@ -217,17 +187,14 @@ def test_gdrive_item_iter_files_paths_are_relative_to_weburl_root() -> None:
     session = DummySession([root_metadata, flat_inventory])
     client = GoogleDriveClient(credentials=creds, session=session)
 
-    root = client.get_from_weburl("https://drive.google.com/drive/folders/root")
+    root = client.get_by_url("https://drive.google.com/drive/folders/root")
     files = list(root.iter_files())
 
     assert root.path in ("", "Team approvals")
     assert len(files) == 1
     assert files[0].id == "doc-1"
     assert files[0].name == "DOC000001 approval.docx"
-    assert (
-        files[0].path
-        == "Team approvals/01-drafts/DOC000001/DOC000001 approval.docx"
-    )
+    assert files[0].path == "Team approvals/01-drafts/DOC000001/DOC000001 approval.docx"
     assert files[0].service_type == "GoogleDrive"
     all_items = list(root.iter_items())
     assert [item.name for item in all_items] == [
@@ -495,7 +462,7 @@ def test_upload_to_shared_drive_creates_child_and_then_file(tmp_path: Path) -> N
         path="https://drive.google.com/drive/folders/root", serviceId="root"
     )
 
-    item = client.upload_to_location(location, Path("reports/published.csv"), local)
+    item = client._upload(BoundUpload(location, Path("reports/published.csv")), local)
     assert item.id == "created"
     assert session.calls[1][2]["params"]["driveId"] == "drive"
     assert session.calls[1][2]["params"]["corpora"] == "drive"
@@ -520,12 +487,12 @@ def test_upload_to_scoped_my_drive_path(tmp_path: Path) -> None:
     client = GoogleDriveClient(credentials=DummyCreds(), session=session)
     location = Location(
         path="reports",
-        serviceType="GoogleDrive",
+        serviceType=ServiceType.GOOGLE_DRIVE,
         drive="My Drive",
         remotePath="reports",
     )
     assert (
-        client.upload_to_location(location, Path("report.csv"), local).id == "created"
+        client._upload(BoundUpload(location, Path("report.csv")), local).id == "created"
     )
     assert session.calls[3][0] == "POST"
 
@@ -547,11 +514,13 @@ def test_upload_updates_existing_sibling_by_id(tmp_path: Path) -> None:
         ),
     ])
     client = GoogleDriveClient(credentials=DummyCreds(), session=session)
-    item = client.upload_to_location(
-        Location(
-            path="https://drive.google.com/drive/folders/folder", serviceId="folder"
+    item = client._upload(
+        BoundUpload(
+            Location(
+                path="https://drive.google.com/drive/folders/folder", serviceId="folder"
+            ),
+            Path("report.csv"),
         ),
-        Path("report.csv"),
         local,
     )
     assert item.id == "existing"
@@ -577,11 +546,14 @@ def test_upload_refuses_ambiguous_siblings(tmp_path: Path) -> None:
     ])
     client = GoogleDriveClient(credentials=DummyCreds(), session=session)
     with pytest.raises(ValueError, match="Ambiguous"):
-        client.upload_to_location(
-            Location(
-                path="https://drive.google.com/drive/folders/folder", serviceId="folder"
+        client._upload(
+            BoundUpload(
+                Location(
+                    path="https://drive.google.com/drive/folders/folder",
+                    serviceId="folder",
+                ),
+                Path("report.csv"),
             ),
-            Path("report.csv"),
             local,
         )
     assert len(session.calls) == 2
@@ -617,7 +589,7 @@ def test_exact_file_url_updates_its_id_and_rejects_native_documents(
     ])
     client = GoogleDriveClient(credentials=DummyCreds(), session=session)
     assert (
-        client.upload_to_file(
+        client._replace_file(
             Location(
                 path="https://drive.google.com/file/d/existing/view",
                 serviceId="existing",
@@ -628,7 +600,7 @@ def test_exact_file_url_updates_its_id_and_rejects_native_documents(
     )
     assert session.calls[1][1].endswith("/files/existing")
     with pytest.raises(ValueError, match="Google Workspace"):
-        client.upload_to_file(
+        client._replace_file(
             Location(
                 path="https://docs.google.com/document/d/native/edit",
                 serviceId="native",

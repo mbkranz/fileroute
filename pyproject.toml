@@ -36,8 +36,10 @@ docs = [
 
 [dependency-groups]
 dev = [
+    "playwright>=1.51,<2",
+    "ty>=1.5,<2",
     "ruff>=0.11.5",
-    {include-group = "test"}
+    {include-group = "test"},
 ]
 test = [
     "pytest",
@@ -68,12 +70,16 @@ cmd = "uv run ruff format ."
 help = "Format Python files with Ruff."
 
 [tool.poe.tasks.test]
-cmd = "uv run --frozen pytest"
+cmd = "uv run --frozen python -m pytest"
 help = "Run the test suite."
 
+[tool.poe.tasks.typecheck]
+cmd = "uv run --frozen ty check --error-on-warning fileroute scripts examples tests"
+help = "Check Python types with ty."
+
 [tool.poe.tasks.check]
-sequence = ["lint", "test"]
-help = "Run lint and tests."
+sequence = ["lint", "typecheck", "test"]
+help = "Run lint, type checks and tests."
 
 [tool.poe.tasks.build]
 cmd = "uv build"
@@ -153,6 +159,9 @@ help = "Remove local Python, test, and documentation build caches."
 
 [tool.setuptools]
 packages = ["fileroute", "fileroute.auth", "fileroute.clients", "fileroute.commands"]
+
+[tool.setuptools.package-data]
+fileroute = ["py.typed"]
 
 [tool.ruff]
 line-length = 88

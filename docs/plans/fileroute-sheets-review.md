@@ -11,7 +11,7 @@ The baseline is [FileRoute PR #53 at 36b5f30](https://github.com/mbkranz/filerou
 | Responsibility | Owner | Public behavior |
 |---|---|---|
 | Download, export or upload a file | Existing Drive and SharePoint clients, transfer.py | Existing URLs, formats, receipts and descriptors continue to work |
-| Read or update named fields | [SharepointClient](https://github.com/mbkranz/fileroute/blob/36b5f3006641ce777da9835968b2ea094a194323/fileroute/clients/sharepoint.py#L372-L540) | Resolve list, discover columns, select IDs, read items, patch with observed ETag |
+| Read or update named fields | [SharePointClient](https://github.com/mbkranz/fileroute/blob/36b5f3006641ce777da9835968b2ea094a194323/fileroute/clients/sharepoint.py#L372-L540) | Resolve list, discover columns, select IDs, read items, patch with observed ETag |
 | Read or write rectangular values | clients/googlesheets.py and clients/graphexcel.py | A bound worksheet implements the shared Protocol |
 | Define grid and table shapes, select and filter | tabular.py | Pure operations on immutable data, no network calls |
 | Convert named records and tables | conversion.py | Explicit column order and missing-value policy |

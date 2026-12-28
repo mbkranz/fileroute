@@ -1,7 +1,8 @@
 """Public command handoffs between discovery inventory and byte transfer plans."""
 
-from typer.testing import CliRunner
 import pytest
+from expectations import required
+from typer.testing import CliRunner
 
 from fileroute.cli import app
 from fileroute.descriptor import load, save
@@ -10,7 +11,7 @@ from fileroute.discovery import (
     ReconcileDiscoveryRequest,
     reconcile_discovery,
 )
-from fileroute.models import Catalog, Location, Resource
+from fileroute.models import Catalog, Location, Resource, ServiceType
 from fileroute.transfer import plan_pull
 
 
@@ -63,18 +64,18 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     discovered = Resource(
         path="brief.docx",
         sources={
-            "source": Location(
-                uri="https://drive.google.com/file/d/existing-file/view",
-                serviceType="GoogleDrive",
-                serviceId="existing-file",
-                locateBy="serviceId",
-                discovery={
+            "source": Location.model_validate({
+                "uri": "https://drive.google.com/file/d/existing-file/view",
+                "serviceType": ServiceType.GOOGLE_DRIVE,
+                "serviceId": "existing-file",
+                "locateBy": "serviceId",
+                "discovery": {
                     "scope": "",
                     "relativePath": "brief.docx",
                     "name": "brief.docx",
                     "version": "1",
                 },
-            )
+            })
         },
     )
     report = reconcile_discovery(
@@ -90,7 +91,10 @@ def test_written_discovery_inventory_is_pullable_without_conversion(tmp_path):
     assert len(entries) == 1
     assert entries[0].local == tmp_path / "acquired/brief.docx"
     assert set(load(descriptor).resources) == {"brief"}
-    assert load(descriptor).sources["source"].resource_path_template == "{filename}"
+    assert (
+        required(load(descriptor).sources)["source"].resource_path_template
+        == "{filename}"
+    )
 
 
 def test_incomplete_discovery_cli_reports_observations_without_writing(

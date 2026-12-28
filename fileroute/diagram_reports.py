@@ -6,9 +6,9 @@ provider authentication, or file-content reads are required.
 
 from __future__ import annotations
 
+import json
 from hashlib import sha256
 from html import escape
-import json
 from pathlib import Path
 from typing import Any, Iterator, Literal
 from urllib.parse import quote, urlsplit
@@ -87,7 +87,7 @@ def _relations(
             "target": "Target" if edge.source == node.key else "Target for",
             "contains": "Contains" if edge.source == node.key else "Contained in",
         }[edge.kind]
-        owner = nodes.get(edge.inherited_from)
+        owner = nodes.get(edge.inherited_from) if edge.inherited_from else None
         yield label, other, owner
 
 

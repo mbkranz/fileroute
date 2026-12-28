@@ -5,6 +5,7 @@ from urllib.parse import unquote
 
 from examples.forms.fixtures import ListRest
 from examples.forms.generate import PROVIDERS, ROOT
+from fileroute.clients.sharepointforms import SharePointForms
 from fileroute.clients.sharepointrest import SharePointRest, SharePointTarget
 from fileroute.descriptor import load
 from fileroute.forms import form_source
@@ -73,10 +74,12 @@ def check():
     page = Page()
     rest = SharePointRest(page, SharePointTarget(**vars(page.db.target)))
     saved = []
+    assert target.service_type is not None
     client = PROVIDERS[target.service_type]
+    assert isinstance(client, SharePointForms)
     key = client.create(rest, schema, target, record=saved.append)
     replay = target.model_copy(update={"service_id": key, "locate_by": "uri"})
-    assert client.create(rest, schema, replay, record=saved.append) == key
+    assert client.verify(rest, schema, replay) == key
     assert saved == [key] and page.contexts == 1 and page.probes == 3
     assert page.db.writes == ["list", "Title", "operation", "room", "notes", "layout"]
     print(

@@ -15,17 +15,16 @@ from pydantic import BaseModel
 from ruamel.yaml.comments import CommentedMap
 
 from fileroute.descriptor import local_path
-from fileroute.schemas import schema_url
 from fileroute.models import (
+    _ARTIFACT_LEGACY_FIELDS,
+    _LOCATOR_FIELDS,
+    _URI_PATTERN,
     Catalog,
     CatalogLink,
     Location,
     Resource,
     ServiceType,
-    _ARTIFACT_LEGACY_FIELDS,
     _DiscoveryMetadata,
-    _LOCATOR_FIELDS,
-    _URI_PATTERN,
     _validate_source,
     validate_name,
 )
@@ -36,6 +35,7 @@ from fileroute.resolution import (
     relative_path,
     source_address,
 )
+from fileroute.schemas import schema_url
 
 _LEGACY_LOCATION_FIELDS = (
     "binding",
@@ -48,16 +48,22 @@ _LEGACY_LOCATION_FIELDS = (
 )
 
 
+def _move_comment(source, key, target, name):
+    comments = getattr(source, "ca", None)
+    if comments and key in comments.items:
+        target.ca.items[name] = comments.items.pop(key)
+
+
 def _rename_key(data: dict, old: str, new: str, value: Any) -> None:
     offset = list(data).index(old)
     comments = getattr(data, "ca", None)
     comment = comments.items.pop(old, None) if comments else None
     data.pop(old)
-    if hasattr(data, "insert"):
+    if isinstance(data, CommentedMap):
         data.insert(offset, new, value)
     else:
         data[new] = value
-    if comment:
+    if comment and comments:
         comments.items[new] = comment
 
 
@@ -304,8 +310,7 @@ def _move_metadata(
         if key in meta:
             raise ValueError(f"{label}: {key!r} conflicts with existing meta.{key}")
         meta[key] = data.pop(key)
-        if hasattr(data, "ca") and key in data.ca.items:
-            meta.ca.items[key] = data.ca.items.pop(key)
+        _move_comment(data, key, meta, key)
         data["meta"] = meta
 
 
@@ -378,7 +383,7 @@ def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
                 )
             try:
                 if explicit or not is_list:
-                    validate_name(name)
+                    name = validate_name(name)
                 source = field == "sources"
                 validated = (
                     _migrate_source(location, directory=directory)
@@ -391,6 +396,7 @@ def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
                         raise ValueError(
                             "cannot infer a location identifier; add an explicit name to this list entry"
                         )
+                assert isinstance(name, str)
                 if name.casefold() in seen:
                     raise ValueError(
                         f"Duplicate registered name {name!r}; give colliding locations distinct explicit names"
@@ -400,10 +406,9 @@ def _migrate_locations(data: dict, label: str, *, directory: bool) -> None:
                 raise ValueError(f"{selector}: {exc}") from exc
             if is_list:
                 mapped[name] = location
-                if hasattr(locations, "ca") and key in locations.ca.items:
-                    mapped.ca.items[name] = locations.ca.items[key]
-                if explicit and hasattr(location, "ca") and "name" in location.ca.items:
-                    mapped.ca.items[name] = location.ca.items.pop("name")
+                _move_comment(locations, key, mapped, name)
+                if explicit:
+                    _move_comment(location, "name", mapped, name)
         data[field] = mapped
 
 
@@ -425,8 +430,7 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
         if not isinstance(meta, dict) or "name" in meta:
             raise ValueError(f"{label}: name conflicts with existing meta")
         meta["name"] = data.pop("name")
-        if hasattr(data, "ca") and "name" in data.ca.items:
-            meta.ca.items["name"] = data.ca.items.pop("name")
+        _move_comment(data, "name", meta, "name")
         data["meta"] = meta
     _move_metadata(
         data,
@@ -453,7 +457,7 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
                 name_comment = name_comment.items.get("name") if name_comment else None
                 name = child.pop("name", None)
                 try:
-                    validate_name(name)
+                    name = validate_name(name)
                 except ValueError as exc:
                     raise ValueError(
                         f"{label}/{field}/{index}: {exc}; supply an explicit name before migrating"
@@ -463,8 +467,7 @@ def _keyed_document(data: dict, *, label: str = "descriptor") -> dict:
                         f"{label}/{field}: Duplicate registered name {name}"
                     )
                 mapped[name] = child
-                if hasattr(children, "ca") and index in children.ca.items:
-                    mapped.ca.items[name] = children.ca.items[index]
+                _move_comment(children, index, mapped, name)
                 if name_comment:
                     mapped.ca.items[name] = name_comment
             data[field] = children = mapped
@@ -511,6 +514,7 @@ def migrate(
     import os
     import shutil
     import tempfile
+
     from fileroute.descriptor import _read_document, _yaml, load
 
     if input_paths not in (None, "working-root", "parent-relative"):

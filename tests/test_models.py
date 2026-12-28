@@ -1,11 +1,14 @@
 """Canonical keyed models reject ambiguous and legacy shapes."""
 
 import pytest
+
 from fileroute.models import Catalog, CatalogLink, Location, Resource, ServiceType
 
 
 def test_location_aliases_and_metadata():
-    location = Location(path="s3://bucket/key", serviceType="s3", meta={"custom": 3})
+    location = Location(
+        path="s3://bucket/key", serviceType=ServiceType.S3, meta={"custom": 3}
+    )
     assert location.service_type is ServiceType.S3
     assert location.model_dump(by_alias=True)["meta"]["custom"] == 3
 
@@ -37,7 +40,7 @@ def test_keyed_children_and_strict_link_dispatch():
         {"$ref": "child.yaml"},
     ):
         with pytest.raises(ValueError):
-            Catalog(catalogs={"bad": bad})
+            Catalog.model_validate({"catalogs": {"bad": bad}})
 
 
 @pytest.mark.parametrize(
@@ -60,6 +63,6 @@ def test_invalid_or_legacy_shape(data):
 
 def test_resource_has_no_duplicate_name_and_preserves_extensions():
     with pytest.raises(ValueError):
-        Resource(name="file", path="x")
+        Resource.model_validate({"name": "file", "path": "x"})
     item = Resource(path="x", meta={"custom": {"owner": "team"}})
     assert item.model_dump()["meta"]["custom"] == {"owner": "team"}
