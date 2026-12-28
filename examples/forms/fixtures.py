@@ -214,7 +214,7 @@ class ListRest:
         return None if self.fail == "etag" else f'"{len(self.writes)}"'
 
     def merge(self, path, payload, *, etag):
-        assert etag == f'"{len(self.writes)}"'
+        assert etag == self.checked_version(None, path, None)
         if "/fields(" in path:
             assert self.fields[0]["Id"] in path
             self.fields[0].update(

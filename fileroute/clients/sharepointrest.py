@@ -98,6 +98,7 @@ def check_site(page, target: SharePointTarget) -> None:
 
 
 def open_library_settings(page, target: SharePointTarget, library: str) -> None:
+    """Open settings for a verified list or library ID on the signed-in site."""
     from playwright.sync_api import Error
 
     url = target.origin + quote(target.site) + "/_layouts/15/listedit.aspx?List="
@@ -108,7 +109,7 @@ def open_library_settings(page, target: SharePointTarget, library: str) -> None:
         )
         check_site(settings, target)
     except Error:
-        raise RuntimeError("Could not open the library settings.") from None
+        raise RuntimeError("Could not open SharePoint settings.") from None
 
 
 @contextmanager
@@ -207,11 +208,14 @@ class SharePointRest:
         *,
         method="POST",
         etag: str | None = None,
+        form_setting: bool = False,
     ) -> tuple[str, str | None]:
         headers = {"Accept": "application/json;odata=minimalmetadata"}
         body = None
         if payload is not None:
-            if method != "POST" or etag is not None:
+            if etag is not None or (
+                method != "POST" and not (form_setting and method == "MERGE")
+            ):
                 if not etag or not _etag(etag):
                     raise SharePointConflict(
                         "Missing version for a conditional SharePoint write."
@@ -295,6 +299,52 @@ class SharePointRest:
 
     def merge(self, path: str, payload: dict, *, etag: str | None) -> str | None:
         return self._send(path, payload, method="MERGE", etag=etag)[1]
+
+    def _matching_detail(self, url: str, fields: str, expected: dict) -> dict:
+        detail = self.request(url)
+        if any(expected.get(k) != detail.get(k) for k in fields.split(",")):
+            raise SharePointConflict("SharePoint metadata changed. Check again.")
+        return detail
+
+    def write_form_setting(
+        self, path: str, payload: dict, *, fields: str, expected: dict
+    ) -> None:
+        """Recheck one explicitly approved form setting and retain any observed tag."""
+        base = r"/web/lists\(guid'[0-9a-f-]{36}'\)/"
+        field = base + r"fields\(guid'[0-9a-f-]{36}'\)"
+        if not payload and re.fullmatch(
+            field + r"/setShowIn(New|Edit)Form\((true|false)\)", path
+        ):
+            method = "POST"
+        elif (
+            re.fullmatch(field, path)
+            and payload.keys()
+            <= {
+                "__metadata",
+                "Title",
+                "Required",
+                "Description",
+                "MaxLength",
+                "Choices",
+                "Indexed",
+                "DefaultValue",
+            }
+        ) or (
+            re.fullmatch(base + r"contenttypes\('0x01[0-9a-fA-F]*'\)", path)
+            and set(payload) == {"__metadata", "ClientFormCustomFormatter"}
+        ):
+            method = "MERGE"
+        else:
+            raise SharePointConflict("Expected a form field or item layout.")
+        url = path.partition("/setShow")[0] + "?$select=" + fields
+        current = self._matching_detail(url, fields, expected)
+        self._send(
+            path,
+            payload,
+            method=method,
+            etag=resource_version(current),
+            form_setting=True,
+        )
 
     def post(self, path: str, payload: dict, *, etag: str | None = None) -> str | None:
         if (
@@ -396,17 +446,12 @@ class SharePointRest:
         """Require a resource tag and reject endpoints ignoring conditional reads.
 
         Never test support with a write. Conditional reads are a preflight only.
-        Each actual update must also send its own If-Match.
+        An unavailable tag or inconclusive probe cannot establish protection.
         """
         url = endpoint + "?$select=" + fields
         tag = resource_version(entity)
         if not tag:
-            detail = self.request(url)
-            if any(entity.get(k) != detail.get(k) for k in fields.split(",")):
-                raise SharePointConflict(
-                    "SharePoint metadata changed during preview. Check again."
-                )
-            tag = resource_version(detail)
+            tag = resource_version(self._matching_detail(url, fields, entity))
         if not tag:
             return None
         headers = {

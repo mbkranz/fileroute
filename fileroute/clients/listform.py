@@ -3,14 +3,15 @@
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
+from fileroute.exceptions import GraphApiError
 from fileroute.forms import FormCreationUnconfirmed, _checkpoint
-from .sharepointrest import SharePointRejected
 from .sharepointrest import (
     SharePointConflict,
+    SharePointRejected,
     SharePointRest,
     SharePointUnconfirmed,
     is_computed_title_alias,
@@ -230,6 +231,8 @@ class ListFormPlan:
     # Detect edits between preview and confirmation even if the proposed patch is unchanged.
     baseline: tuple
     layout_etag: str | None
+    # Exact metadata for edits that lack confirmed conditional writes.
+    _unversioned_settings: dict[str, dict] = field(default_factory=dict, repr=False)
 
     @property
     def unversioned(self) -> list[str]:
@@ -257,6 +260,14 @@ class ListFormPlan:
             "replace_existing_layout": bool(self.previous)
             and self.previous != self.layout,
         }
+
+
+_READ_ERRORS = (GraphApiError, KeyError, ValueError, RuntimeError, ET.ParseError)
+FIELD_KEYS = (
+    "Id,Title,InternalName,TypeAsString,Hidden,ReadOnlyField,Sealed,"
+    "FromBaseType,Required,Indexed,Description,SchemaXml"
+)
+CT_KEYS = "StringId,Hidden,ReadOnly,Sealed,ClientFormCustomFormatter"
 
 
 @dataclass(frozen=True)
@@ -304,7 +315,7 @@ class ListForm:
                     or observed.previous != observed.layout
                 ):
                     raise ValueError
-            except (RuntimeError, ValueError, KeyError, ET.ParseError):
+            except _READ_ERRORS:
                 raise FormCreationUnconfirmed(key) from None
         return key
 
@@ -317,13 +328,10 @@ class ListForm:
         if self.lookup_list and str(self.lookup_list) != library:
             raise SharePointConflict("The lookup library changed.")
         base = f"/web/lists(guid'{list_id}')"
-        field_keys = (
-            "Id,Title,InternalName,TypeAsString,Hidden,ReadOnlyField,Sealed,"
-            "FromBaseType,Required,Indexed,Description,SchemaXml"
-        )
-        fields = self.client.collection(base + "/fields?$select=" + field_keys)
+        fields = self.client.collection(base + "/fields?$select=" + FIELD_KEYS)
         columns = self.columns
         changes = []
+        snapshots = {}
         by_endpoint = {
             base + f"/fields(guid'{_guid(field['Id'])}')": field for field in fields
         }
@@ -332,14 +340,15 @@ class ListForm:
             if edits and edits[0].method != "create":
                 resource = edits[0].resource
                 tag = self.client.checked_version(
-                    by_endpoint[resource], resource, field_keys
+                    by_endpoint[resource], resource, FIELD_KEYS
                 )
+                if not tag:
+                    snapshots[resource] = by_endpoint[resource]
                 edits = [replace(edit, etag=tag) for edit in edits]
             changes.extend(edits)
-        ct_keys = "StringId,Hidden,ReadOnly,Sealed,ClientFormCustomFormatter"
         types = [
             ct
-            for ct in self.client.collection(base + "/contenttypes?$select=" + ct_keys)
+            for ct in self.client.collection(base + "/contenttypes?$select=" + CT_KEYS)
             if not ct["Hidden"] and not ct["StringId"].lower().startswith("0x0120")
         ]
         if (
@@ -405,9 +414,10 @@ class ListForm:
         proposed = current | layout
         layout_tag = None
         if current != proposed:
-            layout_tag = self.client.checked_version(
-                ct, base + f"/contenttypes('{ct['StringId']}')", ct_keys
-            )
+            path = base + f"/contenttypes('{ct['StringId']}')"
+            layout_tag = self.client.checked_version(ct, path, CT_KEYS)
+            if not layout_tag:
+                snapshots[path] = ct
         return ListFormPlan(
             list_id,
             library,
@@ -417,26 +427,52 @@ class ListForm:
             proposed,
             (snapshot, settings),
             layout_tag,
+            snapshots,
         )
 
-    def apply(self, plan: ListFormPlan):
-        """Recheck the reviewed state, then update only the planned fields and layout."""
+    def apply(self, plan: ListFormPlan, *, allow_unversioned: bool = False):
+        """Recheck the preview. Opt in only after reviewing its unversioned settings."""
         if self.plan() != plan:
             raise SharePointConflict(
                 "List settings changed after the preview. Run check again."
             )
-        self._apply_verified(plan)
+        self._apply_verified(plan, allow_unversioned=allow_unversioned)
 
-    def _apply_verified(self, plan: ListFormPlan):
-        plan.require_versions()
-        kinds = {c.name: c.kind for c in self.columns}
+    def _apply_verified(self, plan: ListFormPlan, *, allow_unversioned=False):
+        if not allow_unversioned:
+            plan.require_versions()
+        columns = {c.name: c for c in self.columns}
         written = {}
-        for change in plan.columns:
+        pending = plan._unversioned_settings.copy()
+        for i, change in enumerate(plan.columns):
             body = change.body
+            column = columns[change.name]
             if change.method == "update":
-                body = {"__metadata": {"type": "SP.Field" + kinds[change.name]}, **body}
-            # A second operation on the same field must continue from our own
-            # response version. A fresh read could silently adopt another edit.
+                body = {"__metadata": {"type": "SP.Field" + column.kind}, **body}
+            path = change.resource
+            if path in pending:
+                self.client.write_form_setting(
+                    change.endpoint, body, fields=FIELD_KEYS, expected=pending[path]
+                )
+                # Verify each edit before continuing, including chained visibility changes.
+                try:
+                    actual = self.client.request(path + "?$select=" + FIELD_KEYS)
+                    remaining = column_changes(
+                        column, [actual], plan.library_id, path.partition("/fields(")[0]
+                    )
+                except _READ_ERRORS as exc:
+                    raise SharePointUnconfirmed(
+                        "Cannot verify the field. Run check."
+                    ) from exc
+                if actual.get("Id") != pending[path]["Id"] or remaining != [
+                    c for c in plan.columns[i + 1 :] if c.resource == path
+                ]:
+                    raise SharePointUnconfirmed(
+                        "Field differs after update. Run check."
+                    )
+                pending[path] = actual
+                continue
+            # A versioned field may only continue with the tag returned by our write.
             version = written.get(change.name, change.etag)
             if change.name in written and not version:
                 raise SharePointUnconfirmed(
@@ -445,27 +481,33 @@ class ListForm:
             write = self.client.merge if change.method == "update" else self.client.post
             written[change.name] = write(change.endpoint, body, etag=version)
         if plan.columns:
-            # Adding a field can change the content type version.
+            # Adding a field can change the content type version. Never broaden consent.
             plan = self.verify(plan, published=False)
-            plan.require_versions()
+            if plan._unversioned_settings.keys() - pending.keys():
+                plan.require_versions()
         if plan.layout != plan.previous:
             path = (
                 f"/web/lists(guid'{plan.list_id}')/contenttypes('{plan.content_type}')"
             )
-            self.client.merge(
-                path,
-                {
-                    "__metadata": {"type": "SP.ContentType"},
-                    "ClientFormCustomFormatter": json.dumps(plan.layout),
-                },
-                etag=plan.layout_etag,
-            )
+            body = {
+                "__metadata": {"type": "SP.ContentType"},
+                "ClientFormCustomFormatter": json.dumps(plan.layout),
+            }
+            if plan.layout_etag:
+                self.client.merge(path, body, etag=plan.layout_etag)
+            else:
+                self.client.write_form_setting(
+                    path,
+                    body,
+                    fields=CT_KEYS,
+                    expected=plan._unversioned_settings[path],
+                )
             self.verify(plan, published=True)
 
     def verify(self, plan: ListFormPlan, *, published: bool):
         try:
             current = self.plan()
-        except (KeyError, ValueError, RuntimeError, ET.ParseError) as exc:
+        except _READ_ERRORS as exc:
             raise SharePointUnconfirmed(
                 "Readback failed. Run check before retrying."
             ) from exc

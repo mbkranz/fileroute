@@ -26,6 +26,7 @@ Auto-generated from source signatures and docstrings.
 - `def sign_in(target: SharePointTarget, browser: str, *, wait_for_user: Callable[[], None])`
 - `def check_site(page, target: SharePointTarget) -> None`
 - `def open_library_settings(page, target: SharePointTarget, library: str) -> None`
+  - Open settings for a verified list or library ID on the signed-in site.
 
 ### Classes
 
@@ -36,6 +37,8 @@ Auto-generated from source signatures and docstrings.
   - `def create(self, path: str, payload: dict) -> str`
   - `def delete(self, path: str, *, etag: str | None) -> None`
   - `def merge(self, path: str, payload: dict, *, etag: str | None) -> str | None`
+  - `def write_form_setting(self, path: str, payload: dict, *, fields: str, expected: dict) -> None`
+    - Recheck one explicitly approved form setting and retain any observed tag.
   - `def post(self, path: str, payload: dict, *, etag: str | None = None) -> str | None`
   - `def collection(self, path: str) -> list[dict]`
   - `def resolve(self, path: str, base_type: int) -> str`
@@ -109,8 +112,8 @@ Auto-generated from source signatures and docstrings.
   - `def provision(self, *, record: Callable[[str], None]) -> str`
     - Create and verify one new list. Reconcile an ambiguous edit without replay.
   - `def plan(self, list_id: str | None = None, library: str | None = None) -> ListFormPlan`
-  - `def apply(self, plan: ListFormPlan)`
-    - Recheck the reviewed state, then update only the planned fields and layout.
+  - `def apply(self, plan: ListFormPlan, *, allow_unversioned: bool = False)`
+    - Recheck the preview. Opt in only after reviewing its unversioned settings.
   - `def verify(self, plan: ListFormPlan, *, published: bool)`
 
 #### `ListFormPlan`

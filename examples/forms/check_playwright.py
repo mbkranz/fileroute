@@ -36,14 +36,14 @@ class Page:
             if path == "/web/lists":
                 data = {"Id": db.create(path, body)}
             elif headers.get("X-HTTP-Method") == "MERGE":
-                db.merge(path, body, etag=headers["IF-MATCH"])
+                db.merge(path, body, etag=headers.get("IF-MATCH"))
                 return 204, "", None
             else:
                 db.post(path, body)
                 data = {}
         elif "IF-MATCH" in headers:
             self.probes += 1
-            return 412, "", None
+            return (200 if db.fail == "ignored" else 412), "", None
         elif path.startswith("/web/GetList("):
             name = unquote(path.split("'")[1])
             key = db.resolve(name, int(name == db.target.library_path))
@@ -56,13 +56,16 @@ class Page:
             )
         elif path.startswith("/web/lists?"):
             data = {"value": []}
+        elif "/fields(" in path:
+            data = next(f.copy() for f in db.fields if f["Id"] in path)
+        elif "/contenttypes(" in path and "/fieldlinks" not in path:
+            assert db.ct["StringId"] in path
+            data = db.ct.copy()
         else:
-            values = db.collection(path)
-            data = {
-                "value": [
-                    dict(v, **{"odata.etag": f'"{len(db.writes)}"'}) for v in values
-                ]
-            }
+            data = {"value": db.collection(path)}
+        if db.fail != "etag" and ("fields" in path or "contenttypes" in path):
+            for item in data.get("value", [data]):
+                item["odata.etag"] = f'"{len(db.writes)}"'
         return 200, json.dumps(data), None
 
 

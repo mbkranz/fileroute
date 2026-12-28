@@ -84,6 +84,16 @@ with sign_in(target, "chromium", wait_for_user=lambda: input("Finish sign-in, th
     # After review, session.apply(changes) checks the plan again before writing.
 ```
 
+When `changes.unversioned` lists fields or the item layout, automatic creation
+and ordinary `apply` stop before editing them. A caller can show the plan, warn
+that concurrent changes may be overwritten and, only with explicit approval,
+call `session.apply(changes, allow_unversioned=True)`. Pause other form edits.
+The session compares the preview again and rereads each affected setting
+before writing. It sends any available tag, verifies the fields and layout
+and stops on a mismatch. A read followed by a write is not atomic. A rejected
+conditional write is never retried without its tag. This option does not affect
+deletion, list items, documents or library settings.
+
 Serialize creation per destination. Before each new attempt persist a pending
 record. The required `record(id)` callback must durably save the allocated ID
 before configuration. Preserve the scope and path with `serviceId` and

@@ -503,3 +503,104 @@ def test_publish_once_and_read_verified_responses():
     state.form["settings"] = {}
     with pytest.raises(ValueError, match="settings"):
         provider.responses(drive, schema, target)
+
+
+@pytest.fixture
+def unversioned_form():
+    from examples.forms.check_playwright import Page
+    from fileroute.clients.sharepointrest import SharePointRest, SharePointTarget
+
+    provider, schema, _ = inputs("sharepoint")
+    page = Page()
+    page.db.fail = "etag"
+    rest = SharePointRest(page, SharePointTarget(**vars(page.db.target)))
+    session = provider.setup(rest, schema)
+    session.create_list(record=lambda key: None)
+    return session, page.db
+
+
+@pytest.mark.parametrize("failure", ["etag", "ignored"])
+def test_confirmed_form_only_without_version_protection(unversioned_form, failure):
+    from fileroute.clients.sharepointrest import SharePointConflict
+
+    session, db = unversioned_form
+    db.fail = failure
+    plan = session.plan()
+    assert plan.unversioned == ["item layout", "subject"]
+    with pytest.raises(SharePointConflict, match="version protection"):
+        session.apply(plan)
+    assert db.writes == ["list"]
+    session.apply(plan, allow_unversioned=True)
+    assert db.writes == ["list", "Title", "operation", "room", "notes", "layout"]
+    session.apply(session.plan())
+    assert len(db.writes) == 6
+    with pytest.raises(SharePointConflict):
+        session.client.delete(plan.columns[0].resource, etag=None)
+    with pytest.raises(SharePointConflict):
+        session.client.merge(plan.columns[0].resource, {}, etag=None)
+
+
+@pytest.mark.parametrize(
+    "failure", ["changed", "missing", "lost", "layout", "downgrade"]
+)
+def test_unversioned_form_stops_on_drift_or_uncertain_write(unversioned_form, failure):
+    from fileroute.clients.sharepointrest import (
+        SharePointConflict,
+        SharePointUnconfirmed,
+    )
+
+    session, db = unversioned_form
+    original = db.merge
+    if failure == "downgrade":
+        db.fail = None
+    plan = session.plan()
+
+    def merge(path, payload, *, etag):
+        if failure == "missing":
+            db.writes.append("Title")
+            return
+        original(path, payload, etag=etag)
+        if failure == "lost":
+            raise OSError("lost")
+        if failure == "layout":
+            db.ct["ClientFormCustomFormatter"] = '{"owner":"another editor"}'
+        if failure == "downgrade":
+            db.fail = "etag"
+
+    db.merge = merge
+    if failure == "changed":
+        db.fields[0]["Description"] = "concurrent edit"
+    error = (
+        SharePointConflict
+        if failure in ("changed", "downgrade")
+        else SharePointUnconfirmed
+    )
+    with pytest.raises(error):
+        session.apply(plan, allow_unversioned=True)
+    assert "layout" not in db.writes
+    assert len(db.writes) == {"changed": 1, "lost": 2, "missing": 2}.get(failure, 5)
+
+
+def test_form_approval_never_retries_a_precondition_failure(
+    unversioned_form, monkeypatch
+):
+    from fileroute.clients.sharepointrest import SharePointConflict
+
+    session, db = unversioned_form
+    db.fail = "ignored"
+    plan = session.plan()
+    page = session.client.page
+    evaluate = page.evaluate
+    attempts = []
+
+    def reject(script, args):
+        if args["headers"].get("X-HTTP-Method") == "MERGE":
+            attempts.append(args["headers"].get("IF-MATCH"))
+            return 412, "", None
+        return evaluate(script, args)
+
+    monkeypatch.setattr(page, "evaluate", reject)
+    with pytest.raises(SharePointConflict, match="412"):
+        session.apply(plan, allow_unversioned=True)
+    assert attempts == ['"1"']
+    assert db.writes == ["list"]
