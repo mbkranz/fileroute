@@ -455,7 +455,7 @@ def test_conditional_rename(case):
     item.sha256Checksum = "digest"
     before = observe_drive(drive, "doc", root_id="root")
     client = GoogleDriveClient(credentials=Mock(valid=True, token="fixture"))
-    client.get_file = drive.get_file
+    client.get_file = Mock(side_effect=drive.get_file)
     client.get_file_with_etag = Mock(return_value=(item, '"tag"'))
     if case == "stale":
         item.version = "2"
